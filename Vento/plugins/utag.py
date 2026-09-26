@@ -1116,11 +1116,19 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
                         active_utag_processes[process_key]["consecutive_failures"] = process.get("consecutive_failures", 0) + 1
                         process["failed"] = active_utag_processes[process_key]["failed"]
                         process["consecutive_failures"] = active_utag_processes[process_key]["consecutive_failures"]
-            except (ChatWriteForbidden, UserBannedInChannel):
-                logger.error(
-                    f"[UTAG] Chat write forbidden or user banned | "
-                    f"process_key={process_key} chat_id={chat_id}"
+            except (ChatWriteForbidden, UserBannedInChannel) as e:
+                logger.warning(
+                    f"[UTAG] Userbot account {user_id} is banned/restricted in Telegram group {chat_id} (USER_BANNED_IN_CHANNEL): {e}"
                 )
+                try:
+                    await client.send_message(
+                        user_id,
+                        "❌ **Sizning Telegram akkauntingiz ushbu guruhda xabar yuborishdan cheklangan! (USER_BANNED_IN_CHANNEL)**\n\n"
+                        "Sizning userbot akkauntingiz Telegram guruhida xabar yozish huquqiga ega emas (guruh adminlari tomonidan mute/ban qilingan yoki guruhda yozish yopilgan).\n\n"
+                        "🔧 **Yechim:** Guruh adminlaridan sizning akkauntingizga guruhda xabar yozish ruxsatini berishni so'rang."
+                    )
+                except Exception:
+                    pass
                 break
             except KeyError as e:
                 logger.error(

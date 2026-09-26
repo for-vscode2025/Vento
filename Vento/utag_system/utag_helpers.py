@@ -103,7 +103,11 @@ async def send_completion_notification(
         except Exception as exc:
             logger.error("[UTAG] Completion notification retry failed: %s", exc)
     except Exception as exc:
-        logger.error("[UTAG] Completion notification failed: %s", exc)
+        err_str = str(exc).upper()
+        if "USER_BANNED_IN_CHANNEL" in err_str or "CHAT_WRITE_FORBIDDEN" in err_str:
+            logger.warning("[UTAG] Completion notification skipped (userbot restricted in chat): %s", exc)
+        else:
+            logger.error("[UTAG] Completion notification failed: %s", exc)
 
 
 class ProgressThrottler:
