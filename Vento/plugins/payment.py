@@ -47,7 +47,6 @@ async def pay_stars_callback(client: Client, cq: CallbackQuery):
     uid = int(cq.matches[0].group(1))
     caller_id = cq.from_user.id
     
-    # Security: check callback target user ID matches the user who clicked it
     if caller_id != uid:
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -73,7 +72,6 @@ async def pay_stars_callback(client: Client, cq: CallbackQuery):
 @Client.on_pre_checkout_query()
 async def pre_checkout_handler(client: Client, pcq: PreCheckoutQuery):
     try:
-        # Validate payload format
         payload = pcq.invoice_payload
         if not payload or not payload.startswith("stars_payment_"):
             await pcq.answer(ok=False, error_message="Xato to'lov ma'lumoti.")
@@ -90,23 +88,18 @@ async def pre_checkout_handler(client: Client, pcq: PreCheckoutQuery):
             await pcq.answer(ok=False, error_message="Xato foydalanuvchi identifikatori.")
             return
             
-        # Security validation
-        # 1. user ID matches payload user ID
         if pcq.from_user.id != payload_uid:
             await pcq.answer(ok=False, error_message="Foydalanuvchi mos kelmadi.")
             return
             
-        # 2. currency = XTR
         if pcq.currency != "XTR":
             await pcq.answer(ok=False, error_message="Noto'g'ri valyuta.")
             return
             
-        # 3. amount = 100
         if pcq.total_amount != 100:
             await pcq.answer(ok=False, error_message="Noto'g'ri to'lov miqdori.")
             return
             
-        # Accept the pre-checkout query
         await pcq.answer(ok=True)
     except Exception as e:
         logger.error(f"PreCheckoutQuery xatosi: {e}")
@@ -123,7 +116,6 @@ async def successful_payment_handler(client: Client, message: Message):
     
     logger.info(f"Received successful_payment from user_id={user_id}, payload={sp.invoice_payload}")
     
-    # Security and parameter validation
     if sp.currency != "XTR":
         logger.warning(f"Payment validation failed for user {user_id}: currency is {sp.currency}, expected XTR")
         return
@@ -165,7 +157,6 @@ async def successful_payment_handler(client: Client, message: Message):
     )
     from database_adapter import LoginDatabaseAdapter
     
-    # 1. Check duplicate charge ID (Idempotency)
     is_new = await record_payment(
         payment_id=charge_id,
         user_id=user_id,
@@ -182,12 +173,8 @@ async def successful_payment_handler(client: Client, message: Message):
             await message.reply_text("✅ Bu to'lov allaqachon qayd etilgan. Admin tasdiqlashini kuting.")
         return
 
-    # SECURITY (Variant B): a payment alone does NOT grant access.
-    # The payment is recorded as 'pending' and an admin must approve it
-    # (or refund it), so strangers cannot buy their way into heavy features.
     logger.info(f"Payment {charge_id} recorded as PENDING admin approval for user {user_id}.")
 
-    # 1. Tell the user the payment was received and is awaiting approval
     check_kb = InlineKeyboardMarkup([
         [InlineKeyboardButton("🔄 Tasdiqlashni tekshirish", callback_data="check_login_approval")]
     ])
@@ -198,10 +185,8 @@ async def successful_payment_handler(client: Client, message: Message):
         reply_markup=check_kb
     )
 
-    # 2. Ask admins to approve (grant subscription) or reject (refund)
     uname = f"@{message.from_user.username}" if message.from_user.username else "yo'q"
 
-    # Referral info: admin tasdiqlashda kim taklif qilganini ko'rsatish
     referrer_line = ""
     try:
         from database import get_referrer, _get_user_display
@@ -240,7 +225,6 @@ async def successful_payment_handler(client: Client, message: Message):
 
 
 def _payment_admin_filter(_, __, query):
-    """Only admins may approve/refund payments."""
     from config import is_admin
     return bool(query and query.from_user and is_admin(query.from_user.id))
 
@@ -250,7 +234,6 @@ _payment_admin_cb_filter = filters.create(_payment_admin_filter)
 
 @Client.on_callback_query(filters.regex(r"^payok_(\d+)$") & _payment_admin_cb_filter)
 async def payment_approve_callback(client: Client, cq: CallbackQuery):
-    """Admin approves a paid subscription -> activate 30 days."""
     import time as _time
     from config import can_manage_users
     from database import get_latest_pending_payment, claim_pending_payment, grant_subscription, get_db_connection
@@ -267,7 +250,6 @@ async def payment_approve_callback(client: Client, cq: CallbackQuery):
         await cq.answer("❌ Tasdiqlanmagan to'lov topilmadi.", show_alert=True)
         return
 
-    # Atomic claim: if two admins click simultaneously only the first wins.
     payment_id = payment["payment_id"]
     new_expiry = int(_time.time()) + 30 * 86400
     if not await claim_pending_payment(payment_id, "granted", new_expiry):
@@ -278,7 +260,6 @@ async def payment_approve_callback(client: Client, cq: CallbackQuery):
         await grant_subscription(target_id, days=30)
     except Exception as e:
         logger.error(f"Failed to grant subscription after approval for {target_id}: {e}")
-        # Revert the claim so the payment can be processed again
         try:
             async with get_db_connection() as db:
                 await db.execute(
@@ -296,7 +277,6 @@ async def payment_approve_callback(client: Client, cq: CallbackQuery):
     except Exception as e:
         logger.error(f"Failed to set active status for {target_id}: {e}")
 
-    # Auto-complete the login state if the user was waiting for approval
     try:
         from login_system.login_handlers import login_service
         from config import user_states
@@ -308,7 +288,6 @@ async def payment_approve_callback(client: Client, cq: CallbackQuery):
     except Exception as e:
         logger.error(f"Failed to auto-complete login state for user {target_id}: {e}")
 
-    # Referral bonus: reward the inviter when the referred user's payment is approved
     try:
         from feature_flags import is_referral_enabled
         from database import get_referrer, apply_referral_bonus, REFERRAL_BONUS_PAYMENT_DAYS
@@ -351,7 +330,6 @@ async def payment_approve_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^payno_(\d+)$") & _payment_admin_cb_filter)
 async def payment_reject_callback(client: Client, cq: CallbackQuery):
-    """Admin rejects a paid subscription -> refund the Stars."""
     from config import can_manage_users
     from database import get_latest_pending_payment, claim_pending_payment
 
@@ -371,7 +349,6 @@ async def payment_reject_callback(client: Client, cq: CallbackQuery):
         await cq.answer("❌ Bu to'lov allaqachon ko'rib chiqilgan.", show_alert=True)
         return
 
-    # Refund the Stars (best effort)
     try:
         await client.refund_star_payment(target_id, payment_id)
         refund_note = "💰 To'lov foydalanuvchiga qaytarildi (refund)."

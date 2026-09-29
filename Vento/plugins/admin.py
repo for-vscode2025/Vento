@@ -85,6 +85,7 @@ async def admin_command_handler(client: Client, message: Message):
     if is_owner(message.from_user.id):
         keyboard.append([InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor")])
         keyboard.append([InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins")])
+        keyboard.append([InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco")])
     
     keyboard.append([InlineKeyboardButton(get_text("back", lang), callback_data="menu_main")])
     
@@ -142,6 +143,7 @@ async def admin_panel_callback(client: Client, cq: CallbackQuery):
     if is_owner(cq.from_user.id):
         keyboard.append([InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor")])
         keyboard.append([InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins")])
+        keyboard.append([InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco")])
     
     keyboard.append([InlineKeyboardButton(get_text("back", lang), callback_data="menu_main")])
     
@@ -224,8 +226,6 @@ async def admin_sub_list_callback(client: Client, cq: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(buttons)
     )
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex("^admin_free_list$") & is_admin_callback_filter)
@@ -493,7 +493,6 @@ async def del_member_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex("^admin_active_users_daily$") & is_admin_callback_filter)
 async def admin_active_users_daily_callback(client: Client, cq: CallbackQuery):
-    """Kunlik eng faol foydalanuvchilarni ko'rsatish"""
     try:
         active_users = await get_most_active_users(limit=20, days=1)
     except Exception as e:
@@ -554,7 +553,6 @@ async def admin_active_users_daily_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_active_users_weekly$") & is_admin_callback_filter)
 async def admin_active_users_weekly_callback(client: Client, cq: CallbackQuery):
-    """Haftalik eng faol foydalanuvchilarni ko'rsatish"""
     try:
         active_users = await get_activity_by_period(period="weekly", limit=20)
     except Exception as e:
@@ -615,7 +613,6 @@ async def admin_active_users_weekly_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_active_users_monthly$") & is_admin_callback_filter)
 async def admin_active_users_monthly_callback(client: Client, cq: CallbackQuery):
-    """Oylik eng faol foydalanuvchilarni ko'rsatish"""
     try:
         active_users = await get_activity_by_period(period="monthly", limit=20)
     except Exception as e:
@@ -949,9 +946,6 @@ async def reject_sub_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.command("broadcast") & is_admin_filter)
 async def broadcast_handler(client: Client, message: Message):
-    """Barcha ro'yxatdagi foydalanuvchilarga xabar yuborish.
-    Foydalanish: /broadcast <matn> — yoki xabar yetkazganga reply qilib /broadcast.
-    Matn tayyor bolgach Send/Cancel tasdiq tugmalari chiqariladi."""
     user = await get_known_user(message.from_user.id)
     lang = user.get("language", "uz") if user else "uz"
 
@@ -973,7 +967,6 @@ async def broadcast_handler(client: Client, message: Message):
         source_msg_id = None
         text = message.text.split(maxsplit=1)[1]
     else:
-        # Broadcast matn kiritilmagan — avval so'raymiz
         user_states[message.from_user.id] = "broadcast_waiting_text"
         await message.reply_text(
             "📢 **Broadcast xabari**\n\n"
@@ -984,7 +977,6 @@ async def broadcast_handler(client: Client, message: Message):
         )
         return
 
-    # Send / Cancel tasdiq tuyonal: tugmalar chiqariladi
     user_states[message.from_user.id] = {
         "type": "broadcast_confirm",
         "source_msg_id": source_msg_id,
@@ -1007,7 +999,6 @@ async def broadcast_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex("^bc_send$") & is_admin_callback_filter)
 async def bc_send_callback(client: Client, cq: CallbackQuery):
-    """Broadcast tasdiqlash — Send tugmasi bosildan ham."""
     if not await can_broadcast(cq.from_user.id):
         await cq.answer("❌ Sizda bu amallni bajarish uchun Broadcast huquqi yo'q!", show_alert=True)
         return
@@ -1039,7 +1030,6 @@ async def bc_send_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^bc_cancel$") & is_admin_callback_filter)
 async def bc_cancel_callback(client: Client, cq: CallbackQuery):
-    """Broadcast bekor qilish"""
     from config import user_states
     user_states.pop(cq.from_user.id, None)
     try:
@@ -1050,7 +1040,6 @@ async def bc_cancel_callback(client: Client, cq: CallbackQuery):
 
 
 async def _broadcast_send_all(client, owner_id, user_ids, source_msg_id, text, chat_id, status):
-    """Broadcast xabarni barcha foydalanuvchilarga yuborish va natijani ko'rsatish."""
     await status.edit_text("🔓 Spambot unlock qilinmoqda...")
     unlock_success = await send_and_check_unlock(client)
     if unlock_success:
@@ -1187,7 +1176,6 @@ async def _broadcast_send_all(client, owner_id, user_ids, source_msg_id, text, c
 
 @Client.on_callback_query(filters.regex("^broadcast_retry$") & is_admin_callback_filter)
 async def broadcast_retry_callback(client: Client, cq: CallbackQuery):
-    """Xatoga tushgan userlarga qayta xabar yuborish"""
     if not await can_broadcast(cq.from_user.id):
         await cq.answer("❌ Sizda bu amallni bajarish uchun Broadcast yo'q!", show_alert=True)
         return
@@ -1271,7 +1259,6 @@ is_owner_filter = filters.create(owner_filter)
 
 @Client.on_callback_query(filters.regex("^admin_manage_admins$") & is_owner_filter)
 async def admin_manage_admins_callback(client: Client, cq: CallbackQuery):
-    """Adminlar ro'yxatini ko'rsatish (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1321,7 +1308,6 @@ async def admin_manage_admins_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^_admin_view_(\d+)$") & is_owner_filter)
 async def admin_view_callback(client: Client, cq: CallbackQuery):
-    """Admin profilini ko'rsatish (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1396,7 +1382,6 @@ async def admin_view_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^_perm_(\w+)_(\d+)$") & is_owner_filter)
 async def admin_toggle_permission_callback(client: Client, cq: CallbackQuery):
-    """Admin huquqini toggle qilish (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1497,7 +1482,6 @@ async def admin_toggle_permission_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^_admin_remove_confirm_(\d+)$") & is_owner_filter)
 async def admin_remove_confirm_callback(client: Client, cq: CallbackQuery):
-    """Adminlikdan olishni tasdiqlash (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1528,7 +1512,6 @@ async def admin_remove_confirm_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^_admin_remove_do_(\d+)$") & is_owner_filter)
 async def admin_remove_do_callback(client: Client, cq: CallbackQuery):
-    """Adminlikdan olish (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1586,7 +1569,6 @@ async def admin_remove_do_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_add_new$") & is_owner_filter)
 async def admin_add_new_callback(client: Client, cq: CallbackQuery):
-    """Yangi admin qo'shish uchun user ID so'rash (faqat Owner uchun)"""
     if not is_owner(cq.from_user.id):
         await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
         return
@@ -1606,7 +1588,6 @@ async def admin_add_new_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text)
 async def admin_add_handler(client: Client, message: Message):
-    """Yangi admin qo'shish handler"""
     from config import user_states
     from pyrogram import ContinuePropagation
     uid = message.from_user.id
@@ -1623,7 +1604,6 @@ async def admin_add_handler(client: Client, message: Message):
             )
             return
 
-        # Broadcast matni qabul qilindi — Send/Cancel tasdiq tugmalarini chiqaramiz
         user_states[uid] = {
             "type": "broadcast_confirm",
             "source_msg_id": None,
@@ -1694,7 +1674,6 @@ async def admin_add_handler(client: Client, message: Message):
     raw = (message.text or "").strip()
     lowered = raw.lower()
 
-    # 1-FILTR: Guruh/profil havolalari qabul qilinmaydi
     link_markers = ("t.me/", "telegram.me/", "telegram.dog/", "http://", "https://", "joinchat", "tg://")
     if any(m in lowered for m in link_markers) or lowered.startswith("+"):
         await message.reply_text(
@@ -1713,7 +1692,6 @@ async def admin_add_handler(client: Client, message: Message):
     if query.isdigit():
         target_id = int(query)
     elif _re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{3,31}", query):
-        # Telegram orqali tekshirish va odam akkounti ekanligini aniqlash
         try:
             resolved = await client.get_users(f"@{query}")
             if isinstance(resolved, list):
@@ -1821,17 +1799,12 @@ async def admin_add_handler(client: Client, message: Message):
         pass
 
 
-
 @Client.on_callback_query(filters.regex("^admin_tag_messages$") & is_admin_callback_filter)
 async def admin_tag_messages_callback(client: Client, cq: CallbackQuery):
-    """Tag matnlari ro'yxatini ko'rsatish"""
     import time
     start_time = time.time()
-    logger.info("[DIAG] HANDLER_START: handler=admin_tag_messages_callback callback_data=%s", cq.data)
 
     try:
-        # TAG_MESSAGES yangi backend'da dict bo'lmasdan qolishi mumkin.
-        # Hamma holatda xavfsiz ishlash uchun dict() ga aylantiramiz.
         try:
             tags = dict(TAG_MESSAGES)
         except Exception:
@@ -1839,8 +1812,6 @@ async def admin_tag_messages_callback(client: Client, cq: CallbackQuery):
 
         lines = ["💬 **Tag Matnlari Ro'yxati**\n\n"]
 
-        # Ro'yxat juda uzun qolmasligi uchun 4096 belg chegarasini hisobga olamiz.
-        # Oxirgi 50 ta ko'satamiz; qolganlarni jami sonida ko'rsatamiz.
         sorted_ids = sorted(tags.keys())
         MAX_SHOWN = 50
         for msg_id in sorted_ids[:MAX_SHOWN]:
@@ -1860,20 +1831,14 @@ async def admin_tag_messages_callback(client: Client, cq: CallbackQuery):
         try:
             await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
         except Exception as edit_err:
-            # MessageNotModified / ochirilgan xabar kabi kutilgan Telegram xatolarni
-            # handler buzilmasdan qabul qilamiz (jiravid nohuj, davom skipp).
-            logger.debug("[DIAG] admin_tag_messages edit_text xatolik: %s", edit_err)
+            logger.debug("admin_tag_messages edit_text xatolik: %s", edit_err)
         await cq.answer()
 
         duration_ms = (time.time() - start_time) * 1000
-        logger.info("[DIAG] HANDLER_END: handler=admin_tag_messages_callback duration_ms=%.2f", duration_ms)
         if duration_ms > 2000:
-            logger.warning("[DIAG] HANDLER_SLOW: handler=admin_tag_messages_callback duration_ms=%.2f", duration_ms)
+            logger.warning("HANDLER_SLOW: handler=admin_tag_messages_callback duration_ms=%.2f", duration_ms)
     except Exception as e:
         duration_ms = (time.time() - start_time) * 1000
-        logger.error("[DIAG] HANDLER_ERROR: handler=admin_tag_messages_callback duration_ms=%.2f error=%s", duration_ms, e, exc_info=True)
-        # Xatoni qayta ko'tarmaymiz — handler buzilmasligi uchun.
-        # Callbackni davom o'yno tugash uchun qabul qiymiz.
         try:
             await cq.answer()
         except Exception:
@@ -1882,7 +1847,6 @@ async def admin_tag_messages_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_tag_add$") & is_admin_callback_filter)
 async def admin_tag_add_callback(client: Client, cq: CallbackQuery):
-    """Yangi tag matn qo'shish uchun"""
     from config import user_states
     
     user_states[cq.from_user.id] = "waiting_for_tag_message"
@@ -1898,10 +1862,8 @@ async def admin_tag_add_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_complaints$") & is_admin_callback_filter)
 async def admin_complaints_callback(client: Client, cq: CallbackQuery):
-    """Shikoyatlar ro'yxatini ko'rsatish"""
     import time
     start_time = time.time()
-    logger.info("[DIAG] HANDLER_START: handler=admin_complaints_callback callback_data=%s", cq.data)
     
     try:
         complaints = await get_all_complaints(limit=20)
@@ -1929,17 +1891,14 @@ async def admin_complaints_callback(client: Client, cq: CallbackQuery):
         await cq.answer()
         
         duration_ms = (time.time() - start_time) * 1000
-        logger.info("[DIAG] HANDLER_END: handler=admin_complaints_callback duration_ms=%.2f", duration_ms)
         if duration_ms > 2000:
-            logger.warning("[DIAG] HANDLER_SLOW: handler=admin_complaints_callback duration_ms=%.2f", duration_ms)
+            logger.warning("HANDLER_SLOW: handler=admin_complaints_callback duration_ms=%.2f", duration_ms)
     except Exception as e:
         duration_ms = (time.time() - start_time) * 1000
-        logger.error("[DIAG] HANDLER_ERROR: handler=admin_complaints_callback duration_ms=%.2f error=%s", duration_ms, e, exc_info=True)
         raise
 
 @Client.on_callback_query(filters.regex(r"^complaints_(pending|read|replied)_(\d+)$") & is_admin_callback_filter)
 async def complaints_list_callback(client: Client, cq: CallbackQuery):
-    """Shikoyatlar ro'yxatini ko'rsatish (sahifalab)"""
     status = cq.matches[0].group(1)
     offset = int(cq.matches[0].group(2))
     
@@ -1989,7 +1948,6 @@ async def complaints_list_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^complaint_view_(\d+)$") & is_admin_callback_filter)
 async def complaint_view_callback(client: Client, cq: CallbackQuery):
-    """Bitta shikoyatni ko'rish"""
     complaint_id = int(cq.matches[0].group(1))
     complaint = await get_complaint_by_id(complaint_id)
     
@@ -2045,7 +2003,6 @@ async def complaint_view_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^complaint_read_(\d+)$") & is_admin_callback_filter)
 async def complaint_read_callback(client: Client, cq: CallbackQuery):
-    """Shikoyatni o'qilgan deb belgilash"""
     complaint_id = int(cq.matches[0].group(1))
     
     await mark_complaint_read(complaint_id)
@@ -2068,7 +2025,6 @@ async def complaint_read_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^complaint_reply_(\d+)$") & is_admin_callback_filter)
 async def complaint_reply_callback(client: Client, cq: CallbackQuery):
-    """Shikoyatga javob yozish"""
     from config import user_states
     
     complaint_id = int(cq.matches[0].group(1))
@@ -2083,7 +2039,6 @@ async def complaint_reply_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text & ~filters.command(["start"]))
 async def complaint_reply_handler(client: Client, message: Message):
-    """Shikoyatga javob yozish handler"""
     from config import user_states
     from pyrogram import ContinuePropagation
     
@@ -2129,7 +2084,6 @@ async def complaint_reply_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^admin_active_tasks_(\d+)$") & is_admin_callback_filter)
 async def admin_active_tasks_callback(client: Client, cq: CallbackQuery):
-    """Faol user tasklarini ko'rsatish (Admin Control Panel)"""
     page = int(cq.matches[0].group(1))
     per_page = 5
     
@@ -2202,7 +2156,6 @@ async def admin_active_tasks_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_task_control_(\d+)$") & is_admin_callback_filter)
 async def admin_task_control_callback(client: Client, cq: CallbackQuery):
-    """Task control panel - terminate/pause/ban user"""
     user_id = int(cq.matches[0].group(1))
     
     active_tasks = await get_all_active_tasks()
@@ -2243,7 +2196,6 @@ async def admin_task_control_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_task_terminate_(\d+)$") & is_admin_callback_filter)
 async def admin_task_terminate_callback(client: Client, cq: CallbackQuery):
-    """Taskni to'xtatish"""
     if not await can_ban(cq.from_user.id):
         await cq.answer("❌ Sizda bu amallni bajarish uchun Ban qilish yo'q!", show_alert=True)
         return
@@ -2270,7 +2222,6 @@ async def admin_task_terminate_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_task_terminate_ban_(\d+)$") & is_admin_callback_filter)
 async def admin_task_terminate_ban_callback(client: Client, cq: CallbackQuery):
-    """Taskni to'xtatish va userni ban qilish"""
     if not await can_ban(cq.from_user.id):
         await cq.answer("❌ Sizda bu amallni bajarish uchun Ban qilish yo'q!", show_alert=True)
         return
@@ -2296,13 +2247,8 @@ async def admin_task_terminate_ban_callback(client: Client, cq: CallbackQuery):
     await admin_active_tasks_callback(client, cq)
 
 
-# ---------------------------------------------------------------------------
-# Referral statistikasi (admin dashboard)
-# ---------------------------------------------------------------------------
-
 @Client.on_callback_query(filters.regex("^admin_referrals$") & is_admin_callback_filter)
 async def admin_referrals_callback(client: Client, cq: CallbackQuery):
-    """Admin referral dashboardi: umumiy statistika + top taklifchilar."""
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
@@ -2350,7 +2296,6 @@ async def admin_referrals_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_ref_detail_(\d+)$") & is_admin_callback_filter)
 async def admin_ref_detail_callback(client: Client, cq: CallbackQuery):
-    """Bir referrer'ning taklif qilganlari ro'yxati (kim kimni, holati bilan)."""
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
@@ -2393,7 +2338,6 @@ async def admin_ref_detail_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_ref_toggle$") & is_admin_callback_filter)
 async def admin_ref_toggle_callback(client: Client, cq: CallbackQuery):
-    """Referral tizimini yoqish/o'chirish (bot_settings orqali, butun bot uchun)."""
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return

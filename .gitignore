@@ -1,4 +1,5 @@
-# Backups
+# Other local projects (not part of this bot)
+_other/
 Vento_backup_*/
 
 # Environment files and credentials
@@ -7,8 +8,9 @@ Vento_backup_*/
 .env.production
 .env.local
 .env.development
+config.json
 
-# Sessions & Database
+# Sessions and database
 sessions/
 data/
 *.session
@@ -21,39 +23,23 @@ data/
 *.db-wal
 database_export.sql
 
-# Local configs and credentials
-config.json
-
-# Logs & temp files
+# Logs and temp
 *.log
 *.bak
 *_out.txt
-_run_err.log
-
-# Local diagnostic / development-only scripts
-_dbg.py
-_gen_*.py
-_write_*.py
-_test_*.py
-_p1.txt
-_p2.txt
-_p3.txt
-con*.txt
-migrate_*.py.tmp
 
 # Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
 .pytest_cache/
 venv/
 .venv/
 env/
 
-# Node (Frontend)
+# Node
 node_modules/
 dist/
+build/
 .svelte-kit/
 .next/
 out/
@@ -66,7 +52,3 @@ out/
 Thumbs.db
 *.swp
 *.swo
-
-# Local test fayllar (deploy/push qilinmaydi)
-test_login_bot.py
-test_sessions/

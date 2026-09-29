@@ -1,6 +1,3 @@
-"""
-Login System Integration - Plugin Handlers for Pyrogram Plugin Loader
-"""
 import logging
 from pyrogram import Client, filters, ContinuePropagation, StopPropagation
 from pyrogram.types import Message, CallbackQuery
@@ -17,13 +14,8 @@ from login_system import (
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Message & Callback Handlers for Pyrogram Plugin System
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.private & (filters.text | filters.contact), group=-12)
 async def login_phone_handler(client: Client, message: Message):
-    """Handle phone number input"""
     user_id = message.from_user.id
     
     old_state = user_states.get(user_id)
@@ -38,7 +30,6 @@ async def login_phone_handler(client: Client, message: Message):
     is_phone_state = (old_state_str == "waiting_for_phone" or new_state_str == "waiting_for_phone")
     is_own_contact = message.contact is not None and message.contact.user_id == user_id
     
-    # If user sent a contact card or phone-like text while state wasn't explicitly set, auto-start login
     if not is_phone_state and not is_own_contact:
         txt = (message.text or "").strip()
         digits = "".join(c for c in txt if c.isdigit())
@@ -69,7 +60,6 @@ async def login_phone_handler(client: Client, message: Message):
 @Client.on_message(filters.private & filters.text, group=-12)
 @handle_errors("login", "user_id", auto_retry=False)
 async def login_code_handler(client: Client, message: Message):
-    """Handle verification code input"""
     user_id = message.from_user.id
     
     old_state = user_states.get(user_id)
@@ -88,7 +78,6 @@ async def login_code_handler(client: Client, message: Message):
 @Client.on_message(filters.private & filters.text, group=-12)
 @handle_errors("login", "user_id", auto_retry=False)
 async def login_password_handler(client: Client, message: Message):
-    """Handle 2FA password input"""
     user_id = message.from_user.id
     
     old_state = user_states.get(user_id)
@@ -107,14 +96,12 @@ async def login_password_handler(client: Client, message: Message):
 @Client.on_callback_query(filters.regex("^cancel_login$"))
 @handle_errors("login", "user_id", auto_retry=False)
 async def cancel_login_callback(client: Client, callback_query: CallbackQuery):
-    """Handle login cancellation"""
     await login_handlers.handle_cancel_login(client, callback_query)
 
 
 @Client.on_callback_query(filters.regex(r"^admin_approve_(\d+)$"))
 @handle_errors("login", "user_id", auto_retry=False)
 async def admin_approve_callback(client: Client, callback_query: CallbackQuery):
-    """Handle admin approval"""
     target_id = int(callback_query.data.split("_")[2])
     await login_handlers.handle_admin_approve(client, callback_query, target_id)
 
@@ -122,7 +109,6 @@ async def admin_approve_callback(client: Client, callback_query: CallbackQuery):
 @Client.on_callback_query(filters.regex(r"^admin_reject_(\d+)$"))
 @handle_errors("login", "user_id", auto_retry=False)
 async def admin_reject_callback(client: Client, callback_query: CallbackQuery):
-    """Handle admin rejection"""
     target_id = int(callback_query.data.split("_")[2])
     await login_handlers.handle_admin_reject(client, callback_query, target_id)
 
@@ -130,13 +116,11 @@ async def admin_reject_callback(client: Client, callback_query: CallbackQuery):
 @Client.on_callback_query(filters.regex("^check_login_approval$"))
 @handle_errors("login", "user_id", auto_retry=False)
 async def check_approval_callback(client: Client, callback_query: CallbackQuery):
-    """Handle approval check button"""
     await login_handlers.handle_check_approval(client, callback_query)
 
 
 @Client.on_callback_query(filters.regex("^logout$"))
 async def logout_callback(client: Client, callback_query: CallbackQuery):
-    """Handle logout - CRITICAL: Force clear memory and update DB state"""
     from session_manager import close_user_client
     from database_adapter import LoginDatabaseAdapter
     
@@ -179,14 +163,12 @@ async def logout_callback(client: Client, callback_query: CallbackQuery):
 
 
 async def start_login_process(user_id: int):
-    """Start login process - backward compatibility wrapper"""
     session = await login_service.start_login(user_id)
     user_states[user_id] = LoginState.WAITING_PHONE.value
     return session
 
 
 async def get_login_state(user_id: int):
-    """Get login state - backward compatibility wrapper"""
     session = await login_service.state_manager.get_session(user_id)
     if session:
         return session.state.value
@@ -194,11 +176,9 @@ async def get_login_state(user_id: int):
 
 
 async def get_login_session(user_id: int):
-    """Get login session - compatibility wrapper"""
     return await login_service.state_manager.get_session(user_id)
 
 
 async def cancel_user_login(user_id: int) -> bool:
-    """Cancel user login - compatibility wrapper"""
     await login_service.cancel_login(user_id)
     return True

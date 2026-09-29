@@ -16,7 +16,6 @@ DEFAULT_COMMANDS = {
 
 @router.get("/")
 async def get_commands(user: dict = Depends(get_current_user)):
-    """Foydalanuvchining custom komandalari."""
     uid = user["id"]
     pool = await get_pool()
 
@@ -54,7 +53,6 @@ async def update_command(
     body: UpdateCommandRequest,
     user: dict = Depends(get_current_user)
 ):
-    """Custom komandani yangilash."""
     uid = user["id"]
     allowed = {"atag", "stop", "pause", "resume"}
     if body.command not in allowed:
@@ -86,7 +84,6 @@ async def update_command(
 
 @router.delete("/{command}")
 async def reset_command(command: str, user: dict = Depends(get_current_user)):
-    """Custom komandani default qiymatga qaytarish."""
     uid = user["id"]
     defaults = {"atag": "atag", "stop": "stop", "pause": "pause", "resume": "resume"}
     if command not in defaults:

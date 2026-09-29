@@ -1,7 +1,3 @@
-"""
-Supabase PostgreSQL uchun asinxron database ulanish moduli.
-asyncpg kutubxonasidan foydalanadi.
-"""
 import asyncpg
 import os
 import logging
@@ -12,7 +8,6 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 
 
 async def get_pool():
-    """Global connection pool olish."""
     if not hasattr(get_pool, "_pool") or get_pool._pool is None:
         if not DATABASE_URL:
             raise RuntimeError("DATABASE_URL environment variable o'rnatilmagan!")
@@ -29,7 +24,6 @@ async def get_pool():
 
 
 async def close_pool():
-    """Pool ni yopish."""
     if hasattr(get_pool, "_pool") and get_pool._pool:
         await get_pool._pool.close()
         get_pool._pool = None

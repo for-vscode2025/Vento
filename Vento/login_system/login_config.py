@@ -1,41 +1,30 @@
-"""
-Login Configuration - System settings and constants
-"""
 from dataclasses import dataclass
 from typing import Optional
 
 
 @dataclass
 class LoginSettings:
-    """Login system settings"""
     
-    # Session settings
-    session_timeout: int = 600  # 10 minutes
+    session_timeout: int = 600
     max_concurrent_logins: int = 50
     max_login_attempts: int = 5
     
-    # Phone validation
     phone_min_length: int = 8
     phone_max_length: int = 15
     require_country_code: bool = True
     
-    # Code validation
     code_length: int = 6
     code_retry_limit: int = 3
     
-    # Password validation
     password_min_length: int = 1
     password_retry_limit: int = 3
     
-    # Admin approval
     require_admin_approval: bool = True
     auto_approve_admins: bool = True
     
-    # Security
     cleanup_pending_on_failure: bool = True
     cleanup_pending_on_cancel: bool = True
     
-    # Messages
     messages: dict = None
     
     def __post_init__(self):
@@ -56,7 +45,6 @@ class LoginSettings:
                 "cancelled": "❌ Bekor qilindi. Qaytadan boshlash uchun `/start` yuboring.",
                 "approved": "🎉 **Tabriklaymiz!**\n\nAkkauntingiz admin tomonidan tasdiqlandi.\nBotdan foydalanish uchun /start bosing.",
                 "rejected": "❌ Sizning so'rovingiz admin tomonidan rad etildi.\n\nBatafsil ma'lumot uchun admin bilan bog'laning.",
-                # Enhanced error messages
                 "phone_number_invalid": "❌ **Telefon raqami noto'g'ri**\n\nRaqam xalqaro formatda bo'lishi kerak:\n• O'zbekiston: +998...\n• Rossiya / Qozog'iston: +7...\n• Boshqa davlatlar: +1..., +90..., +49...",
                 "phone_number_banned": "❌ **Telefon raqami bloklangan**\n\nBu raqam Telegram tomonidan taqiqlangan (Banned/VoIP).\nVirtual (VoIP) raqamlarga Telegram ruxsat bermaydi.",
                 "flood_wait": "⏳ **Ko'p urinishlar**\n\nTelegram tomonidan vaqtinchalik cheklov qo'yildi.\nIltimos, {wait_time} soniya kutib qaytadan urinib ko'ring.",
@@ -70,9 +58,7 @@ class LoginSettings:
 
 
 class LoginConstants:
-    """Login system constants"""
     
-    # States
     STATE_IDLE = "idle"
     STATE_WAITING_PHONE = "waiting_for_phone"
     STATE_WAITING_CODE = "waiting_for_code"
@@ -81,7 +67,6 @@ class LoginConstants:
     STATE_COMPLETED = "completed"
     STATE_FAILED = "failed"
     
-    # Callback data
     CALLBACK_CANCEL_LOGIN = "cancel_login"
     CALLBACK_ADMIN_APPROVE_PREFIX = "admin_approve_"
     CALLBACK_ADMIN_REJECT_PREFIX = "admin_reject_"
@@ -91,7 +76,6 @@ class LoginConstants:
     CALLBACK_RESEND_SMS = "resend_code_sms"
     CALLBACK_CODE_HELP = "code_help"
     
-    # Buttons
     BUTTON_CANCEL = "❌ Bekor qilish"
     BUTTON_APPROVE = "✅ Tasdiqlash"
     BUTTON_REJECT = "❌ Rad etish"
@@ -101,11 +85,9 @@ class LoginConstants:
     BUTTON_RESEND_SMS = "📲 Ilovaga kod yuborish"
     BUTTON_CODE_HELP = "❓ Kod kelmadimi?"
     
-    # Time limits
     CODE_EXPIRY_MINUTES = 5
     SESSION_EXPIRY_MINUTES = 10
     APPROVAL_TIMEOUT_HOURS = 24
 
 
-# Default settings instance
 default_settings = LoginSettings()

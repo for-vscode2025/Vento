@@ -1,4 +1,3 @@
-# pyrefly: ignore [missing-import]
 import asyncpg
 import random
 import string
@@ -12,10 +11,6 @@ logger = logging.getLogger(__name__)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
-# PostgreSQL (asyncpg) handles concurrent writes with row-level locking.
-# A process-wide write lock is not used: it would serialize unrelated
-# tables and stall the bot without giving multi-statement transactions
-# (each statement already auto-commits).
 
 def translate_query(sql, parameters):
     if not parameters:
@@ -61,10 +56,6 @@ class MockSQLiteCursor:
         return False
 
 class SafeCursorContextManager:
-    """Wrapper that matches aiosqlite's execute/executemany return object.
-    It can be awaited directly: cursor = await db.execute(...)
-    Or used as an async context manager: async with db.execute(...) as cursor:
-    """
     def __init__(self, connection, query_runner):
         self._connection = connection
         self._query_runner = query_runner
@@ -83,8 +74,6 @@ class SafeCursorContextManager:
         return False
 
 class SafeDatabaseConnection:
-    """Wrapper around an asyncpg connection with SQLite-style execute() compatibility.
-    """
     def __init__(self, conn):
         self._conn = conn
         self._tx = None
@@ -114,11 +103,9 @@ class SafeDatabaseConnection:
         return SafeCursorContextManager(self, _run)
 
     async def commit(self):
-        # asyncpg auto-commits each statement, no explicit commit needed
         pass
 
     async def rollback(self):
-        # asyncpg auto-commits, rollback is a no-op
         pass
 
     async def close(self):
@@ -141,18 +128,23 @@ async def init_pool():
     global db_pool
     async with db_pool_lock:
         if db_pool is None:
+            try:
+                from eco_mode import get_limits as _eco_limits, is_eco_sync as _is_eco_sync
+                _lim = _eco_limits(_is_eco_sync())
+                _min, _max = int(_lim.get("db_min", 1)), int(_lim.get("db_max", 5))
+            except Exception:
+                _min, _max = 1, 5
             db_pool = await asyncpg.create_pool(
                 DATABASE_URL,
-                min_size=3,
-                max_size=20,
+                min_size=_min,
+                max_size=_max,
                 ssl="require",
                 statement_cache_size=0
             )
-            logger.info("Bot PostgreSQL global pool yaratildi")
+            logger.info(f"Bot PostgreSQL global pool yaratildi (min={_min}, max={_max})")
 
 @asynccontextmanager
 async def get_db_connection():
-    """Returns a PostgreSQL connection from the pool. asyncpg auto-commits each statement."""
     global db_pool
     if db_pool is None:
         await init_pool()
@@ -165,7 +157,6 @@ async def get_db_connection():
         await db_pool.release(conn)
 
 async def init_db():
-    # PostgreSQL schema is already initialized in Supabase using schema.sql
     pass
 
 
@@ -180,7 +171,6 @@ async def _get_cached_user_data(user_id: int):
     if cached and (now - cached["timestamp"]) < CACHE_TTL:
         return cached
 
-    # Fetch all user info from DB
     async with get_db_connection() as db:
         async with db.execute("SELECT is_active, expiry_date FROM users WHERE user_id = ?", (user_id,)) as cursor:
             user_row = await cursor.fetchone()
@@ -216,18 +206,8 @@ async def get_user_subscription(user_id):
     data = await _get_cached_user_data(user_id)
     return data["expiry_date"]
 
-# ---------------------------------------------------------------------------
-# Payment system helpers (Telegram Stars / XTR)
-# ---------------------------------------------------------------------------
 
 async def grant_subscription(user_id: int, days: int = 30) -> int:
-    """Grant/extend a subscription.
-
-    Idempotent extension rule:
-        new_expiry = max(current_expiry, now) + days
-
-    Any pending referral bonus days are consumed here and added on top.
-    """
     import time
     now = int(time.time())
     current = await get_user_subscription(user_id)
@@ -255,11 +235,6 @@ async def grant_subscription(user_id: int, days: int = 30) -> int:
 
 
 async def record_payment(payment_id: str, user_id: int, amount: int, currency: str, invoice_payload: str = "") -> bool:
-    """Persist a successful payment receipt.
-
-    Returns True if the receipt was newly inserted, False if it already existed
-    (i.e. a duplicate delivery of the same telegram_payment_charge_id).
-    """
     import time
     async with get_db_connection() as db:
         cur = await db.execute(
@@ -274,7 +249,6 @@ async def record_payment(payment_id: str, user_id: int, amount: int, currency: s
 
 
 async def get_payment_record(payment_id: str):
-    """Return the stored payment receipt dict or None."""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT payment_id, user_id, amount, currency, invoice_payload, status, grant_status, granted_expiry, created_at, granted_at "
@@ -288,7 +262,6 @@ async def get_payment_record(payment_id: str):
 
 
 async def is_payment_granted(payment_id: str) -> bool:
-    """True if a payment receipt exists AND its subscription has already been granted."""
     rec = await get_payment_record(payment_id)
     if not rec:
         return False
@@ -296,7 +269,6 @@ async def is_payment_granted(payment_id: str) -> bool:
 
 
 async def mark_payment_granted(payment_id: str, granted_expiry: int) -> None:
-    """Mark a payment receipt as 'granted' after the subscription update commits."""
     import time
     async with get_db_connection() as db:
         await db.execute(
@@ -306,16 +278,11 @@ async def mark_payment_granted(payment_id: str, granted_expiry: int) -> None:
         await db.commit()
 
 
-# ---------------------------------------------------------------------------
-# Referral system helpers (taklif tizimi)
-# ---------------------------------------------------------------------------
-
-REFERRAL_BONUS_REGISTRATION_DAYS = 1   # referrer bonus when invitee /start's the bot
-REFERRAL_BONUS_PAYMENT_DAYS = 3        # referrer bonus when invitee's payment is approved
+REFERRAL_BONUS_REGISTRATION_DAYS = 1
+REFERRAL_BONUS_PAYMENT_DAYS = 3
 
 
 async def _ensure_referral_tables():
-    """Lazily create referral tables (works on both SQLite and PostgreSQL)."""
     async with get_db_connection() as db:
         await db.execute('''
             CREATE TABLE IF NOT EXISTS referrals (
@@ -333,11 +300,6 @@ async def _ensure_referral_tables():
 
 
 async def set_user_referrer(user_id: int, referrer_id: int) -> bool:
-    """Capture who invited this user (deep-link /start ref_<id>).
-
-    Returns True only for a brand-new referral; repeated /start by the same
-    user never re-triggers bonuses.
-    """
     if not referrer_id or referrer_id <= 0 or referrer_id == user_id:
         return False
     await _ensure_referral_tables()
@@ -353,7 +315,6 @@ async def set_user_referrer(user_id: int, referrer_id: int) -> bool:
 
 
 async def get_referrer(user_id: int):
-    """Return the referrer id for a user, or None."""
     await _ensure_referral_tables()
     async with get_db_connection() as db:
         async with db.execute(
@@ -364,7 +325,6 @@ async def get_referrer(user_id: int):
 
 
 async def get_referral_count(referrer_id: int) -> int:
-    """How many users this person has invited."""
     await _ensure_referral_tables()
     async with get_db_connection() as db:
         async with db.execute(
@@ -375,13 +335,6 @@ async def get_referral_count(referrer_id: int) -> int:
 
 
 async def apply_referral_bonus(referrer_id: int, days: int) -> bool:
-    """Reward the referrer with extra subscription days.
-
-    If the referrer already has a users row (admin-approved before), the bonus
-    extends their subscription immediately. Otherwise the days are stored as
-    pending and applied automatically on the referrer's next grant_subscription
-    call, so the admin-approval gate is never bypassed.
-    """
     if not referrer_id or referrer_id <= 0 or days <= 0:
         return False
     await _ensure_referral_tables()
@@ -404,7 +357,6 @@ async def apply_referral_bonus(referrer_id: int, days: int) -> bool:
 
 
 async def _consume_pending_referral_bonus(user_id: int) -> int:
-    """Return and clear the pending referral bonus days for a user."""
     await _ensure_referral_tables()
     async with get_db_connection() as db:
         async with db.execute(
@@ -419,7 +371,6 @@ async def _consume_pending_referral_bonus(user_id: int) -> int:
 
 
 async def _get_user_display(user_id: int):
-    """(username, first_name) — known_users, keyin users jadvalidan qidiradi."""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT username, first_name FROM known_users WHERE user_id = ?", (user_id,)
@@ -435,10 +386,6 @@ async def _get_user_display(user_id: int):
 
 
 async def get_referral_overview() -> dict:
-    """Umumiy referral statistikasi (admin dashboard uchun).
-
-    converted = obuna olgan takliflar (granted payment YOKI faol obuna).
-    """
     await _ensure_referral_tables()
     import time
     now = int(time.time())
@@ -471,10 +418,6 @@ async def get_referral_overview() -> dict:
 
 
 async def get_top_referrers(limit: int = 10):
-    """Eng ko'p taklif qilgan foydalanuvchilar (leaderboard).
-
-    Har bir yozuv: referrer_id, username, first_name, invited, paid.
-    """
     await _ensure_referral_tables()
     import time
     now = int(time.time())
@@ -509,7 +452,6 @@ async def get_top_referrers(limit: int = 10):
 
 
 async def get_referral_invitees(referrer_id: int, limit: int = 30):
-    """Bu foydalanuvchi kimlarni taklif qilgan + har birining holati."""
     await _ensure_referral_tables()
     import time
     now = int(time.time())
@@ -545,7 +487,6 @@ async def get_referral_invitees(referrer_id: int, limit: int = 30):
 
 
 async def get_latest_pending_payment(user_id: int):
-    """Return the most recent pending (unprocessed) payment for a user, or None."""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT payment_id, user_id, amount, currency, created_at FROM payments "
@@ -562,11 +503,6 @@ async def get_latest_pending_payment(user_id: int):
 
 
 async def claim_pending_payment(payment_id: str, new_status: str, granted_expiry: int = 0) -> bool:
-    """Atomically transition a pending payment to 'granted' or 'rejected'.
-
-    Returns True if this caller won the transition; False if the payment was
-    already processed (protects against two admins clicking simultaneously).
-    """
     if new_status not in ("granted", "rejected"):
         return False
     import time
@@ -588,7 +524,6 @@ async def add_or_update_user(user_id, expiry_date, username=None, first_name=Non
             VALUES ($1, $2, FALSE, $3, $4, 1)
             ON CONFLICT(user_id) DO UPDATE SET expiry_date = $5, warned = FALSE, username = $6, first_name = $7, is_active = 1
         ''', (user_id, expiry_date, username, first_name, expiry_date, username, first_name))
-        # User tasdiqlandi/obuna oldi — Navbatdagilar ro'yxatidan olib tashlaymiz
         try:
             await db.execute("DELETE FROM pending_approvals WHERE user_id = $1", (user_id,))
         except Exception:
@@ -596,7 +531,6 @@ async def add_or_update_user(user_id, expiry_date, username=None, first_name=Non
         await db.commit()
 
 async def set_user_active_status(user_id: int, is_active: bool) -> bool:
-    """Set user active status (1 = active, 0 = inactive/logged out). Column is INTEGER."""
     _user_status_cache.pop(user_id, None)
     async with get_db_connection() as db:
         await db.execute("UPDATE users SET is_active = $1 WHERE user_id = $2", (1 if is_active else 0, user_id))
@@ -604,16 +538,10 @@ async def set_user_active_status(user_id: int, is_active: bool) -> bool:
         return True
 
 async def get_user_active_status(user_id: int) -> bool:
-    """Get user active status (returns True if active, False if inactive/logged out)"""
     data = await _get_cached_user_data(user_id)
     return data["is_active"]
 
 async def users_row_exists(user_id: int) -> bool:
-    """True if a users-table row exists for this user.
-
-    Distinguishes 'logged out' (row exists with is_active=0) from
-    'pending admin approval' (login completed but no users row yet).
-    """
     async with get_db_connection() as db:
         async with db.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
@@ -628,13 +556,6 @@ async def remove_user(user_id):
 
 
 async def delete_user(user_id):
-    """Delete user from the users table (alias for remove_user).
-
-    Used by the login/logout flow (``plugins/login.py`` calls
-    ``from database import delete_user``).  Deletes the row so that the
-    start handler's STEP6a "pending approval" guard no longer fires
-    after an explicit logout.
-    """
     _user_status_cache.pop(user_id, None)
     async with get_db_connection() as db:
         await db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
@@ -675,7 +596,6 @@ async def add_scraped_member(user_id, username, first_name, group_id):
         await db.commit()
 
 async def add_scraped_members_batch(members_batch):
-    """Adds a batch of scraped members to the database in a single transaction."""
     async with get_db_connection() as db:
         await db.executemany('''
             INSERT INTO scraped_members (user_id, username, first_name, group_id)
@@ -697,7 +617,6 @@ async def stream_members_by_group(group_id, offset=0):
                 yield {"user_id": row[0], "username": row[1], "first_name": row[2]}
 
 async def get_all_scraped_groups(owner_id=None):
-    """Guruhlar ro'yxati. owner_id berilsa - faqat o'shaning bazalari."""
     async with get_db_connection() as db:
         if owner_id is not None:
             async with db.execute(
@@ -713,7 +632,6 @@ async def get_all_scraped_groups(owner_id=None):
         return [{"group_id": r[0], "group_title": r[1], "date_scraped": r[2], "owner_id": r[3]} for r in rows]
 
 async def search_groups(query: str, limit: int = 20, owner_id: int = None):
-    """Guruhlarni ID, nomi yoki owner_id bo'yicha qidirish (ILIKE case-insensitive)"""
     async with get_db_connection() as db:
         clean_q = query.strip()
         pattern = f"%{clean_q}%"
@@ -737,7 +655,6 @@ async def search_groups(query: str, limit: int = 20, owner_id: int = None):
             return [{"group_id": r[0], "group_title": r[1], "date_scraped": r[2], "owner_id": r[3]} for r in rows]
 
 async def get_group_member_count(group_id: str) -> int:
-    """Guruh a'zolari sonini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT COUNT(*) FROM scraped_members WHERE group_id = ?",
@@ -747,7 +664,6 @@ async def get_group_member_count(group_id: str) -> int:
             return row[0] if row else 0
 
 async def get_user_info_from_scraped(user_id):
-    """Scraped members jadvidan user ma'lumotlarini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT username, first_name FROM scraped_members WHERE user_id = ? LIMIT 1",
@@ -759,7 +675,6 @@ async def get_user_info_from_scraped(user_id):
             return None
 
 async def get_all_scraped_groups_admin():
-    """Admin uchun: barcha foydalanuvchilarning bazalari + kim yig'ganligini ko'rsatish."""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups ORDER BY owner_id, date_scraped DESC"
@@ -794,7 +709,6 @@ async def get_violation_count(user_id):
     return count
 
 async def add_violation(user_id, reason=None):
-    """Ban hisoblagichini oshiradi. reason chaqiruvchilar uchun qabul qilinadi, saqlanadigan qiymat — count."""
     async with get_db_connection() as db:
         async with db.execute("SELECT violation_count FROM banned_users WHERE user_id = ?", (user_id,)) as cursor:
             row = await cursor.fetchone()
@@ -815,9 +729,7 @@ async def remove_ban(user_id):
         await db.commit()
 
 
-
 async def get_group_info(group_id):
-    """Bitta guruh haqida to'liq ma'lumot"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups WHERE group_id = ?",
@@ -829,7 +741,6 @@ async def get_group_info(group_id):
             return {"group_id": row[0], "group_title": row[1], "date_scraped": row[2], "owner_id": row[3]}
 
 async def get_members_by_group_paginated(group_id, offset=0, limit=50):
-    """Guruh a'zolarini sahifalab olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT user_id, username, first_name FROM scraped_members WHERE group_id = ? LIMIT ? OFFSET ?",
@@ -839,7 +750,6 @@ async def get_members_by_group_paginated(group_id, offset=0, limit=50):
             return [{"user_id": r[0], "username": r[1], "first_name": r[2]} for r in rows]
 
 async def add_manual_members(group_id, members):
-    """Qo'lda a'zolar qo'shish"""
     async with get_db_connection() as db:
         for m in members:
             await db.execute(
@@ -849,7 +759,6 @@ async def add_manual_members(group_id, members):
         await db.commit()
 
 async def generate_unique_group_id():
-    """10 xonali unikal ID (faqat raqam) yaratish"""
     async with get_db_connection() as db:
         while True:
             new_id = ''.join(random.choices(string.digits, k=10))
@@ -858,7 +767,6 @@ async def generate_unique_group_id():
                     return new_id
 
 async def get_group_id_by_title(group_title: str, owner_id: int = None):
-    """Guruh nomiga (va owner_id ga) qarab bazadagi ID ni qaytaradi (merge uchun)"""
     async with get_db_connection() as db:
         if owner_id is not None:
             async with db.execute(
@@ -875,13 +783,11 @@ async def get_group_id_by_title(group_title: str, owner_id: int = None):
         return row[0] if row else None
 
 async def update_group_date(group_id: str, date_scraped: int):
-    """Guruh oxirgi scrape sanasini yangilash"""
     async with get_db_connection() as db:
         await db.execute("UPDATE scraped_groups SET date_scraped = ? WHERE group_id = ?", (date_scraped, group_id))
         await db.commit()
 
 async def clean_users_without_username():
-    """Username'siz barcha userlarni o'chirish"""
     async with get_db_connection() as db:
         cursor = await db.execute("DELETE FROM scraped_members WHERE username IS NULL OR username = ''")
         deleted_count = cursor.rowcount
@@ -917,7 +823,6 @@ async def get_all_free_users():
 
 
 async def register_known_user(user_id: int, username=None, first_name=None, language='uz'):
-    """Foydalanuvchini ro'yxatdan o'tkazish (birinchi marta joined_date saqlanadi)"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -932,7 +837,6 @@ async def register_known_user(user_id: int, username=None, first_name=None, lang
         """, (user_id, username, first_name, now, now, language))
         await db.commit()
 
-    # Update cache in-place so subsequent reads in same request don't re-query DB
     cached = _user_status_cache.get(user_id)
     if cached:
         existing_known = cached.get("known_user") or {}
@@ -959,7 +863,6 @@ async def get_known_user(user_id: int):
     return data["known_user"]
 
 async def update_user_language(user_id: int, language: str):
-    """Foydalanuvchi tilini yangilash"""
     _user_status_cache.pop(user_id, None)
     async with get_db_connection() as db:
         await db.execute(
@@ -969,7 +872,6 @@ async def update_user_language(user_id: int, language: str):
         await db.commit()
 
 async def get_all_registered_user_ids():
-    """Barcha ma'lum foydalanuvchi ID lari"""
     async with get_db_connection() as db:
         async with db.execute("""
             SELECT DISTINCT user_id FROM (
@@ -984,7 +886,6 @@ async def get_all_registered_user_ids():
             return [r[0] for r in rows]
 
 async def search_users(query: str):
-    """ID yoki username bo'yicha qidirish"""
     query = query.strip().lstrip("@")
     async with get_db_connection() as db:
         if query.isdigit():
@@ -1016,7 +917,6 @@ async def search_users(query: str):
         return ids
 
 async def get_user_database_stats(owner_id: int):
-    """Foydalanuvchi bazalari statistikasi"""
     groups = await get_all_scraped_groups(owner_id=owner_id)
     total_members = 0
     for g in groups:
@@ -1024,7 +924,6 @@ async def get_user_database_stats(owner_id: int):
     return {"group_count": len(groups), "total_members": total_members, "groups": groups}
 
 async def delete_user_databases(owner_id: int):
-    """Foydalanuvchining barcha bazalarini o'chirish"""
     groups = await get_all_scraped_groups(owner_id=owner_id)
     for g in groups:
         await delete_scraped_group(g["group_id"])
@@ -1039,7 +938,6 @@ async def get_all_banned_users():
             return [{"user_id": r[0], "violation_count": r[1]} for r in rows]
 
 async def get_admin_stats():
-    """Admin dashboard statistikasi"""
     async with get_db_connection() as db:
         stats = {}
         for table, key in [
@@ -1062,14 +960,6 @@ async def get_admin_stats():
 
 
 async def get_user_funnel_stats() -> dict:
-    """Foydalanuvchilar haqida statistika (4 toifa).
-
-    Jami  — barcha ma'lum foydalanuvchilar (start bosganlar + tasdiqlanganlar).
-    Boshlang'ich  — /start bosgan yoki login boshlagan, lekin login tugatmaganlar.
-    O'rta (middle) — login tugatgan, admin tasdiqlashini kutayotganlar
-        (Navbatdagilar — pending_approvals ro'yxatida bor, lekin hali users jadvalida yo'q).
-    Muvaffaqiyatli — nomer ulab, tasdiqlashdan o'tganlar (users jadvalida bor).
-    """
     async with get_db_connection() as db:
         async with db.execute("SELECT user_id FROM known_users") as cursor:
             known_rows = await cursor.fetchall()
@@ -1086,8 +976,8 @@ async def get_user_funnel_stats() -> dict:
 
     total = len(total_ids)
     successful = len(approved_ids)
-    middle = len(middle_ids - approved_ids)  # tasdiqlanmagan navbatdagilar
-    beginner = max(0, total - successful - middle)  # start bosgan, hali tugatmagan
+    middle = len(middle_ids - approved_ids)
+    beginner = max(0, total - successful - middle)
 
     return {
         "total": total,
@@ -1097,12 +987,7 @@ async def get_user_funnel_stats() -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Navbatdagilar — tasdiqlash kutilayotgan login so'rovlari (pending_approvals)
-# ---------------------------------------------------------------------------
-
 async def _ensure_pending_approvals_table():
-    """pending_approvals jadvalini yaratish (Supabase/PostgreSQL)."""
     async with get_db_connection() as db:
         await db.execute('''
             CREATE TABLE IF NOT EXISTS pending_approvals (
@@ -1115,7 +1000,6 @@ async def _ensure_pending_approvals_table():
 
 
 async def add_pending_approval(user_id: int, phone: str = None) -> bool:
-    """Login tugatgan, lekin tasdiqlanmagan foydalanuvchini Navbatga qo'shish."""
     try:
         await _ensure_pending_approvals_table()
         import time
@@ -1134,7 +1018,6 @@ async def add_pending_approval(user_id: int, phone: str = None) -> bool:
 
 
 async def remove_pending_approval(user_id: int) -> bool:
-    """Tasdiqlandi/rad etildi/chiqdi — Navbatdan olib tashlash."""
     try:
         await _ensure_pending_approvals_table()
         async with get_db_connection() as db:
@@ -1147,7 +1030,6 @@ async def remove_pending_approval(user_id: int) -> bool:
 
 
 def _session_file_pending_ids() -> set:
-    """Eski (backfill) uchun: session fayli bor userlar (asosiy slot)."""
     import os
     from config import SESSIONS_DIR
     session_ids = set()
@@ -1164,13 +1046,6 @@ def _session_file_pending_ids() -> set:
 
 
 async def get_pending_approvals() -> list:
-    """Tasdiqlash kutilayotgan foydalanuvchilar ro'yxati.
-
-    Asosiy manba: pending_approvals jadvali.
-    Agar jadval bo'sh bo'lsa, serverdagi session fayllariga qarab eski
-    kutayotganlar (masalan bot bilan boshqa usulda login qilganlar) ham
-    backfill qilinadi — shunda mavjud statistikalar yo'qolmaydi.
-    """
     await _ensure_pending_approvals_table()
     async with get_db_connection() as db:
         async with db.execute(
@@ -1181,7 +1056,6 @@ async def get_pending_approvals() -> list:
     if rows:
         return [{"user_id": r[0], "created_at": r[1] or 0, "phone": r[2]} for r in rows]
 
-    # Backfill: session fayli bor, lekin users jadvalida yo'q userlar
     session_ids = _session_file_pending_ids()
     async with get_db_connection() as db:
         async with db.execute("SELECT user_id FROM users") as cursor:
@@ -1206,7 +1080,6 @@ async def get_pending_approvals() -> list:
     return result
 
 async def get_user_full_profile(user_id: int):
-    """Foydalanuvchi haqida to'liq ma'lumot"""
     known = await get_known_user(user_id)
     sub_expiry = await get_user_subscription(user_id)
     is_free = await is_free_user(user_id)
@@ -1248,7 +1121,6 @@ async def get_user_full_profile(user_id: int):
 
 
 async def add_update(title: str, content: str, created_by: int):
-    """Yangi yangilanish qo'shish"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1260,7 +1132,6 @@ async def add_update(title: str, content: str, created_by: int):
         return cursor.lastrowid
 
 async def get_all_updates():
-    """Barcha yangilanishlarni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, title, content, created_at, created_by FROM updates ORDER BY created_at DESC"
@@ -1269,7 +1140,6 @@ async def get_all_updates():
             return [{"id": r[0], "title": r[1], "content": r[2], "created_at": r[3], "created_by": r[4]} for r in rows]
 
 async def get_latest_update():
-    """Eng oxirgi yangilanishni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, title, content, created_at, created_by FROM updates ORDER BY created_at DESC LIMIT 1"
@@ -1280,7 +1150,6 @@ async def get_latest_update():
             return {"id": row[0], "title": row[1], "content": row[2], "created_at": row[3], "created_by": row[4]}
 
 async def get_update_by_id(update_id: int):
-    """ID bo'yicha yangilanishni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, title, content, created_at, created_by FROM updates WHERE id = ?",
@@ -1292,14 +1161,12 @@ async def get_update_by_id(update_id: int):
             return {"id": row[0], "title": row[1], "content": row[2], "created_at": row[3], "created_by": row[4]}
 
 async def delete_update(update_id: int):
-    """Yangilanishni o'chirish"""
     async with get_db_connection() as db:
         await db.execute("DELETE FROM updates WHERE id = ?", (update_id,))
         await db.execute("DELETE FROM read_updates WHERE update_id = ?", (update_id,))
         await db.commit()
 
 async def mark_update_read(user_id: int, update_id: int):
-    """Yangilanishni o'qilgan deb belgilash"""
     async with get_db_connection() as db:
         await db.execute(
             "INSERT INTO read_updates (user_id, update_id) VALUES (?, ?) ON CONFLICT (user_id, update_id) DO NOTHING",
@@ -1308,7 +1175,6 @@ async def mark_update_read(user_id: int, update_id: int):
         await db.commit()
 
 async def has_user_read_update(user_id: int, update_id: int) -> bool:
-    """Foydalanuvchi yangilanishni o'qiganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT 1 FROM read_updates WHERE user_id = ? AND update_id = ?",
@@ -1317,7 +1183,6 @@ async def has_user_read_update(user_id: int, update_id: int) -> bool:
             return bool(await cursor.fetchone())
 
 async def get_unread_updates_count(user_id: int) -> int:
-    """O'qilmagan yangilanishlar soni"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT COUNT(*) FROM updates WHERE id NOT IN (SELECT update_id FROM read_updates WHERE user_id = ?)",
@@ -1327,7 +1192,6 @@ async def get_unread_updates_count(user_id: int) -> int:
             return row[0] if row else 0
 
 async def get_update_notification_pref(user_id: int) -> bool:
-    """Yangilanish bildirishnomasi o'chirilganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT disable_update_notifications FROM user_preferences WHERE user_id = ?",
@@ -1337,7 +1201,6 @@ async def get_update_notification_pref(user_id: int) -> bool:
             return bool(row[0]) if row else False
 
 async def get_user_utag_commands(user_id: int) -> dict:
-    """Foydalanuvchining utag komandalarini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT utag_atag_cmd, utag_stop_cmd, utag_pause_cmd, utag_resume_cmd FROM user_preferences WHERE user_id = ?",
@@ -1355,7 +1218,6 @@ async def get_user_utag_commands(user_id: int) -> dict:
 
 
 async def save_user_utag_command(user_id: int, cmd_type: str, command: str):
-    """Utag komandasini saqlash"""
     existing = await get_user_utag_commands(user_id)
     atag = command if cmd_type == "atag" else existing["atag"]
     stop = command if cmd_type == "stop" else existing["stop"]
@@ -1372,7 +1234,6 @@ async def save_user_utag_command(user_id: int, cmd_type: str, command: str):
 
 
 async def set_update_notification_pref(user_id: int, disabled: bool):
-    """Yangilanish bildirishnomasi sozlamasini o'zgartirish"""
     async with get_db_connection() as db:
         await db.execute('''
             INSERT INTO user_preferences (user_id, disable_update_notifications)
@@ -1397,7 +1258,6 @@ async def update_last_nakrutka_time(user_id: int, timestamp: int):
         await db.commit()
 
 async def log_user_action(user_id: int, action: str):
-    """Foydalanuvchi amalini tarixga yozib qo'yadi"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1408,7 +1268,6 @@ async def log_user_action(user_id: int, action: str):
         await db.commit()
 
 async def get_user_recent_actions(user_id: int, limit: int = 10):
-    """Foydalanuvchining oxirgi amallarini olib beradi"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT action, timestamp FROM user_actions WHERE user_id = ? ORDER BY timestamp DESC LIMIT ?",
@@ -1422,7 +1281,6 @@ _admin_cols_ensured = False
 
 
 async def _ensure_admin_permission_columns():
-    """Ensure admins table contains new permission columns"""
     global _admin_cols_ensured
     if _admin_cols_ensured:
         return
@@ -1437,7 +1295,6 @@ async def _ensure_admin_permission_columns():
 
 
 async def add_admin(admin_id: int, joined_date: int, admin_date: int):
-    """Yangi admin qo'shish"""
     await _ensure_admin_permission_columns()
     async with get_db_connection() as db:
         await db.execute('''
@@ -1450,13 +1307,11 @@ async def add_admin(admin_id: int, joined_date: int, admin_date: int):
         await db.commit()
 
 async def remove_admin(admin_id: int):
-    """Adminlikdan olish"""
     async with get_db_connection() as db:
         await db.execute("DELETE FROM admins WHERE admin_id = ?", (admin_id,))
         await db.commit()
 
 async def get_all_admins():
-    """Barcha adminlarni olish"""
     await _ensure_admin_permission_columns()
     async with get_db_connection() as db:
         async with db.execute("""
@@ -1474,7 +1329,6 @@ async def get_all_admins():
             } for r in rows]
 
 async def log_admin_action(admin_id: int, action: str, target_id: int = None, details: str = None):
-    """Admin amalini log qilish (audit trail)"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1485,7 +1339,6 @@ async def log_admin_action(admin_id: int, action: str, target_id: int = None, de
         await db.commit()
 
 async def get_admin_logs(limit: int = 50, admin_id: int = None):
-    """Admin loglarini olish"""
     async with get_db_connection() as db:
         if admin_id:
             async with db.execute(
@@ -1505,7 +1358,6 @@ async def get_admin_logs(limit: int = 50, admin_id: int = None):
         } for r in rows]
 
 async def get_admin_info(admin_id: int):
-    """Admin haqida ma'lumot olish"""
     await _ensure_admin_permission_columns()
     async with get_db_connection() as db:
         async with db.execute("""
@@ -1525,7 +1377,6 @@ async def get_admin_info(admin_id: int):
             }
 
 async def update_admin_permission(admin_id: int, permission: str, value: bool):
-    """Admin huquqini o'zgartirish"""
     await _ensure_admin_permission_columns()
     async with get_db_connection() as db:
         await db.execute(f"UPDATE admins SET {permission} = ? WHERE admin_id = ?", (1 if value else 0, admin_id))
@@ -1533,7 +1384,6 @@ async def update_admin_permission(admin_id: int, permission: str, value: bool):
 
 
 async def create_complaint_table(db=None):
-    """Shikoyatlar jadvalini yaratish"""
     if db is not None:
         await db.execute('''
             CREATE TABLE IF NOT EXISTS complaints (
@@ -1572,7 +1422,6 @@ async def create_complaint_table(db=None):
             await conn.commit()
 
 async def add_complaint(user_id: int, username: str, first_name: str, subject: str, message: str, photo_file_id: str = None) -> int:
-    """Yangi shikoyat qo'shish, shikoyat ID sini qaytaradi"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1584,7 +1433,6 @@ async def add_complaint(user_id: int, username: str, first_name: str, subject: s
         return cursor.lastrowid
 
 async def get_complaint_by_id(complaint_id: int):
-    """ID bo'yicha shikoyatni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, username, first_name, subject, message, photo_file_id, status, created_at, read_at, admin_reply, replied_at FROM complaints WHERE id = ?",
@@ -1601,7 +1449,6 @@ async def get_complaint_by_id(complaint_id: int):
             }
 
 async def get_all_complaints(limit: int = 50, offset: int = 0):
-    """Barcha shikoyatlarni olish (sahifalab)"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, username, first_name, subject, message, photo_file_id, status, created_at, read_at, admin_reply, replied_at FROM complaints ORDER BY created_at DESC LIMIT ? OFFSET ?",
@@ -1616,7 +1463,6 @@ async def get_all_complaints(limit: int = 50, offset: int = 0):
             } for r in rows]
 
 async def get_complaint_count(status: str = None):
-    """Shikoyatlar sonini olish (status bo'yicha)"""
     if status:
         async with get_db_connection() as db:
             async with db.execute("SELECT COUNT(*) FROM complaints WHERE status = ?", (status,)) as cursor:
@@ -1629,7 +1475,6 @@ async def get_complaint_count(status: str = None):
                 return row[0] if row else 0
 
 async def get_pending_complaints(limit: int = 50, offset: int = 0):
-    """Kutilayotgan shikoyatlarni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, username, first_name, subject, message, photo_file_id, status, created_at, read_at, admin_reply, replied_at FROM complaints WHERE status = 'pending' ORDER BY created_at DESC LIMIT ? OFFSET ?",
@@ -1644,7 +1489,6 @@ async def get_pending_complaints(limit: int = 50, offset: int = 0):
             } for r in rows]
 
 async def get_complaints_by_status(status: str, limit: int = 50, offset: int = 0):
-    """Shikoyatlarni status bo'yicha olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, username, first_name, subject, message, photo_file_id, status, created_at, read_at, admin_reply, replied_at FROM complaints WHERE status = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
@@ -1659,7 +1503,6 @@ async def get_complaints_by_status(status: str, limit: int = 50, offset: int = 0
             } for r in rows]
 
 async def has_accepted_chat_terms(user_id: int) -> bool:
-    """Foydalanuvchi chat shartlarini qabul qilganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT 1 FROM chat_terms_accepted WHERE user_id = ?",
@@ -1667,12 +1510,8 @@ async def has_accepted_chat_terms(user_id: int) -> bool:
         ) as cursor:
             return bool(await cursor.fetchone())
 
-# ---------------------------------------------------------------------------
-# User Activity Statistics (user aktivligi statistikasi)
-# ---------------------------------------------------------------------------
 
 async def create_user_activity_stats_table():
-    """User activity statistikasi jadvalini yaratish"""
     async with get_db_connection() as db:
         await db.execute('''
             CREATE TABLE IF NOT EXISTS user_activity_stats (
@@ -1696,13 +1535,11 @@ async def create_user_activity_stats_table():
         await db.commit()
 
 async def record_utag_activity(user_id: int, members_tagged: int):
-    """Utag amalini qayd etish"""
     import time
     now = int(time.time())
     await create_user_activity_stats_table()
     
     async with get_db_connection() as db:
-        # Kunlik hisoblagichlarni yangilash (agar yangi kunga o'tgan bo'lsa)
         await db.execute('''
             UPDATE user_activity_stats 
             SET daily_utag_count = 0, daily_scraper_count = 0, daily_massdm_count = 0,
@@ -1711,7 +1548,6 @@ async def record_utag_activity(user_id: int, members_tagged: int):
             WHERE user_id = ? AND last_daily_reset < ?
         ''', (now, user_id, now - 86400))
         
-        # Asosiy statistikani yangilash
         await db.execute('''
             INSERT INTO user_activity_stats 
             (user_id, utag_count, utag_members_count, last_activity, daily_utag_count, daily_utag_members, last_daily_reset)
@@ -1726,13 +1562,11 @@ async def record_utag_activity(user_id: int, members_tagged: int):
         await db.commit()
 
 async def record_scraper_activity(user_id: int, members_scraped: int):
-    """Scraper amalini qayd etish"""
     import time
     now = int(time.time())
     await create_user_activity_stats_table()
     
     async with get_db_connection() as db:
-        # Kunlik hisoblagichlarni yangilash
         await db.execute('''
             UPDATE user_activity_stats 
             SET daily_utag_count = 0, daily_scraper_count = 0, daily_massdm_count = 0,
@@ -1755,13 +1589,11 @@ async def record_scraper_activity(user_id: int, members_scraped: int):
         await db.commit()
 
 async def record_massdm_activity(user_id: int, members_sent: int):
-    """MassDM amalini qayd etish"""
     import time
     now = int(time.time())
     await create_user_activity_stats_table()
     
     async with get_db_connection() as db:
-        # Kunlik hisoblagichlarni yangilash
         await db.execute('''
             UPDATE user_activity_stats 
             SET daily_utag_count = 0, daily_scraper_count = 0, daily_massdm_count = 0,
@@ -1784,7 +1616,6 @@ async def record_massdm_activity(user_id: int, members_sent: int):
         await db.commit()
 
 async def get_user_activity_stats(user_id: int):
-    """Foydalanuvchi aktivligi statistikasini olish"""
     await create_user_activity_stats_table()
     async with get_db_connection() as db:
         async with db.execute(
@@ -1813,14 +1644,12 @@ async def get_user_activity_stats(user_id: int):
             return None
 
 async def get_most_active_users(limit: int = 20, days: int = 7):
-    """Eng faol foydalanuvchilar (kunlik ishlatishlar asosida)"""
     await create_user_activity_stats_table()
     import time
     now = int(time.time())
     cutoff_time = now - (days * 86400)
     
     async with get_db_connection() as db:
-        # Faollik ballini hisoblaymiz: kunlik utag + kunlik scraper + kunlik massdm
         async with db.execute('''
             SELECT uas.user_id, ku.username, ku.first_name,
                    uas.daily_utag_count, uas.daily_scraper_count, uas.daily_massdm_count,
@@ -1852,16 +1681,14 @@ async def get_most_active_users(limit: int = 20, days: int = 7):
             "total_scraper_members": r[10],
             "total_massdm_members": r[11],
             "last_activity": r[12],
-            "activity_score": r[3] + r[4] + r[5]  # Kunlik faollik balli
+            "activity_score": r[3] + r[4] + r[5]
         })
     return result
 
 async def get_activity_by_period(period: str = "daily", limit: int = 20):
-    """Davriy bo'yicha eng faol foydalanuvchilar"""
     await create_user_activity_stats_table()
     
     if period == "daily":
-        # Kunlik statistika (daily_* maydonlari)
         async with get_db_connection() as db:
             async with db.execute('''
                 SELECT uas.user_id, ku.username, ku.first_name,
@@ -1876,7 +1703,6 @@ async def get_activity_by_period(period: str = "daily", limit: int = 20):
             ''', (int(time.time()) - 86400, limit)) as cursor:
                 rows = await cursor.fetchall()
     elif period == "weekly":
-        # Haftalik statistika (last_activity asosida)
         import time
         cutoff = int(time.time()) - (7 * 86400)
         async with get_db_connection() as db:
@@ -1893,7 +1719,6 @@ async def get_activity_by_period(period: str = "daily", limit: int = 20):
             ''', (cutoff, limit)) as cursor:
                 rows = await cursor.fetchall()
     elif period == "monthly":
-        # Oylik statistika
         import time
         cutoff = int(time.time()) - (30 * 86400)
         async with get_db_connection() as db:
@@ -1945,7 +1770,6 @@ async def get_activity_by_period(period: str = "daily", limit: int = 20):
     return result
 
 async def accept_chat_terms(user_id: int):
-    """Chat shartlarini qabul qilish"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1956,7 +1780,6 @@ async def accept_chat_terms(user_id: int):
         await db.commit()
 
 async def send_chat_message(sender_id: int, receiver_id: int, message: str, photo_file_id: str = None) -> int:
-    """Yangi chat xabarini yuborish"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -1968,7 +1791,6 @@ async def send_chat_message(sender_id: int, receiver_id: int, message: str, phot
         return cursor.lastrowid
 
 async def get_chat_messages(user_id: int, other_user_id: int, limit: int = 50, offset: int = 0):
-    """Ikki user o'rtasidagi xabarlarni olish"""
     async with get_db_connection() as db:
         async with db.execute(
             """SELECT id, sender_id, receiver_id, message, photo_file_id, timestamp, is_read 
@@ -1985,7 +1807,6 @@ async def get_chat_messages(user_id: int, other_user_id: int, limit: int = 50, o
             } for r in rows]
 
 async def mark_chat_messages_read(user_id: int, other_user_id: int):
-    """Xabarlarni o'qilgan deb belgilash"""
     async with get_db_connection() as db:
         await db.execute(
             "UPDATE chat_messages SET is_read = 1 WHERE sender_id = ? AND receiver_id = ?",
@@ -1994,7 +1815,6 @@ async def mark_chat_messages_read(user_id: int, other_user_id: int):
         await db.commit()
 
 async def get_unread_chat_count(user_id: int) -> int:
-    """O'qilmagan chat xabarlari soni"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT COUNT(*) FROM chat_messages WHERE receiver_id = ? AND is_read = 0",
@@ -2004,15 +1824,9 @@ async def get_unread_chat_count(user_id: int) -> int:
             return row[0] if row else 0
 
 async def get_chat_history(user_id: int, other_user_id: int = None, limit: int = 50, offset: int = 0):
-    """Chat tarixini olish.
-    
-    Agar other_user_id berilsa → ikki user o'rtasidagi xabarlar (get_chat_messages bilan bir xil).
-    Agar other_user_id berilmasa → foydalanuvchining BARCHA chatlari ro'yxati.
-    """
     if other_user_id:
         return await get_chat_messages(user_id, other_user_id, limit, offset)
     
-    # All chats for user
     async with get_db_connection() as db:
         async with db.execute(
             """SELECT DISTINCT
@@ -2029,7 +1843,6 @@ async def get_chat_history(user_id: int, other_user_id: int = None, limit: int =
 
 
 async def block_user(blocker_id: int, blocked_id: int):
-    """Foydalanuvchini bloklash"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2041,7 +1854,6 @@ async def block_user(blocker_id: int, blocked_id: int):
         await db.commit()
 
 async def unblock_user(blocker_id: int, blocked_id: int):
-    """Foydalanuvchini blokdan chiqarish"""
     async with get_db_connection() as db:
         await db.execute(
             "DELETE FROM chat_blocks WHERE blocker_id = ? AND blocked_id = ?",
@@ -2050,7 +1862,6 @@ async def unblock_user(blocker_id: int, blocked_id: int):
         await db.commit()
 
 async def is_user_blocked(blocker_id: int, blocked_id: int) -> bool:
-    """Bloklanganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT 1 FROM chat_blocks WHERE blocker_id = ? AND blocked_id = ?",
@@ -2059,7 +1870,6 @@ async def is_user_blocked(blocker_id: int, blocked_id: int) -> bool:
             return bool(await cursor.fetchone())
 
 async def get_blocked_users(user_id: int):
-    """Foydalanuvchi tomonidan bloklanganlar ro'yxati"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT blocked_id, timestamp FROM chat_blocks WHERE blocker_id = ?",
@@ -2069,7 +1879,6 @@ async def get_blocked_users(user_id: int):
             return [{"blocked_id": r[0], "timestamp": r[1]} for r in rows]
 
 async def mute_user(muter_id: int, muted_id: int):
-    """Foydalanuvchini mute qilish"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2081,7 +1890,6 @@ async def mute_user(muter_id: int, muted_id: int):
         await db.commit()
 
 async def unmute_user(muter_id: int, muted_id: int):
-    """Foydalanuvchini mute'dan chiqarish"""
     async with get_db_connection() as db:
         await db.execute(
             "DELETE FROM chat_mutes WHERE muter_id = ? AND muted_id = ?",
@@ -2090,7 +1898,6 @@ async def unmute_user(muter_id: int, muted_id: int):
         await db.commit()
 
 async def is_user_muted(muter_id: int, muted_id: int) -> bool:
-    """Mute qilinganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT 1 FROM chat_mutes WHERE muter_id = ? AND muted_id = ?",
@@ -2099,7 +1906,6 @@ async def is_user_muted(muter_id: int, muted_id: int) -> bool:
             return bool(await cursor.fetchone())
 
 async def get_muted_users(user_id: int):
-    """Foydalanuvchi tomonidan mute qilinganlar ro'yxati"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT muted_id, timestamp FROM chat_mutes WHERE muter_id = ?",
@@ -2109,7 +1915,6 @@ async def get_muted_users(user_id: int):
             return [{"muted_id": r[0], "timestamp": r[1]} for r in rows]
 
 async def get_all_chats_for_owner(user_id: int):
-    """Owner uchun barcha chatlar ro'yxati"""
     async with get_db_connection() as db:
         async with db.execute("""
             SELECT DISTINCT 
@@ -2121,11 +1926,9 @@ async def get_all_chats_for_owner(user_id: int):
             return [{"user_id": r[0]} for r in rows]
 
 async def get_chat_messages_for_owner(user_id: int, other_user_id: int, limit: int = 50, offset: int = 0):
-    """Owner uchun chat xabarlarini olish"""
     return await get_chat_messages(user_id, other_user_id, limit, offset)
 
 async def delete_chat(user_id: int, other_user_id: int):
-    """Chat xabarlarini o'chirish"""
     async with get_db_connection() as db:
         await db.execute(
             "DELETE FROM chat_messages WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)",
@@ -2134,7 +1937,6 @@ async def delete_chat(user_id: int, other_user_id: int):
         await db.commit()
 
 async def has_chat_before(user_id: int, other_user_id: int) -> bool:
-    """Oldin chat bo'lganmi?"""
     async with get_db_connection() as db:
         async with db.execute(
             """SELECT 1 FROM chat_messages 
@@ -2144,7 +1946,6 @@ async def has_chat_before(user_id: int, other_user_id: int) -> bool:
             return bool(await cursor.fetchone())
 
 async def mark_complaint_read(complaint_id: int):
-    """Shikoyatni o'qilgan deb belgilash"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2152,7 +1953,6 @@ async def mark_complaint_read(complaint_id: int):
         await db.commit()
 
 async def reply_to_complaint(complaint_id: int, admin_reply: str):
-    """Shikoyatga javob yozish"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2163,9 +1963,7 @@ async def reply_to_complaint(complaint_id: int, admin_reply: str):
         await db.commit()
 
 
-
 async def add_utag_timer(user_id: int, chat_id: int, message_text: str, interval_minutes: int, repeat_count: int = 1, repeat_delay: int = 5):
-    """Yangi utag taymer qo'shish yoki yangilash"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2184,7 +1982,6 @@ async def add_utag_timer(user_id: int, chat_id: int, message_text: str, interval
         await db.commit()
 
 async def get_utag_timer(user_id: int, chat_id: int):
-    """Guruh uchun taymer sozlamalarini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay, is_active, last_sent, created_at FROM utag_timers WHERE user_id = ? AND chat_id = ?",
@@ -2201,7 +1998,6 @@ async def get_utag_timer(user_id: int, chat_id: int):
             }
 
 async def get_user_utag_timers(user_id: int):
-    """Foydalanuvchining barcha taymerlarini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay, is_active, last_sent FROM utag_timers WHERE user_id = ?",
@@ -2215,25 +2011,21 @@ async def get_user_utag_timers(user_id: int):
             } for r in rows]
 
 async def update_utag_timer_last_sent(timer_id: int, timestamp: int):
-    """Taymerning last_sent maydonini yangilash"""
     async with get_db_connection() as db:
         await db.execute("UPDATE utag_timers SET last_sent = ? WHERE id = ?", (timestamp, timer_id))
         await db.commit()
 
 async def set_utag_timer_active(timer_id: int, is_active: bool):
-    """Taymer faolligini o'zgartirish"""
     async with get_db_connection() as db:
         await db.execute("UPDATE utag_timers SET is_active = ? WHERE id = ?", (1 if is_active else 0, timer_id))
         await db.commit()
 
 async def delete_utag_timer(user_id: int, chat_id: int):
-    """Taymerni o'chirish"""
     async with get_db_connection() as db:
         await db.execute("DELETE FROM utag_timers WHERE user_id = ? AND chat_id = ?", (user_id, chat_id))
         await db.commit()
 
 async def get_all_active_utag_timers():
-    """Barcha faol taymerlarni olish (background task uchun)"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT id, user_id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay, last_sent FROM utag_timers WHERE is_active = 1"
@@ -2247,7 +2039,6 @@ async def get_all_active_utag_timers():
 
 
 async def save_massdm_progress(user_id: int, group_id: str, last_index: int):
-    """MassDM progressni bazaga saqlash (bot restartda ham saqlanadi)"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2259,7 +2050,6 @@ async def save_massdm_progress(user_id: int, group_id: str, last_index: int):
         await db.commit()
 
 async def get_massdm_progress(user_id: int, group_id: str) -> int:
-    """MassDM progressni bazadan olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT last_index FROM massdm_progress WHERE user_id = ? AND group_id = ?",
@@ -2269,7 +2059,6 @@ async def get_massdm_progress(user_id: int, group_id: str) -> int:
             return row[0] if row else 0
 
 async def reset_massdm_progress(user_id: int, group_id: str):
-    """MassDM progressni o'chirish (start fresh)"""
     async with get_db_connection() as db:
         await db.execute(
             "DELETE FROM massdm_progress WHERE user_id = ? AND group_id = ?",
@@ -2278,7 +2067,6 @@ async def reset_massdm_progress(user_id: int, group_id: str):
         await db.commit()
 
 async def save_massdm_setting(user_id: int, auto_stop_on_high_risk: bool):
-    """MassDM user sozlamasini bazaga saqlash"""
     async with get_db_connection() as db:
         await db.execute('''
             INSERT INTO massdm_settings (user_id, auto_stop_on_high_risk)
@@ -2288,7 +2076,6 @@ async def save_massdm_setting(user_id: int, auto_stop_on_high_risk: bool):
         await db.commit()
 
 async def get_massdm_setting(user_id: int) -> bool:
-    """MassDM user sozlamasini bazadan olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT auto_stop_on_high_risk FROM massdm_settings WHERE user_id = ?",
@@ -2298,7 +2085,6 @@ async def get_massdm_setting(user_id: int) -> bool:
             return bool(row[0]) if row else False
 
 async def save_auto_stopped_task(stop_key: str, user_id: int, group_id: str, resume_after: int, reason: str, message_to_copy_id: int, delay_hours: int):
-    """Auto-stopped taskni bazaga saqlash"""
     import time
     now = int(time.time())
     async with get_db_connection() as db:
@@ -2317,7 +2103,6 @@ async def save_auto_stopped_task(stop_key: str, user_id: int, group_id: str, res
         await db.commit()
 
 async def get_auto_stopped_task(stop_key: str):
-    """Auto-stopped taskni bazadan olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT stop_key, user_id, group_id, resume_after, reason, message_to_copy_id, delay_hours, created_at FROM massdm_auto_stopped WHERE stop_key = ?",
@@ -2333,13 +2118,11 @@ async def get_auto_stopped_task(stop_key: str):
             }
 
 async def delete_auto_stopped_task(stop_key: str):
-    """Auto-stopped taskni bazadan o'chirish"""
     async with get_db_connection() as db:
         await db.execute("DELETE FROM massdm_auto_stopped WHERE stop_key = ?", (stop_key,))
         await db.commit()
 
 async def get_all_auto_stopped_tasks_for_user(user_id: int):
-    """Foydalanuvchining barcha auto-stopped tasklarini olish"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT stop_key, user_id, group_id, resume_after, reason, message_to_copy_id, delay_hours, created_at FROM massdm_auto_stopped WHERE user_id = ?",
@@ -2353,7 +2136,6 @@ async def get_all_auto_stopped_tasks_for_user(user_id: int):
             } for r in rows]
 
 async def save_user_custom_command(user_id: int, command: str, message: str, created_at: int):
-    """Save custom command to database"""
     async with get_db_connection() as db:
         await db.execute('''
             INSERT INTO utag_custom_commands (user_id, command, message, created_at)
@@ -2365,7 +2147,6 @@ async def save_user_custom_command(user_id: int, command: str, message: str, cre
         await db.commit()
 
 async def delete_user_custom_command(user_id: int, command: str):
-    """Delete custom command from database"""
     async with get_db_connection() as db:
         await db.execute(
             "DELETE FROM utag_custom_commands WHERE user_id = ? AND command = ?",
@@ -2374,7 +2155,6 @@ async def delete_user_custom_command(user_id: int, command: str):
         await db.commit()
 
 async def get_user_custom_commands(user_id: int):
-    """Get all custom commands for a specific user"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT user_id, command, message, created_at FROM utag_custom_commands WHERE user_id = ?",
@@ -2389,7 +2169,6 @@ async def get_user_custom_commands(user_id: int):
             } for r in rows]
 
 async def get_all_custom_commands():
-    """Get all custom commands in the database (for cache initialization)"""
     async with get_db_connection() as db:
         async with db.execute(
             "SELECT user_id, command, message, created_at FROM utag_custom_commands"

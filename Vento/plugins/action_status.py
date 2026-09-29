@@ -1,6 +1,3 @@
-"""
-Action Sozlamalari — flat Hide/Suppress toggles (ON = send CANCEL).
-"""
 from __future__ import annotations
 
 import logging

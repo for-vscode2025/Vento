@@ -1,12 +1,5 @@
-"""
 
-UTAG System - Original interface restored with new backend integration
-
-Maintains all original features while using the improved utag_system backend
-
-"""
-
-from pyrogram import Client, filters, ContinuePropagation
+from pyrogram import Client, filters, ContinuePropagation, StopPropagation
 
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
 
@@ -45,7 +38,6 @@ from utag_system.utag_helpers import (
 )
 
 
-
 logger = logging.getLogger(__name__)
 
 MAX_COMMAND_LENGTH = 15
@@ -54,17 +46,14 @@ RESERVED_CORE_COMMANDS = {"taymer", "cancel"}
 UTAG_COMMAND_TYPES = ("atag", "stop", "pause", "resume")
 
 
-# Backward compatibility
 TAG_MESSAGES = utag_service.message_selector.messages if hasattr(utag_service, 'message_selector') else {}
 
-# Legacy process tracking for UI compatibility
 active_utag_processes = {}
 user_utag_processes = {}
 utag_process_tasks = {}
 
 
 def _is_group_chat(cq) -> bool:
-    """Check if the callback query's message is in a group/supergroup chat."""
     chat = getattr(cq.message, "chat", None)
     if chat is None:
         return False
@@ -72,28 +61,12 @@ def _is_group_chat(cq) -> bool:
 
 
 def _edit_cq(cq, text: str, buttons=None):
-    """Edit a callback query message.
-
-    Inline keyboards are only attached in private chats.
-    In groups/supergroups the message is edited with plain text only.
-    """
     if _is_group_chat(cq) or buttons is None:
         return cq.message.edit_text(text)
     return cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
 
 def format_member_mention(member: dict, plain: bool = False) -> str:
-    """Format a member dict into a safe mention string.
-
-    Rules:
-    - username available -> @username
-    - no username -> Telegram HTML mention using tg://user?id=
-    - missing first_name -> "User"
-
-    Args:
-        member: Member dict with keys: type, username, id, first_name.
-        plain: If True, return a plain-text name (no HTML) for fallback sends.
-    """
     if not isinstance(member, dict):
         member = {}
     username = member.get("username")
@@ -108,19 +81,6 @@ def format_member_mention(member: dict, plain: bool = False) -> str:
 
 def _extract_tag_custom_emoji(text: str, entities, tag_message: str):
 
-    """Return list of (utf16_offset_in_tag, utf16_length, custom_emoji_id) for CUSTOM_EMOJI
-
-    entities that lie fully within the tag_message portion of `text`.
-
-
-
-    Entity offsets are UTF-16 code units (Telegram convention). The text before the
-
-    tag message (the ".command" token) is ASCII, so its Python index equals its
-
-    UTF-16 offset, letting us map the tag location directly.
-
-    """
 
     out = []
 
@@ -157,24 +117,8 @@ def _extract_tag_custom_emoji(text: str, entities, tag_message: str):
     return out
 
 
-
-
-
 def _build_tag_html(tag_text: str, emoji_info):
 
-    """Build HTML for the tag message preserving Telegram Custom Emoji entities.
-
-
-
-    emoji_info: list of (utf16_offset, utf16_length, custom_emoji_id) relative to
-
-    tag_text (UTF-16 code units). Segments are sliced via utf-16-le bytes so that
-
-    surrogate-pair characters (non-BMP emoji) are handled exactly per Telegram's
-
-    UTF-16 convention.
-
-    """
 
     if not emoji_info:
 
@@ -209,26 +153,12 @@ def _build_tag_html(tag_text: str, emoji_info):
     return "".join(parts)
 
 
-
-
-
 def _get_custom_cmds(user_id: int) -> dict:
-    """Foydalanuvchi komandalarini olish (default: atag/stop)"""
 
     return user_custom_commands.get(user_id, {"atag": "atag", "stop": "stop"})
 
 
-
-
-
 async def _load_custom_cmds(user_id: int) -> dict:
-    """Load and normalize the user's UTAG commands.
-
-    Older releases could leave a leading ``.`` or mixed case in the database.
-    Telegram messages are parsed without the leading dot, so normalize here at
-    the single read boundary. Reserved command names are never allowed to
-    shadow ``.taymer`` / ``.cancel``.
-    """
     if user_id not in user_custom_commands:
         user_custom_commands[user_id] = await get_user_utag_commands(user_id)
 
@@ -247,7 +177,6 @@ async def _load_custom_cmds(user_id: int) -> dict:
 
 def _clear_command_change_state(user_id: int):
 
-    """Komanda o'zgartirish holatini tozalash"""
 
     state = user_states.get(user_id)
 
@@ -264,15 +193,10 @@ def _clear_command_change_state(user_id: int):
         user_states.pop(user_id, None)
 
 
-
-
-
 def _get_user_active_processes(user_id: int) -> list:
 
-    """Foydalanuvchining faol utag jarayonlari soni va ro'yxati"""
 
     return user_utag_processes.get(user_id, [])
-
 
 
 def _count_user_processes(user_id: int) -> int:
@@ -280,10 +204,8 @@ def _count_user_processes(user_id: int) -> int:
     return len(_get_user_active_processes(user_id))
 
 
-
 def _register_process(user_id: int, chat_id: int):
 
-    """Yangi utag jarayonini ro'yxatdan o'tkazish"""
 
     if user_id not in user_utag_processes:
 
@@ -294,10 +216,8 @@ def _register_process(user_id: int, chat_id: int):
         user_utag_processes[user_id].append(chat_id)
 
 
-
 def _unregister_process(user_id: int, chat_id: int):
 
-    """Utag jarayonini ro'yxatdan o'chirish"""
 
     if user_id in user_utag_processes:
 
@@ -308,9 +228,7 @@ def _unregister_process(user_id: int, chat_id: int):
             del user_utag_processes[user_id]
 
 
-
 async def _stop_all_user_processes(user_id: int):
-    """Foydalanuvchining barcha utag jarayonlarini to'xtatish"""
     processes = _get_user_active_processes(user_id)
     for chat_id in processes:
         process_key = f"{user_id}_{chat_id}"
@@ -323,7 +241,6 @@ async def _stop_all_user_processes(user_id: int):
         active_utag_processes.pop(process_key, None)
     user_utag_processes.pop(user_id, None)
 
-    # Also deactivate all timers for this user so the global timer scheduler ignores them
     timers = await get_user_utag_timers(user_id)
     for timer in timers:
         if timer.get("is_active"):
@@ -331,7 +248,6 @@ async def _stop_all_user_processes(user_id: int):
 
 
 def cancel_utag_process(process_key: str):
-    """Gracefully cancel a running utag process task (shutdown helper)."""
     task = utag_process_tasks.pop(process_key, None)
     if task and not task.done():
         task.cancel()
@@ -339,7 +255,6 @@ def cancel_utag_process(process_key: str):
 
 async def _list_active_processes(user_id: int) -> str:
 
-    """Foydalanuvchining faol utag jarayonlari haqida matn qaytarish"""
 
     processes = _get_user_active_processes(user_id)
 
@@ -348,7 +263,6 @@ async def _list_active_processes(user_id: int) -> str:
         return "📭 Hozircha faol utag jarayonlari yo'q."
 
     
-
     lines = [f"📊 **Faol utag jarayonlari ({len(processes)}/{MAX_PARALLEL_UTAG}):**\n"]
 
     for i, chat_id in enumerate(processes, 1):
@@ -374,12 +288,8 @@ async def _list_active_processes(user_id: int) -> str:
     return "\n".join(lines)
 
 
-
-
-
 @Client.on_message(filters.text & filters.private & ~filters.command(["start", "cancel"]), group=-3)
 async def private_group_command_warning_handler(client: Client, message: Message):
-    """Notify user when a group-only command is sent in private chat"""
     if not message.from_user:
         raise ContinuePropagation
     
@@ -415,7 +325,6 @@ async def private_group_command_warning_handler(client: Client, message: Message
 @Client.on_message(filters.text & filters.group, group=-3)
 async def custom_utag_command_handler(client: Client, message: Message):
 
-    """Guruh ichida custom atag va stop komandalari"""
     if not message.from_user or not message.chat:
         logger.warning("[UTAG_DEBUG] STEP 1: RETURN - no from_user or no chat")
         raise ContinuePropagation
@@ -424,8 +333,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
     
     text = message.text.strip()
     logger.debug(f"[UTAG_DEBUG] STEP 1: handler entered | user_id={user_id} chat_id={chat_id} text={message.text!r}")
-    # Accept both ``.`` and ``/`` prefixes (``/`` required for group delivery under
-    # Telegram Bot privacy mode; ``.`` kept for backward compatibility).
     if not (text.startswith(".") or text.startswith("/")):
         logger.debug(f"[UTAG_DEBUG] STEP 1: RETURN - text does not start with prefix: {text!r}")
         raise ContinuePropagation
@@ -435,9 +342,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         logger.debug("[UTAG_DEBUG] STEP 2: RETURN - no command parts")
         raise ContinuePropagation
     
-    # Strip a trailing ``@botusername``: in groups Telegram delivers slash commands as
-    # ``/atag@MyBot`` (a user typing plain ``/atag`` is sent to all bots this way),
-    # and both forms must be accepted.
     cmd = parts[0].lstrip('.').lower().split("@", 1)[0]
     logger.debug(f"[UTAG_DEBUG] STEP 2: parsed command cmd={cmd!r}")
     custom_cmds = await _load_custom_cmds(user_id)
@@ -450,41 +354,21 @@ async def custom_utag_command_handler(client: Client, message: Message):
 
     resume_cmd = custom_cmds.get("resume", "resume")
 
-    # Owner X-komandalar: .xa (atag), .xs (stop), .xp (pause), .xr (resume).
-    # Faqat owner, faqat reply bilan. Target reply qilingan user bo'ladi (silent agar ulanmagan bo'lsa).
-    # Bu maxsus prefiks ambiguity'ni yo'q qiladi: oddiy .atag har doim O'ZINGNI,
-    # .xa... esa REPLY qilingan userni boshqaradi.
     _raw_first = parts[0].lower().split("@", 1)[0]
     _raw_core = _raw_first.lstrip('.').lstrip('/')
-    # .xa+fun ko'rinishi uchun +fun suffixni oldindan ajratamiz
     _raw_fun_suffix = False
     if _raw_core.endswith("+fun"):
         _raw_fun_suffix = True
         _raw_core = _raw_core[:-4]
-    # Oddiy oqim uchun default (X-blok True qilsa — saqlanadi)
     use_random_messages = False
-    owner_xcmd = None  # None | "atag" | "stop" | "pause" | "resume"
+    owner_xcmd = None
     if await can_use_owner_ux(user_id) and _raw_core in ("xa", "xs", "xp", "xr", "xatag", "xstop", "xpause", "xresume"):
         owner_xcmd = {"xa": "atag", "xatag": "atag", "xs": "stop", "xstop": "stop",
                       "xp": "pause", "xpause": "pause", "xr": "resume", "xresume": "resume"}[_raw_core]
 
-    # Owner override: reply qilingan user jarayonini boshqarish (faqat owner uchun).
-    # eff_target_id != user_id bo'lsa — keyingi barcha tekshiruvlar target bo'yicha,
-    # target botga ulanmagan bo'lsa — to'liq silent (hech qanday ogohlantirish yozilmaydi).
-    # MUHIM: faqat reply qilingan userning SHU chatdagi jarayoniga tegiladi —
-    # boshqa userlar jarayonlari va boshqa chatlardagi jarayonlarga ta'sir qilmaydi.
-    # process_key f"{eff_id}_{chat_id}" bo'lgani uchun stop/pause flaglar ham
-    # faqat shu konkret (user, chat) juftligiga tegishli — boshqa userlarning
-    # stop_flags/pause_flags yozuvlariga umuman qo'l tegmaydi.
-    # E'TIBOR: userbot orqali ko'rilganda message.from_user — har doim OWNER bo'ladi,
-    # shuning uchun reply_to_message.from_user ni olganda OWNER chiqsa — bu real
-    # target emas! Bunday holatda override YOQILMAYDI (o'z jarayoni ishlaydi).
     eff_target_id = user_id
     owner_override = False
     if owner_xcmd is not None:
-        # X-komanda: reply shart. Reply yo'q bo'lsa — silent return (hech nima yozilmaydi).
-        # client = BOT (privacy mode da reply_to_message kesilgan bo'lishi mumkin) ->
-        # reply userni owner userboti orqali olamiz (u guruhda to'liq ko'rinadi).
         _x_rid_hint = getattr(message, "reply_to_message_id", None)
         _x_rmsg = getattr(message, "reply_to_message", None)
         _x_rid = None
@@ -494,7 +378,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         except Exception:
             _x_rid = None
         if (not _x_rid) and _x_rid_hint:
-            # reply userbot view (owner sessiyasi) orqali olinadi
             try:
                 from session_manager import get_user_client as _guc
                 try:
@@ -511,7 +394,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
                         pass
             except Exception:
                 pass
-            # fallback: bot view
             if not _x_rid:
                 try:
                     _x_rmsg = await client.get_messages(chat_id, int(_x_rid_hint))
@@ -524,7 +406,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
                 _tcmds = await _load_custom_cmds(int(_x_rid))
                 eff_target_id = int(_x_rid)
                 owner_override = True
-                # Kanonik komanda: X-komanda turi target custom sozlamasiga map qilinadi
                 _canon = {"atag": _tcmds.get("atag", "atag"), "stop": _tcmds.get("stop", "stop"),
                           "pause": _tcmds.get("pause", "pause"), "resume": _tcmds.get("resume", "resume")}
                 cmd = _canon[owner_xcmd]
@@ -532,32 +413,23 @@ async def custom_utag_command_handler(client: Client, message: Message):
                 stop_cmd = _tcmds.get("stop", "stop")
                 pause_cmd = _tcmds.get("pause", "pause")
                 resume_cmd = _tcmds.get("resume", "resume")
-                # +fun suffix: .xa+fun -> target random rejimda
                 if _raw_fun_suffix:
                     use_random_messages = True
             else:
-                # Reply yo'q yoki o'ziga reply -> silent (hech nima yozilmaydi)
                 raise ContinuePropagation
         except (ContinuePropagation, SystemExit):
             raise
         except Exception:
             raise ContinuePropagation
-    # (o'chirilgan: oddiy .atag reply bilan ham har doim O'ZINIKI)
 
     
-
-    # X-komanda bo'lmasa — oddiy +fun parse. X-blok True qilgan bo'lsa saqlanadi.
     if owner_xcmd is None or not owner_override:
         use_random_messages = cmd.endswith("+fun")
-    # else: X-blok o'rnatgan qiymat saqlanadi (.xa+fun -> True)
 
     if use_random_messages and cmd.endswith("+fun"):
 
         cmd = cmd[:-4]
 
-    # Feature flag: faqat boshlash (atag) urinishi tekshiriladi.
-    # Owner override bo'lsa — target user flagi bo'yicha (target ulanmagan bo'lsa silent:
-    # gate_feature warning yozmasligi uchun uni alohida tekshiramiz).
     if cmd == atag_cmd:
         from feature_flags import gate_feature
         if owner_override:
@@ -593,7 +465,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         logger.info(f"[UTAG_DEBUG] owner override active owner={user_id} target={eff_target_id} chat_id={chat_id} cmd={cmd!r}")
 
     
-
     if cmd == stop_cmd:
         logger.info(f"[UTAG_DEBUG] stop branch entered cmd={cmd!r}")
         if owner_override:
@@ -619,7 +490,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
 
         stop_key = process["stop_key"]
 
-        # Deactivate timer for this chat so global scheduler ignores it
 
         try:
             timer = await get_utag_timer(p_owner, chat_id)
@@ -637,7 +507,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         p_delete_timer = p_settings.get("utag_delete_timer", 2)
 
         
-
         try:
             _uc = await get_user_client(p_owner)
             await edit_and_auto_delete(_uc, chat_id, message.id, "VentoTag faolsizlantirilmoqda...", p_delete_timer)
@@ -680,7 +549,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         delete_timer = p_settings2.get("utag_delete_timer", 2)
 
         
-
         if cmd == pause_cmd:
 
             pause_flags[stop_key] = True
@@ -695,7 +563,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
             msg_text = "VentoTag davom ettirilmoqda (resume)..."
 
             
-
         try:
             _uc = await get_user_client(p_owner2)
             await edit_and_auto_delete(_uc, chat_id, message.id, msg_text, delete_timer)
@@ -769,8 +636,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
         raise ContinuePropagation
     logger.info("[UTAG_DEBUG] STEP 7: after get_user_client() - user_client obtained")
     
-    # Note: Peer resolution is attempted as optimization in actual API calls
-    # No pre-check here to avoid blocking operations
     
     settings = user_settings.get(eff_id, {})
     delete_timer = settings.get("utag_delete_timer", 2)
@@ -794,7 +659,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
     members = []
     logger.info("[UTAG_DEBUG] STEP 8: before get_chat_members()")
     
-    # Try to resolve peer (non-blocking optimization)
     try:
         await user_client.resolve_peer(chat_id)
         logger.info(f"[UTAG_DEBUG] STEP 8.5: peer resolved for chat_id={chat_id}")
@@ -815,7 +679,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
             )
             raise ContinuePropagation
         logger.debug(f"[UTAG_DEBUG] STEP 8.5: peer resolution skipped for chat_id={chat_id}: {e}")
-        # Continue anyway - let get_chat_members handle it
     
     try:
         member_count = 0
@@ -827,7 +690,6 @@ async def custom_utag_command_handler(client: Client, message: Message):
             member_count += 1
             u = member.user
             
-            # Log sample member structure (first 3 only)
             if not sample_logged and member_count <= 3 and u:
                 logger.debug(
                     f"[UTAG_DIAG] Sample member {member_count} | "
@@ -839,20 +701,17 @@ async def custom_utag_command_handler(client: Client, message: Message):
                 if member_count == 3:
                     sample_logged = True
             
-            # Skip bots and invalid users
             if not u or u.is_bot or not u.first_name:
                 if u and u.is_bot:
                     bots_count += 1
                 continue
             
-            # Store user data for mention generation
             if u.username:
                 members.append({"type": "username", "username": u.username, "id": u.id, "first_name": u.first_name})
             else:
                 no_username_count += 1
                 members.append({"type": "html_mention", "id": u.id, "first_name": u.first_name})
         
-        # Log detailed statistics
         logger.info(
             f"[UTAG_DIAG] Member statistics | "
             f"total={member_count} | "
@@ -863,10 +722,9 @@ async def custom_utag_command_handler(client: Client, message: Message):
         )
         
     except (KeyError, ValueError) as e:
-        # Log the FULL traceback to see the actual root cause
         logger.error(f"[UTAG_ROOT_CAUSE] KeyError/ValueError in get_chat_members | chat_id={chat_id}")
         logger.exception(f"[UTAG_ROOT_CAUSE] Full traceback:")
-        raise  # Re-raise to see the actual exception
+        raise
     except Exception as e:
         error_str = str(e).upper()
         if "AUTH_KEY_UNREGISTERED" in error_str or "AUTH_KEY_INVALID" in error_str or "401" in error_str or "SESSION_EXPIRED" in error_str or "SESSION_REVOKED" in error_str or isinstance(e, (AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked)):
@@ -882,11 +740,9 @@ async def custom_utag_command_handler(client: Client, message: Message):
                 )
             raise ContinuePropagation
 
-        # Log the FULL traceback to see the actual root cause for other exceptions
         logger.error(f"[UTAG_ROOT_CAUSE] Exception in get_chat_members | chat_id={chat_id}")
         logger.exception(f"[UTAG_ROOT_CAUSE] Full traceback:")
         
-        # Check for specific Telegram errors
         if "CHANNEL_INVALID" in error_str or "CHANNEL_PRIVATE" in error_str:
             logger.info(f"[UTAG_DEBUG] User not member of group or group not found | chat_id={chat_id}")
             if owner_override:
@@ -902,7 +758,7 @@ async def custom_utag_command_handler(client: Client, message: Message):
             )
             raise ContinuePropagation
         
-        raise  # Re-raise other exceptions
+        raise
     
     logger.info(f"[UTAG_DEBUG] STEP 9: members loaded count={len(members)}")
     
@@ -925,14 +781,11 @@ async def custom_utag_command_handler(client: Client, message: Message):
 
     stop_key = f"utag_{eff_id}_{chat_id}"
 
-    # Avvalgi .pause dan qolgan flag bo'lsa — eski process o'lgan bo'lsa ham keyingi
-    # .atag ni abadiy kutishga (while pause) tiqib qo'yadi. Yangi startda tozalaymiz.
     stop_flags.pop(stop_key, None)
     pause_flags.pop(stop_key, None)
     stop_flags[stop_key] = False
 
     
-
     active_utag_processes[process_key] = {
         "user_id": eff_id,
         "chat_id": chat_id,
@@ -962,10 +815,7 @@ async def custom_utag_command_handler(client: Client, message: Message):
     utag_process_tasks[process_key] = schedule_guarded("UTAG Process", run_utag_process(client, process_key, user_client))
 
 
-
-
 async def run_utag_process(client: Client, process_key: str, user_client: Client):
-    """Background task - utag jarayonini bajarish"""
     process = active_utag_processes.get(process_key)
     if not process:
         return
@@ -1166,7 +1016,6 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
 
         tagged_count = process.get("tagged", 0)
         
-        # Activity tracking - utag statistikasini yozib qo'yish
         try:
             from database import record_utag_activity
             await record_utag_activity(user_id, tagged_count)
@@ -1182,8 +1031,6 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
         utag_process_tasks.pop(process_key, None)
         active_utag_processes.pop(process_key, None)
         _unregister_process(user_id, chat_id)
-
-
 
 
 @Client.on_callback_query(filters.regex(r"^stop_utag_(\d+)$"))
@@ -1207,7 +1054,6 @@ async def stop_utag_callback(client: Client, callback_query: CallbackQuery):
     user_id = callback_query.from_user.id
 
 
-
     process_key = f"{user_id}_{chat_id}"
 
     process = active_utag_processes.get(process_key)
@@ -1219,7 +1065,6 @@ async def stop_utag_callback(client: Client, callback_query: CallbackQuery):
         return
 
 
-
     if process["user_id"] != user_id:
 
         await callback_query.answer("Bu jarayonni faqat boshlagan foydalanuvchi to'xtatishi mumkin", show_alert=True)
@@ -1227,14 +1072,10 @@ async def stop_utag_callback(client: Client, callback_query: CallbackQuery):
         return
 
 
-
     stop_key = process["stop_key"]
 
     stop_flags[stop_key] = True
 
-
-
-    # Deactivate timer for this chat so global scheduler ignores it
 
     timer = await get_utag_timer(user_id, chat_id)
 
@@ -1259,7 +1100,6 @@ async def stop_utag_callback(client: Client, callback_query: CallbackQuery):
 
 async def stop_process_callback(client: Client, callback_query: CallbackQuery):
 
-    """Eski usuldagi stop tugmasi - faqat shu guruhdagi utagni to'xtatish"""
 
     if not callback_query.from_user:
 
@@ -1268,15 +1108,11 @@ async def stop_process_callback(client: Client, callback_query: CallbackQuery):
     user_id = callback_query.from_user.id
 
 
-
-    
-
     message_text = callback_query.message.text if callback_query.message else ""
 
     target_chat = None
 
     
-
     active_processes = _get_user_active_processes(user_id)
 
     if not active_processes:
@@ -1286,7 +1122,6 @@ async def stop_process_callback(client: Client, callback_query: CallbackQuery):
         return
 
     
-
     if len(active_processes) == 1:
 
         chat_id = active_processes[0]
@@ -1327,8 +1162,6 @@ async def stop_process_callback(client: Client, callback_query: CallbackQuery):
         pass
 
 
-
-
 @Client.on_callback_query(filters.regex("^menu_utag$"))
 async def utag_start(client: Client, callback_query: CallbackQuery):
     if not callback_query.from_user:
@@ -1355,11 +1188,9 @@ async def utag_start(client: Client, callback_query: CallbackQuery):
         return
 
 
-
     active_count = _count_user_processes(user_id)
 
     active_processes = _get_user_active_processes(user_id)
-
 
 
     if active_count > 0:
@@ -1367,7 +1198,6 @@ async def utag_start(client: Client, callback_query: CallbackQuery):
         active_list = await _list_active_processes(user_id)
 
         
-
         buttons = []
 
         buttons.append([InlineKeyboardButton("🛑 Barchasini stop qilish", callback_data="utag_stop_all")])
@@ -1377,7 +1207,6 @@ async def utag_start(client: Client, callback_query: CallbackQuery):
         buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
 
         
-
         await _edit_cq(
             callback_query,
             f"🏷 **Ommaviy Belgilash (Utag)**\n\n"
@@ -1391,14 +1220,11 @@ async def utag_start(client: Client, callback_query: CallbackQuery):
         return
 
 
-
     await _show_utag_main_menu(callback_query, user_id)
-
 
 
 async def _show_utag_main_menu(cq: CallbackQuery, user_id: int):
 
-    """Utag asosiy menyusini ko'rsatish"""
 
     settings = user_settings.get(user_id, {})
 
@@ -1432,9 +1258,6 @@ async def _show_utag_main_menu(cq: CallbackQuery, user_id: int):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_stop_all$"))
 
 async def utag_stop_all_callback(client: Client, cq: CallbackQuery):
@@ -1448,7 +1271,6 @@ async def utag_stop_all_callback(client: Client, cq: CallbackQuery):
     active_count = _count_user_processes(user_id)
 
     
-
     if active_count == 0:
 
         await cq.answer("Faol jarayonlar yo'q!", show_alert=True)
@@ -1456,7 +1278,6 @@ async def utag_stop_all_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     await _edit_cq(
         cq,
         f"⚠️ **Ishonchingiz komilmi?**\n\n"
@@ -1470,7 +1291,6 @@ async def utag_stop_all_callback(client: Client, cq: CallbackQuery):
         ]
     )
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^utag_stop_all_confirm$"))
@@ -1488,7 +1308,6 @@ async def utag_stop_all_confirm_callback(client: Client, cq: CallbackQuery):
     count = len(active_processes)
 
     
-
     if count == 0:
 
         await cq.answer("Faol jarayonlar yo'q!", show_alert=True)
@@ -1496,11 +1315,9 @@ async def utag_stop_all_confirm_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     await _stop_all_user_processes(user_id)
 
     
-
     await _edit_cq(
         cq,
         f"🛑 **Barcha utag jarayonlari to'xtatildi!**\n\n"
@@ -1509,9 +1326,6 @@ async def utag_stop_all_confirm_callback(client: Client, cq: CallbackQuery):
         [[InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")]]
     )
     await cq.answer("Barchasi to'xtatildi!", show_alert=True)
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_settings$"))
@@ -1584,9 +1398,6 @@ async def utag_settings_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_commands$"))
 
 async def utag_commands_callback(client: Client, cq: CallbackQuery):
@@ -1604,7 +1415,6 @@ async def utag_commands_callback(client: Client, cq: CallbackQuery):
     atag_cmd = custom_cmds.get("atag", "atag")
 
     stop_cmd = custom_cmds.get("stop", "stop")
-
 
 
     await _edit_cq(
@@ -1630,9 +1440,6 @@ async def utag_commands_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_change_atag$"))
 
 async def utag_change_atag_callback(client: Client, cq: CallbackQuery):
@@ -1646,7 +1453,6 @@ async def utag_change_atag_callback(client: Client, cq: CallbackQuery):
     custom_cmds = await _load_custom_cmds(user_id)
 
     current_cmd = custom_cmds.get("atag", "atag")
-
 
 
     await _edit_cq(
@@ -1664,9 +1470,6 @@ async def utag_change_atag_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_change_stop$"))
 
 async def utag_change_stop_callback(client: Client, cq: CallbackQuery):
@@ -1680,7 +1483,6 @@ async def utag_change_stop_callback(client: Client, cq: CallbackQuery):
     custom_cmds = await _load_custom_cmds(user_id)
 
     current_cmd = custom_cmds.get("stop", "stop")
-
 
 
     await _edit_cq(
@@ -1698,9 +1500,6 @@ async def utag_change_stop_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_confirm_change_atag$"))
 
 async def utag_confirm_change_atag_callback(client: Client, cq: CallbackQuery):
@@ -1712,7 +1511,6 @@ async def utag_confirm_change_atag_callback(client: Client, cq: CallbackQuery):
     user_id = cq.from_user.id
 
     user_states[user_id] = "waiting_for_new_atag_command"
-
 
 
     await _edit_cq(
@@ -1748,11 +1546,6 @@ async def utag_confirm_change_stop_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
-
-
 @Client.on_callback_query(filters.regex("^utag_change_pause$"))
 
 async def utag_change_pause_callback(client: Client, cq: CallbackQuery):
@@ -1771,7 +1564,6 @@ async def utag_change_pause_callback(client: Client, cq: CallbackQuery):
         [[InlineKeyboardButton("✅ Ha!", callback_data="utag_confirm_change_pause"), InlineKeyboardButton("❌ Yo'q", callback_data="utag_commands")]]
     )
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^utag_confirm_change_pause$"))
@@ -1896,9 +1688,6 @@ async def utag_set_speed_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_completion$"))
 
 async def utag_completion_callback(client: Client, cq: CallbackQuery):
@@ -1916,7 +1705,6 @@ async def utag_completion_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if current else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         "📢 **Yakunlangan habari**\n\n"
@@ -1931,9 +1719,6 @@ async def utag_completion_callback(client: Client, cq: CallbackQuery):
         ]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_set_completion_(.+)$"))
@@ -1965,16 +1750,12 @@ async def utag_set_completion_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if (action == "on") else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         f"✅ **Sozlama o'zgartirildi!**\n\nYakun habari: {status}",
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_settings")]]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_typing$"))
@@ -1994,7 +1775,6 @@ async def utag_typing_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if current else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         "⌨️ **Typing status (Utag)**\n\n"
@@ -2010,9 +1790,6 @@ async def utag_typing_callback(client: Client, cq: CallbackQuery):
         ]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_set_typing_(.+)$"))
@@ -2044,15 +1821,12 @@ async def utag_set_typing_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if (action == "on") else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         f"✅ **Sozlama o'zgartirildi!**\n\nTyping status: {status}",
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_settings")]]
     )
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_auto_stop_delete$"))
@@ -2072,7 +1846,6 @@ async def utag_auto_stop_delete_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if current else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         "🗑 **O'chishda Avtostop**\n\n"
@@ -2090,9 +1863,6 @@ async def utag_auto_stop_delete_callback(client: Client, cq: CallbackQuery):
         ]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_set_auto_stop_(on|off)$"))
@@ -2124,16 +1894,12 @@ async def utag_set_auto_stop_callback(client: Client, cq: CallbackQuery):
     status = "✅ Yoqilgan" if (action == "on") else "❌ O'chirilgan"
 
 
-
     await _edit_cq(
         cq,
         f"✅ **Sozlama o'zgartirildi!**\n\nO'chishda avtostop: {status}",
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_settings")]]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_delete_timer$"))
@@ -2159,7 +1925,6 @@ async def utag_delete_timer_callback(client: Client, cq: CallbackQuery):
         current_label = f"{current} sekund"
 
 
-
     await _edit_cq(
         cq,
         "⏱️ **Xabar O'chish Taymeri**\n\n"
@@ -2182,9 +1947,6 @@ async def utag_delete_timer_callback(client: Client, cq: CallbackQuery):
         ]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_set_timer_(.+)$"))
@@ -2214,7 +1976,6 @@ async def utag_set_timer_callback(client: Client, cq: CallbackQuery):
     user_settings[user_id]["utag_delete_timer"] = timer_value
 
     
-
     if timer_value == 0:
 
         timer_label = "Hech qachon"
@@ -2224,16 +1985,12 @@ async def utag_set_timer_callback(client: Client, cq: CallbackQuery):
         timer_label = f"{timer_value} sekund"
 
 
-
     await _edit_cq(
         cq,
         f"✅ **Sozlama o'zgartirildi!**\n\nXabar o'chish taymeri: {timer_label}",
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_settings")]]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_timer_custom$"))
@@ -2249,7 +2006,6 @@ async def utag_timer_custom_callback(client: Client, cq: CallbackQuery):
     user_states[user_id] = "waiting_for_custom_timer"
 
 
-
     await _edit_cq(
         cq,
         "⏱️ **Custom Taymer**\n\n"
@@ -2260,16 +2016,10 @@ async def utag_timer_custom_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
-
-
 @Client.on_callback_query(filters.regex("^utag_timer_menu$"))
 
 async def utag_timer_menu_callback(client: Client, cq: CallbackQuery):
 
-    """Taymerli habar yuborish menyusi"""
 
     if not cq.from_user:
 
@@ -2278,11 +2028,9 @@ async def utag_timer_menu_callback(client: Client, cq: CallbackQuery):
     user_id = cq.from_user.id
 
     
-
     timers = await get_user_utag_timers(user_id)
 
     
-
     text = "⏰ **Taymerli Habar Yuborish**\n\n"
 
     text += "Bu funksiya guruhlarda avtomatik ravishda xabar yuboradi.\n"
@@ -2298,7 +2046,6 @@ async def utag_timer_menu_callback(client: Client, cq: CallbackQuery):
     text += "• Har qanday custom xabar\n\n"
 
     
-
     if timers:
 
         text += f"📊 Sizda {len(timers)} ta faol taymer:\n\n"
@@ -2322,11 +2069,9 @@ async def utag_timer_menu_callback(client: Client, cq: CallbackQuery):
         text += "⚠️ Hozircha hech qanday taymer yo'q.\n\n"
 
     
-
     text += "Nima qilmoqchisiz?"
 
     
-
     buttons = []
 
     if timers:
@@ -2340,22 +2085,17 @@ async def utag_timer_menu_callback(client: Client, cq: CallbackQuery):
         buttons.append([InlineKeyboardButton("➕ Taymer qo'shish", callback_data="utag_timer_add")])
 
     
-
     buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="utag_settings")])
 
     
-
     await _edit_cq(cq, text, buttons)
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_timer_add$"))
 
 async def utag_timer_add_callback(client: Client, cq: CallbackQuery):
 
-    """Yangi taymer qo'shish"""
 
     if not cq.from_user:
 
@@ -2366,7 +2106,6 @@ async def utag_timer_add_callback(client: Client, cq: CallbackQuery):
     user_states[user_id] = "waiting_for_timer_chat"
 
     
-
     await _edit_cq(
         cq,
         "⏰ **Yangi Taymer Qo'shish**\n\n"
@@ -2378,14 +2117,10 @@ async def utag_timer_add_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex(r"^utag_timer_view_(\d+)$"))
 
 async def utag_timer_view_callback(client: Client, cq: CallbackQuery):
 
-    """Taymer tafsilotlarini ko'rish"""
 
     if not cq.from_user:
 
@@ -2404,13 +2139,11 @@ async def utag_timer_view_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     timers = await get_user_utag_timers(user_id)
 
     timer = next((t for t in timers if t["id"] == timer_id), None)
 
     
-
     if not timer:
 
         await cq.answer("Taymer topilmadi!", show_alert=True)
@@ -2418,11 +2151,9 @@ async def utag_timer_view_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     status = "✅ Yoqilgan" if timer["is_active"] else "❌ O'chirilgan"
 
     
-
     await _edit_cq(
         cq,
         f"⏰ **Taymer #{timer_id}**\n\n"
@@ -2450,14 +2181,10 @@ async def utag_timer_view_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex("^utag_timer_manage$"))
 
 async def utag_timer_manage_callback(client: Client, cq: CallbackQuery):
 
-    """Taymerlarni boshqarish"""
 
     if not cq.from_user:
 
@@ -2468,7 +2195,6 @@ async def utag_timer_manage_callback(client: Client, cq: CallbackQuery):
     timers = await get_user_utag_timers(user_id)
 
     
-
     if not timers:
 
         await cq.answer("Taymerlar yo'q!", show_alert=True)
@@ -2476,7 +2202,6 @@ async def utag_timer_manage_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     buttons = []
 
     for timer in timers:
@@ -2496,11 +2221,9 @@ async def utag_timer_manage_callback(client: Client, cq: CallbackQuery):
         ])
 
     
-
     buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="utag_timer_menu")])
 
     
-
     await _edit_cq(
         cq,
         "📋 **Taymerlarni Boshqarish**\n\n"
@@ -2510,14 +2233,10 @@ async def utag_timer_manage_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_callback_query(filters.regex(r"^utag_timer_toggle_(\d+)$"))
 
 async def utag_timer_toggle_callback(client: Client, cq: CallbackQuery):
 
-    """Taymer yoqish/o'chirish"""
 
     if not cq.from_user:
 
@@ -2536,13 +2255,11 @@ async def utag_timer_toggle_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     timers = await get_user_utag_timers(user_id)
 
     timer = next((t for t in timers if t["id"] == timer_id), None)
 
     
-
     if not timer:
 
         await cq.answer("Taymer topilmadi!", show_alert=True)
@@ -2550,30 +2267,23 @@ async def utag_timer_toggle_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     new_status = not timer["is_active"]
 
     await set_utag_timer_active(timer_id, new_status)
 
     
-
     status_text = "yoqildi" if new_status else "o'chirildi"
 
     await cq.answer(f"Taymer {status_text}!", show_alert=True)
 
     
-
     await utag_timer_view_callback(client, cq)
-
-
-
 
 
 @Client.on_callback_query(filters.regex(r"^utag_timer_delete_(\d+)$"))
 
 async def utag_timer_delete_callback(client: Client, cq: CallbackQuery):
 
-    """Taymerni o'chirish"""
 
     if not cq.from_user:
 
@@ -2592,13 +2302,11 @@ async def utag_timer_delete_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     timers = await get_user_utag_timers(user_id)
 
     timer = next((t for t in timers if t["id"] == timer_id), None)
 
     
-
     if not timer:
 
         await cq.answer("Taymer topilmadi!", show_alert=True)
@@ -2606,11 +2314,9 @@ async def utag_timer_delete_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     await delete_utag_timer(user_id, timer["chat_id"])
 
     
-
     await cq.answer("Taymer o'chirildi!", show_alert=True)
 
     await _edit_cq(
@@ -2624,13 +2330,10 @@ async def utag_timer_delete_callback(client: Client, cq: CallbackQuery):
     )
 
 
-
-
 @Client.on_callback_query(filters.regex(r"^utag_timer_edit_(\d+)$"))
 
 async def utag_timer_edit_callback(client: Client, cq: CallbackQuery):
 
-    """Taymerni o'zgartirish"""
 
     if not cq.from_user:
 
@@ -2649,11 +2352,9 @@ async def utag_timer_edit_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     user_states[user_id] = f"editing_timer_{timer_id}"
 
     
-
     await _edit_cq(
         cq,
         "✏️ **Taymerni O'zgartirish**\n\n"
@@ -2669,23 +2370,15 @@ async def utag_timer_edit_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
-
-
 async def handle_timer_chat_input(client: Client, message: Message, user_id: int):
 
-    """Taymer uchun guruh ID sini qabul qilish"""
 
     user_states.pop(user_id, None)
 
     
-
     target_chat = message.text.strip()
 
     
-
     if "t.me/" in target_chat:
 
         import re
@@ -2707,7 +2400,6 @@ async def handle_timer_chat_input(client: Client, message: Message, user_id: int
         target_chat = "@" + target_chat
 
     
-
     try:
 
         user_client = await get_user_client(user_id)
@@ -2733,11 +2425,9 @@ async def handle_timer_chat_input(client: Client, message: Message, user_id: int
         return
 
     
-
     user_states[user_id] = f"waiting_for_timer_message|{chat_id}"
 
     
-
     await message.reply_text(
 
         f"✅ Guruh topildi: `{chat.title}`\n\n"
@@ -2769,12 +2459,8 @@ async def handle_timer_chat_input(client: Client, message: Message, user_id: int
     )
 
 
-
-
-
 async def handle_timer_message_input(client: Client, message: Message, user_id: int):
 
-    """Taymer uchun xabar matnini qabul qilish"""
 
     state = user_states.get(user_id, "")
 
@@ -2783,7 +2469,6 @@ async def handle_timer_message_input(client: Client, message: Message, user_id: 
         return
 
     
-
     try:
 
         if state.startswith("waiting_for_timer_message|"):
@@ -2803,11 +2488,9 @@ async def handle_timer_message_input(client: Client, message: Message, user_id: 
         return
 
     
-
     message_text = message.text.strip()
 
     
-
     if not message_text:
 
         await message.reply_text(
@@ -2825,11 +2508,9 @@ async def handle_timer_message_input(client: Client, message: Message, user_id: 
         return
 
     
-
     user_states[user_id] = f"waiting_for_timer_interval|{chat_id}|{message_text}"
 
     
-
     await message.reply_text(
 
         f"✅ Xabar: `{message_text[:100]}{'...' if len(message_text) > 100 else ''}`\n\n"
@@ -2853,12 +2534,8 @@ async def handle_timer_message_input(client: Client, message: Message, user_id: 
     )
 
 
-
-
-
 async def handle_timer_interval_input(client: Client, message: Message, user_id: int):
 
-    """Taymer uchun interval ni qabul qilish"""
 
     state = user_states.get(user_id, "")
 
@@ -2867,7 +2544,6 @@ async def handle_timer_interval_input(client: Client, message: Message, user_id:
         return
 
     
-
     try:
 
         if state.startswith("waiting_for_timer_interval|"):
@@ -2887,11 +2563,9 @@ async def handle_timer_interval_input(client: Client, message: Message, user_id:
             message_text = parts[1] if len(parts) > 1 else ""
 
         
-
         interval_minutes = int(message.text.strip())
 
         
-
         if interval_minutes < 1:
 
             await message.reply_text("❌ Interval kamida 1 daqiqa bo'lishi kerak!")
@@ -2899,7 +2573,6 @@ async def handle_timer_interval_input(client: Client, message: Message, user_id:
             return
 
         
-
         if interval_minutes > 1440:
 
             await message.reply_text("❌ Interval maksimal 1440 daqiqa (24 soat) bo'lishi mumkin!")
@@ -2925,11 +2598,9 @@ async def handle_timer_interval_input(client: Client, message: Message, user_id:
         return
 
     
-
     user_states[user_id] = f"waiting_for_timer_repeat|{chat_id}|{message_text}|{interval_minutes}"
 
     
-
     await message.reply_text(
 
         f"✅ Interval: {interval_minutes} daqiqa\n\n"
@@ -2955,12 +2626,8 @@ async def handle_timer_interval_input(client: Client, message: Message, user_id:
     )
 
 
-
-
-
 async def handle_timer_repeat_input(client: Client, message: Message, user_id: int):
 
-    """Taymer uchun takrorlash sozlamalarini qabul qilish"""
 
     state = user_states.get(user_id, "")
 
@@ -2969,7 +2636,6 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
         return
 
     
-
     try:
 
         parts = state.replace("waiting_for_timer_repeat|", "").split("|")
@@ -2993,13 +2659,11 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
         return
 
     
-
     try:
 
         repeat_count = int(message.text.strip())
 
         
-
         if repeat_count < 0:
 
             await message.reply_text("❌ Takrorlash soni 0 yoki undan katta bo'lishi kerak!")
@@ -3007,7 +2671,6 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
             return
 
         
-
         if repeat_count > 99:
 
             await message.reply_text("❌ Maksimal 99 marta takrorlash mumkin!")
@@ -3033,18 +2696,14 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
         return
 
     
-
     if repeat_count == 0:
 
-        repeat_count = 999999  # Cheksiz
+        repeat_count = 999999
 
     
-
-    # Auto-calculate repeat_delay: interval_seconds / repeat_count
-
     if repeat_count == 999999:
 
-        repeat_delay = 0  # Not used for infinite repeat
+        repeat_delay = 0
 
     else:
 
@@ -3057,19 +2716,15 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
             repeat_delay = 1
 
     
-
     user_states.pop(user_id, None)
 
     
-
     await add_utag_timer(user_id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay)
 
     
-
     repeat_label = "cheksiz" if repeat_count == 999999 else str(repeat_count)
 
     
-
     await message.reply_text(
 
         f"✅ **Taymer muvaffaqiyatli qo'shildi!**\n\n"
@@ -3097,12 +2752,8 @@ async def handle_timer_repeat_input(client: Client, message: Message, user_id: i
     )
 
 
-
-
-
 async def handle_timer_repeat_delay_input(client: Client, message: Message, user_id: int):
 
-    """Taymer uchun takrorlash oralig'ini qabul qilish"""
 
     state = user_states.get(user_id, "")
 
@@ -3111,7 +2762,6 @@ async def handle_timer_repeat_delay_input(client: Client, message: Message, user
         return
 
     
-
     try:
 
         parts = state.replace("waiting_for_timer_repeat_delay|", "").split("|")
@@ -3137,13 +2787,11 @@ async def handle_timer_repeat_delay_input(client: Client, message: Message, user
         return
 
     
-
     try:
 
         repeat_delay = int(message.text.strip())
 
         
-
         if repeat_delay < 1:
 
             await message.reply_text("❌ Takrorlash oralig'i kamida 1 sekund bo'lishi kerak!")
@@ -3151,7 +2799,6 @@ async def handle_timer_repeat_delay_input(client: Client, message: Message, user
             return
 
         
-
         if repeat_delay > 300:
 
             await message.reply_text("❌ Takrorlash oralig'i maksimal 300 sekund (5 daqiqa) bo'lishi mumkin!")
@@ -3177,19 +2824,15 @@ async def handle_timer_repeat_delay_input(client: Client, message: Message, user
         return
 
     
-
     user_states.pop(user_id, None)
 
     
-
     await add_utag_timer(user_id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay)
 
     
-
     repeat_label = "cheksiz" if repeat_count == 999999 else str(repeat_count)
 
     
-
     await message.reply_text(
 
         f"✅ **Taymer muvaffaqiyatli qo'shildi!**\n\n"
@@ -3217,12 +2860,8 @@ async def handle_timer_repeat_delay_input(client: Client, message: Message, user
     )
 
 
-
-
-
 async def handle_timer_edit_input(client: Client, message: Message, user_id: int):
 
-    """Taymerni o'zgartirish uchun input"""
 
     state = user_states.get(user_id, "")
 
@@ -3231,7 +2870,6 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
         return
 
     
-
     try:
 
         timer_id = int(state.replace("editing_timer_", ""))
@@ -3245,11 +2883,9 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
         return
 
     
-
     user_states.pop(user_id, None)
 
     
-
     try:
 
         parts = message.text.strip().split("|")
@@ -3259,7 +2895,6 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
             raise ValueError("Noto'g'ri format")
 
         
-
         chat_id = int(parts[0].strip())
 
         message_text = parts[1].strip()
@@ -3269,7 +2904,6 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
         repeat_count = int(parts[3].strip())
 
         
-
         if interval_minutes < 5:
 
             await message.reply_text("❌ Interval kamida 5 daqiqa bo'lishi kerak!")
@@ -3277,7 +2911,6 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
             return
 
         
-
         if repeat_count < 0 or repeat_count > 99:
 
             await message.reply_text("❌ Takrorlash soni 0-99 oralig'ida bo'lishi kerak!")
@@ -3285,9 +2918,6 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
             return
 
         
-
-        # Auto-calculate repeat_delay: interval_seconds / repeat_count
-
         if repeat_count == 0:
 
             repeat_count = 999999
@@ -3327,13 +2957,11 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
         return
 
     
-
     timers = await get_user_utag_timers(user_id)
 
     timer = next((t for t in timers if t["id"] == timer_id), None)
 
     
-
     if not timer:
 
         await message.reply_text("❌ Taymer topilmadi!")
@@ -3341,15 +2969,12 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
         return
 
     
-
     await add_utag_timer(user_id, chat_id, message_text, interval_minutes, repeat_count, repeat_delay)
 
     
-
     repeat_label = "cheksiz" if repeat_count == 999999 else str(repeat_count)
 
     
-
     await message.reply_text(
 
         f"✅ **Taymer yangilandi!**\n\n"
@@ -3373,23 +2998,16 @@ async def handle_timer_edit_input(client: Client, message: Message, user_id: int
     )
 
 
-
-
-
-
-
 async def utag_timer_background_task(client: Client):
 
-    """Background task - barcha faol taymerlarni tekshirish va xabar yuborish"""
 
     while True:
 
         try:
 
-            await asyncio.sleep(60)  # Har 1 daqiqada tekshirish
+            await asyncio.sleep(60)
 
             
-
             timers = await get_all_active_utag_timers()
 
             current_time = int(time.time())
@@ -3397,7 +3015,6 @@ async def utag_timer_background_task(client: Client):
             logger.info(f"[UTAG_TIMER] Check started at {current_time}, active timers: {len(timers)}")
 
             
-
             for timer in timers:
 
                 interval_seconds = timer["interval_minutes"] * 60
@@ -3405,7 +3022,6 @@ async def utag_timer_background_task(client: Client):
                 time_since_last = current_time - timer["last_sent"]
 
                 
-
                 if time_since_last >= interval_seconds:
 
                     logger.info(f"[UTAG_TIMER] Timer {timer['id']} is due: interval={interval_seconds}s, elapsed={time_since_last}s")
@@ -3421,7 +3037,6 @@ async def utag_timer_background_task(client: Client):
                             continue
 
                         
-
                         repeat_count = timer.get("repeat_count", 1)
 
                         repeat_delay = timer.get("repeat_delay", 5)
@@ -3429,9 +3044,6 @@ async def utag_timer_background_task(client: Client):
                         message_text = timer.get("message_text", "")
 
                         
-
-                        # Get USERBOT client for this timer's owner
-
                         try:
 
                             user_client = await get_user_client(timer["user_id"])
@@ -3443,9 +3055,7 @@ async def utag_timer_background_task(client: Client):
                             continue
 
                         
-
                         if repeat_count == 999999:
-                            # Diagnostic: log timer message destination
                             is_group = timer["chat_id"] < 0 if isinstance(timer["chat_id"], int) else False
                             logger.debug(
                                 f"[UTAG_TIMER_DIAG] Sending timer message | "
@@ -3483,13 +3093,11 @@ async def utag_timer_background_task(client: Client):
                                     break
 
                                 
-
                                 if i > 0:
 
                                     await asyncio.sleep(repeat_delay)
 
                                 
-
                                 try:
 
                                     logger.info(f"[UTAG_TIMER] Sending message {i+1}/{repeat_count} to {timer['chat_id']}: {message_text[:50]}")
@@ -3529,11 +3137,9 @@ async def utag_timer_background_task(client: Client):
                                     break
 
                             
-
                             await update_utag_timer_last_sent(timer["id"], current_time)
 
                         
-
                     except Exception as e:
 
                         logger.error(f"[UTAG_TIMER] Failed to send to {timer['chat_id']}: {e}")
@@ -3541,37 +3147,27 @@ async def utag_timer_background_task(client: Client):
                         await set_utag_timer_active(timer["id"], False)
 
         
-
         except Exception as e:
 
             logger.error(f"[UTAG_TIMER] Background task error: {e}")
 
 
-
-
-
-
-
 def validate_command(command: str) -> tuple[bool, str]:
 
-    """Validatsiya: max 15 harf, ruscha harfsiz, faqat lotin harflari, raqamlar va _"""
 
     cmd = command.strip().lstrip('.').split()[0] if command.strip() else ""
 
     
-
     if not cmd:
 
         return False, "Komanda bo'sh bo'lishi mumkin emas!"
 
     
-
     if len(cmd) > MAX_COMMAND_LENGTH:
 
         return False, f"Komanda juda uzun! Maksimal {MAX_COMMAND_LENGTH} ta harf. Siz kiritganningiz: {len(cmd)} ta"
 
     
-
     russian_chars = set('абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ')
 
     if any(char in russian_chars for char in cmd):
@@ -3579,7 +3175,6 @@ def validate_command(command: str) -> tuple[bool, str]:
         return False, "Ruscha harflar taqiqlanadi! Faqat lotin harflari, raqamlar va _ belgisi."
 
     
-
     allowed_chars = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_')
 
     if not all(char in allowed_chars for char in cmd):
@@ -3587,22 +3182,16 @@ def validate_command(command: str) -> tuple[bool, str]:
         return False, "Faqat lotin harflari, raqamlar va _ belgisi ruxsat etiladi!"
 
     
-
     return True, cmd
-
-
-
 
 
 def _normalize_command(command: str) -> str:
 
-    """Komandani nuqtasiz, faqat birinchi so'z ko'rinishida qaytarish"""
 
     return command.strip().lstrip('.').split()[0]
 
 
 def _reserved_or_conflicting_command(custom_cmds: dict, command: str, command_type: str):
-    """Return a conflict reason, or None when the command is safe."""
     command = command.strip().lstrip(".").lower()
     if command in RESERVED_CORE_COMMANDS:
         return f".{command} Vento'ning rezerv komandasi va Utag uchun ishlatilishi mumkin emas."
@@ -3616,13 +3205,8 @@ def _reserved_or_conflicting_command(custom_cmds: dict, command: str, command_ty
     return None
 
 
-
-
-
-
 async def handle_new_atag_command(client: Client, message: Message, user_id: int):
 
-    """Yangi atag komandasini qabul qilish va validatsiya"""
 
     is_valid, result = validate_command(message.text)
 
@@ -3643,7 +3227,6 @@ async def handle_new_atag_command(client: Client, message: Message, user_id: int
         return
 
     
-
     new_cmd = _normalize_command(message.text)
 
     custom_cmds = await _load_custom_cmds(user_id)
@@ -3660,8 +3243,6 @@ async def handle_new_atag_command(client: Client, message: Message, user_id: int
         )
         return
 
-
-    
 
     if new_cmd == other_cmd:
 
@@ -3680,11 +3261,9 @@ async def handle_new_atag_command(client: Client, message: Message, user_id: int
         return
 
     
-
     user_states[user_id] = f"confirming_atag|{new_cmd}"
 
     
-
     await message.reply_text(
 
         f"🔤 **Boshlash Komandasini O'zgartirish**\n\n"
@@ -3710,12 +3289,8 @@ async def handle_new_atag_command(client: Client, message: Message, user_id: int
     )
 
 
-
-
-
 async def handle_new_stop_command(client: Client, message: Message, user_id: int):
 
-    """Yangi stop komandasini qabul qilish va validatsiya"""
 
     is_valid, result = validate_command(message.text)
 
@@ -3736,7 +3311,6 @@ async def handle_new_stop_command(client: Client, message: Message, user_id: int
         return
 
     
-
     new_cmd = _normalize_command(message.text)
 
     custom_cmds = await _load_custom_cmds(user_id)
@@ -3753,8 +3327,6 @@ async def handle_new_stop_command(client: Client, message: Message, user_id: int
         )
         return
 
-
-    
 
     if new_cmd == other_cmd:
 
@@ -3773,11 +3345,9 @@ async def handle_new_stop_command(client: Client, message: Message, user_id: int
         return
 
     
-
     user_states[user_id] = f"confirming_stop|{new_cmd}"
 
     
-
     await message.reply_text(
 
         f"🛑 **To'xtatish Komandasini O'zgartirish**\n\n"
@@ -3803,14 +3373,8 @@ async def handle_new_stop_command(client: Client, message: Message, user_id: int
     )
 
 
-
-
-
-
-
 async def handle_new_pause_command(client: Client, message: Message, user_id: int):
 
-    """Yangi pause komandasini qabul qilish va validatsiya"""
 
     is_valid, result = validate_command(message.text)
 
@@ -3821,7 +3385,6 @@ async def handle_new_pause_command(client: Client, message: Message, user_id: in
         return
 
     
-
     new_cmd = _normalize_command(message.text)
 
     custom_cmds = await _load_custom_cmds(user_id)
@@ -3837,17 +3400,13 @@ async def handle_new_pause_command(client: Client, message: Message, user_id: in
         return
 
 
-    
-
     user_states[user_id] = f"confirming_pause|{new_cmd}"
 
     await message.reply_text(f"⏸️ **Pauza Komandasini O'zgartirish**\n\nJoriy komanda: `.{old_cmd}`\nYangi komanda: `.{new_cmd}`\n\nTasdiqlaysizmi?", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Ha", callback_data="utag_save_pause"), InlineKeyboardButton("❌ Yo'q", callback_data="utag_commands")]]))
 
 
-
 async def handle_new_resume_command(client: Client, message: Message, user_id: int):
 
-    """Yangi resume komandasini qabul qilish va validatsiya"""
 
     is_valid, result = validate_command(message.text)
 
@@ -3858,7 +3417,6 @@ async def handle_new_resume_command(client: Client, message: Message, user_id: i
         return
 
     
-
     new_cmd = _normalize_command(message.text)
 
     custom_cmds = await _load_custom_cmds(user_id)
@@ -3874,16 +3432,12 @@ async def handle_new_resume_command(client: Client, message: Message, user_id: i
         return
 
 
-    
-
     user_states[user_id] = f"confirming_resume|{new_cmd}"
 
     await message.reply_text(f"▶️ **Davom Etish Komandasini O'zgartirish**\n\nJoriy komanda: `.{old_cmd}`\nYangi komanda: `.{new_cmd}`\n\nTasdiqlaysizmi?", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ Ha", callback_data="utag_save_resume"), InlineKeyboardButton("❌ Yo'q", callback_data="utag_commands")]]))
 
 
-
 async def handle_custom_utag_speed(client: Client, message: Message, user_id: int):
-    """Custom UTag tezligi qiymatini qabul qilish."""
     raw = message.text.strip().replace(",", ".")
     try:
         speed = round(float(raw), 2)
@@ -3915,7 +3469,6 @@ async def handle_custom_utag_speed(client: Client, message: Message, user_id: in
 
 async def handle_custom_timer(client: Client, message: Message, user_id: int):
 
-    """Custom taymer qiymatini qabul qilish va validatsiya"""
 
     try:
 
@@ -3938,7 +3491,6 @@ async def handle_custom_timer(client: Client, message: Message, user_id: int):
         return
 
     
-
     if timer_value < 1 or timer_value > 30:
 
         await message.reply_text(
@@ -3956,7 +3508,6 @@ async def handle_custom_timer(client: Client, message: Message, user_id: int):
         return
 
     
-
     user_states.pop(user_id, None)
 
     if user_id not in user_settings:
@@ -3966,7 +3517,6 @@ async def handle_custom_timer(client: Client, message: Message, user_id: int):
     user_settings[user_id]["utag_delete_timer"] = timer_value
 
     
-
     await message.reply_text(
 
         f"✅ **Sozlama o'zgartirildi!**\n\nXabar o'chish taymeri: {timer_value} sekund",
@@ -3978,11 +3528,6 @@ async def handle_custom_timer(client: Client, message: Message, user_id: int):
         ])
 
     )
-
-
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_save_atag$"))
@@ -3998,7 +3543,6 @@ async def utag_save_atag_callback(client: Client, cq: CallbackQuery):
     state = user_states.get(user_id, "")
 
     
-
     if state.startswith("confirming_atag|"):
 
         new_cmd = state.replace("confirming_atag|", "", 1).strip().lstrip(".").lower()
@@ -4010,11 +3554,9 @@ async def utag_save_atag_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     user_states.pop(user_id, None)
 
     
-
     if user_id not in user_custom_commands:
 
         user_custom_commands[user_id] = await get_user_utag_commands(user_id)
@@ -4024,7 +3566,6 @@ async def utag_save_atag_callback(client: Client, cq: CallbackQuery):
     await save_user_utag_command(user_id, "atag", new_cmd)
 
     
-
     await _edit_cq(
         cq,
         f"✅ **Komanda muvaffaqiyatli o'zgartirildi!**\n\n"
@@ -4032,9 +3573,6 @@ async def utag_save_atag_callback(client: Client, cq: CallbackQuery):
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_commands")]]
     )
     await cq.answer()
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_save_stop$"))
@@ -4050,7 +3588,6 @@ async def utag_save_stop_callback(client: Client, cq: CallbackQuery):
     state = user_states.get(user_id, "")
 
     
-
     if state.startswith("confirming_stop|"):
 
         new_cmd = state.replace("confirming_stop|", "", 1).strip().lstrip(".").lower()
@@ -4062,11 +3599,9 @@ async def utag_save_stop_callback(client: Client, cq: CallbackQuery):
         return
 
     
-
     user_states.pop(user_id, None)
 
     
-
     if user_id not in user_custom_commands:
 
         user_custom_commands[user_id] = await get_user_utag_commands(user_id)
@@ -4076,7 +3611,6 @@ async def utag_save_stop_callback(client: Client, cq: CallbackQuery):
     await save_user_utag_command(user_id, "stop", new_cmd)
 
     
-
     await _edit_cq(
         cq,
         f"✅ **Komanda muvaffaqiyatli o'zgartirildi!**\n\n"
@@ -4084,11 +3618,6 @@ async def utag_save_stop_callback(client: Client, cq: CallbackQuery):
         [[InlineKeyboardButton("🔙 Orqaga", callback_data="utag_commands")]]
     )
     await cq.answer()
-
-
-
-
-
 
 
 @Client.on_callback_query(filters.regex("^utag_save_pause$"))
@@ -4125,7 +3654,6 @@ async def utag_save_pause_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
 @Client.on_callback_query(filters.regex("^utag_save_resume$"))
 
 async def utag_save_resume_callback(client: Client, cq: CallbackQuery):
@@ -4160,9 +3688,6 @@ async def utag_save_resume_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
-
 @Client.on_message(filters.private & filters.text & ~filters.command(["start", "cancel"]), group=-6)
 
 async def utag_state_handler(client: Client, message: Message):
@@ -4176,13 +3701,11 @@ async def utag_state_handler(client: Client, message: Message):
     state = user_states.get(user_id)
 
 
-
     if state == "waiting_for_new_atag_command":
 
         await handle_new_atag_command(client, message, user_id)
 
         return
-
 
 
     if state == "waiting_for_new_stop_command":
@@ -4192,13 +3715,11 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
 
-
     if state == "waiting_for_new_pause_command":
 
         await handle_new_pause_command(client, message, user_id)
 
         return
-
 
 
     if state == "waiting_for_new_resume_command":
@@ -4208,13 +3729,11 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
 
-
     if state == "waiting_for_custom_timer":
 
         await handle_custom_timer(client, message, user_id)
 
         return
-
 
 
     if state == "waiting_for_utag_speed":
@@ -4224,7 +3743,6 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
 
-
     if state == "waiting_for_timer_chat":
 
         await handle_timer_chat_input(client, message, user_id)
@@ -4232,7 +3750,6 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
     
-
     if state and state.startswith("waiting_for_timer_message|"):
 
         await handle_timer_message_input(client, message, user_id)
@@ -4240,7 +3757,6 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
     
-
     if state and state.startswith("waiting_for_timer_interval|"):
 
         await handle_timer_interval_input(client, message, user_id)
@@ -4248,7 +3764,6 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
     
-
     if state and state.startswith("waiting_for_timer_repeat|"):
 
         await handle_timer_repeat_input(client, message, user_id)
@@ -4256,9 +3771,6 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
     
-
-    # Legacy state handling - users with stale state will be reset
-
     if state and state.startswith("waiting_for_timer_repeat_delay|"):
 
         user_states.pop(user_id, None)
@@ -4278,13 +3790,11 @@ async def utag_state_handler(client: Client, message: Message):
         return
 
     
-
     if state and state.startswith("editing_timer_"):
 
         await handle_timer_edit_input(client, message, user_id)
 
         return
-
 
 
     if state and (state.startswith("confirming_atag|") or state.startswith("confirming_stop|")):
@@ -4296,7 +3806,6 @@ async def utag_state_handler(client: Client, message: Message):
         )
 
         return
-
 
 
     raise ContinuePropagation

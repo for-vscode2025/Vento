@@ -8,7 +8,6 @@ logger = logging.getLogger(__name__)
 
 @Client.on_message(filters.command("language") | filters.command("lang"))
 async def language_command(client: Client, message: Message):
-    """Til tanlash command"""
     user_id = message.from_user.id
     
     user = await get_known_user(user_id)
@@ -36,7 +35,6 @@ async def language_command(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^set_lang_(\w+)$"))
 async def set_language_callback(client: Client, callback_query):
-    """Tilni o'rnatish callback - tasdiqlash"""
     lang_code = callback_query.matches[0].group(1)
     user_id = callback_query.from_user.id
     
@@ -64,7 +62,6 @@ async def set_language_callback(client: Client, callback_query):
 
 @Client.on_callback_query(filters.regex(r"^confirm_lang_(\w+)$"))
 async def confirm_language_callback(client: Client, callback_query):
-    """Tilni tasdiqlash va /start yuborish"""
     lang_code = callback_query.matches[0].group(1)
     user_id = callback_query.from_user.id
     

@@ -12,12 +12,10 @@ import LoadingScreen from './components/LoadingScreen'
 import LandingPage from './pages/LandingPage'
 import LoginSession from './pages/LoginSession'
 
-// ─── Chala jarayon ogohlantiruvi ──────────────────────────────────────────────
 function useLoginGuard(loginInProgress) {
   useEffect(() => {
     if (!loginInProgress) return
 
-    // beforeunload — brauzer sahifasini yopmoqchi bo'lganda
     const handleBeforeUnload = (e) => {
       const msg = 'Login jarayoni tugallanmagan! Sahifani yopsangiz ma\'lumot saqlanmaydi.'
       e.preventDefault()
@@ -25,7 +23,6 @@ function useLoginGuard(loginInProgress) {
       return msg
     }
 
-    // Telegram WebApp backButton — foydalanuvchi orqaga bosmochoq bo'lsa
     const tg = window.Telegram?.WebApp
     if (tg?.BackButton) {
       tg.BackButton.show()
@@ -35,7 +32,6 @@ function useLoginGuard(loginInProgress) {
           (confirmed) => {
             if (confirmed) {
               tg.BackButton.hide()
-              // Jarayonni tozalash — localStorage dan o'chirish
               localStorage.removeItem('login_in_progress')
               tg.close()
             }
@@ -64,7 +60,6 @@ export default function App() {
   const [showLogin, setShowLogin] = useState(false)
   const [loginInProgress, setLoginInProgress] = useState(false)
 
-  // Chala login ogohlantiruvi
   useLoginGuard(loginInProgress)
 
   const loadUser = useCallback(() => {
@@ -119,14 +114,12 @@ export default function App() {
     }
   }, [])
 
-  // Login jarayonini boshlash
   const handleStartLogin = () => {
     localStorage.setItem('login_in_progress', '1')
     setLoginInProgress(true)
     setShowLogin(true)
   }
 
-  // Login tugallandi
   const handleLoginConnected = () => {
     localStorage.removeItem('login_in_progress')
     setLoginInProgress(false)
@@ -135,7 +128,6 @@ export default function App() {
     loadUser()
   }
 
-  // Login o'tkazib yuborish (keyinroq)
   const handleLoginSkip = () => {
     const tg = window.Telegram?.WebApp
     if (loginInProgress && tg) {
@@ -158,7 +150,6 @@ export default function App() {
 
   if (loading) return <LoadingScreen />
 
-  // Auth xatolik — LandingPage ko'rsatish
   if (error) {
     const isAuthError = error.includes("X-Init-Data") ||
       error.includes("initData") ||
@@ -184,7 +175,6 @@ export default function App() {
     )
   }
 
-  // Login sahifasi
   if (showLogin) {
     return (
       <div className="app">

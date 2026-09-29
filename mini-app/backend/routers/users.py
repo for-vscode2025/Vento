@@ -8,7 +8,6 @@ router = APIRouter()
 
 @router.get("/me")
 async def get_me(user: dict = Depends(get_current_user)):
-    """Telegram foydalanuvchi ma'lumotlari + bot DB holati."""
     uid = user["id"]
     pool = await get_pool()
 

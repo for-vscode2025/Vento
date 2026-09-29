@@ -10,7 +10,6 @@ router = APIRouter()
 
 
 async def _require_admin(user: dict, pool) -> dict:
-    """Admin ekanligini tekshiradi, aks holda 403 qaytaradi."""
     uid = user["id"]
     admin = await pool.fetchrow(
         "SELECT * FROM admins WHERE admin_id = $1", uid
@@ -27,7 +26,6 @@ async def list_users(
     search: Optional[str] = None,
     user: dict = Depends(get_current_user)
 ):
-    """Barcha foydalanuvchilar ro'yxati (admin only). search= bo'lsa qidirish."""
     pool = await get_pool()
     await _require_admin(user, pool)
     offset = (page - 1) * limit
@@ -82,13 +80,9 @@ async def list_users(
     return {"users": rows, "total": total, "page": page, "limit": limit}
 
 
-# ---------------------------------------------------------------------------
-# Obuna boshqaruv endpointlari
-# ---------------------------------------------------------------------------
-
 class ExtendSubRequest(BaseModel):
     user_id: int
-    days: int  # Musbat bo'lsa uzaytirish, manfiy bo'lsa qisqartirish
+    days: int
 
 
 class ToggleFreeRequest(BaseModel):
@@ -103,7 +97,6 @@ class BanUserRequest(BaseModel):
 
 @router.get("/user/{target_id}")
 async def get_user_detail(target_id: int, user: dict = Depends(get_current_user)):
-    """Bitta foydalanuvchining to'liq ma'lumoti (admin only)."""
     pool = await get_pool()
     await _require_admin(user, pool)
 
@@ -126,14 +119,12 @@ async def get_user_detail(target_id: int, user: dict = Depends(get_current_user)
     sub = build_sub_status(r.get("expiry_date") or 0, bool(r.get("is_free")))
     r.update(sub)
 
-    # To'lovlar soni
     payment_count = (await pool.fetchrow(
         "SELECT COUNT(*) as cnt FROM payments WHERE user_id = $1 AND status = 'paid'",
         target_id
     ))["cnt"]
     r["payment_count"] = payment_count
 
-    # So'nggi to'lovlar
     payments = await pool.fetch(
         """SELECT payment_id, amount, currency, status, created_at, granted_expiry
            FROM payments WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5""",
@@ -146,7 +137,6 @@ async def get_user_detail(target_id: int, user: dict = Depends(get_current_user)
 
 @router.post("/extend_sub")
 async def extend_subscription(body: ExtendSubRequest, user: dict = Depends(get_current_user)):
-    """Foydalanuvchiga obuna kunlari qo'shish yoki kamaytirish (admin only)."""
     pool = await get_pool()
     admin = await _require_admin(user, pool)
 
@@ -158,16 +148,13 @@ async def extend_subscription(body: ExtendSubRequest, user: dict = Depends(get_c
     target_id = body.user_id
     now = int(time.time())
 
-    # Hozirgi expiry
     row = await pool.fetchrow("SELECT expiry_date FROM users WHERE user_id = $1", target_id)
     if not row:
         raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi")
 
     current_expiry = row["expiry_date"] or 0
-    # Agar muddat o'tgan bo'lsa — hozirgi vaqtdan boshlab uzaytirish
     base = max(current_expiry, now) if body.days > 0 else current_expiry
     new_expiry = base + (body.days * 86400)
-    # Manfiy natijadan himoya
     if new_expiry < 0:
         new_expiry = 0
 
@@ -176,7 +163,6 @@ async def extend_subscription(body: ExtendSubRequest, user: dict = Depends(get_c
         new_expiry, target_id
     )
 
-    # Admin log
     await pool.execute(
         """INSERT INTO admin_logs (admin_id, action, target_id, details, timestamp)
            VALUES ($1, $2, $3, $4, $5)""",
@@ -200,14 +186,12 @@ async def extend_subscription(body: ExtendSubRequest, user: dict = Depends(get_c
 
 @router.post("/toggle_free")
 async def toggle_free_user(body: ToggleFreeRequest, user: dict = Depends(get_current_user)):
-    """Foydalanuvchini bepul qilish / bepuldan olib tashlash (admin only)."""
     pool = await get_pool()
     await _require_admin(user, pool)
 
     target_id = body.user_id
     now = int(time.time())
 
-    # Foydalanuvchi borligini tekshirish
     exists = await pool.fetchrow("SELECT user_id FROM users WHERE user_id = $1", target_id)
     if not exists:
         raise HTTPException(status_code=404, detail="Foydalanuvchi topilmadi")
@@ -220,7 +204,6 @@ async def toggle_free_user(body: ToggleFreeRequest, user: dict = Depends(get_cur
     else:
         await pool.execute("DELETE FROM free_users WHERE user_id = $1", target_id)
 
-    # Admin log
     await pool.execute(
         """INSERT INTO admin_logs (admin_id, action, target_id, details, timestamp)
            VALUES ($1, $2, $3, $4, $5)""",
@@ -240,7 +223,6 @@ async def toggle_free_user(body: ToggleFreeRequest, user: dict = Depends(get_cur
 
 @router.post("/ban_user")
 async def ban_user(body: BanUserRequest, user: dict = Depends(get_current_user)):
-    """Foydalanuvchini ban / unban qilish (admin only)."""
     pool = await get_pool()
     await _require_admin(user, pool)
 
@@ -255,7 +237,6 @@ async def ban_user(body: BanUserRequest, user: dict = Depends(get_current_user))
     else:
         await pool.execute("DELETE FROM banned_users WHERE user_id = $1", target_id)
 
-    # Admin log
     await pool.execute(
         """INSERT INTO admin_logs (admin_id, action, target_id, details, timestamp)
            VALUES ($1, $2, $3, $4, $5)""",
@@ -275,7 +256,6 @@ async def ban_user(body: BanUserRequest, user: dict = Depends(get_current_user))
 
 @router.get("/stats")
 async def admin_stats(user: dict = Depends(get_current_user)):
-    """Umumiy statistika (admin only)."""
     pool = await get_pool()
     await _require_admin(user, pool)
     now = int(time.time())
@@ -307,7 +287,6 @@ async def admin_stats(user: dict = Depends(get_current_user)):
 
 @router.get("/pending")
 async def pending_users(user: dict = Depends(get_current_user)):
-    """Login qilgan lekin tasdiqlanmagan foydalanuvchilar."""
     pool = await get_pool()
     await _require_admin(user, pool)
 
@@ -321,4 +300,3 @@ async def pending_users(user: dict = Depends(get_current_user)):
     )
 
     return {"pending": [dict(r) for r in rows]}
-

@@ -1,9 +1,3 @@
-"""Ism va bio uchun ML klassifikatorlar (scikit-learn, offline o'qitiladi).
-
-TF-IDF (belgi n-gramlari) + LogisticRegression — belgilangan namunlardan
-o'rganadi va 'ayol' ehtimolini qaytaradi. Model birinchi ishlatishda
-o'qitiladi va diskka keshlanadi (joblib).
-"""
 import hashlib
 import logging
 import os
@@ -28,7 +22,6 @@ _CYR = {
 
 
 def _translit(text: str) -> str:
-    """Kirill va o'zbek apostrof belgilarini soddalashtirish."""
     s = "".join(_CYR.get(ch, ch) for ch in text.lower())
     for a, b in (("o'", "o"), ("g'", "g"), ("o`", "o"), ("g`", "g"), ("ʻ", ""), ("ʼ", "")):
         s = s.replace(a, b)
@@ -36,7 +29,6 @@ def _translit(text: str) -> str:
 
 
 def normalize_text(text: str, for_name: bool = False) -> str:
-    """Matnni normallashtirish: kichik harf, ortiqcha belgilarni tozalash."""
     if not text:
         return ""
     s = _translit(str(text))
@@ -49,7 +41,6 @@ def normalize_text(text: str, for_name: bool = False) -> str:
 
 
 def _dataset_fingerprint(kind: str) -> str:
-    """Dataset o'zgarganini aniqlash uchun hash."""
     if kind == "name":
         payload = "|".join(
             [f"F:{n}" for n in ds.FEMALE_NAMES] + [f"M:{n}" for n in ds.MALE_NAMES]
@@ -62,7 +53,6 @@ def _dataset_fingerprint(kind: str) -> str:
 
 
 class TextGenderModel:
-    """Ism yoki bio matnidan 'ayol' ehtimolini hisoblaydigan ML model."""
 
     VERSION = "v2"
 
@@ -76,7 +66,6 @@ class TextGenderModel:
         self._ready = False
         self.source = "untrained"
 
-    # ------------------------------------------------------------------ o'qitish
     def _build_samples(self):
         if self.kind == "name":
             texts = list(ds.FEMALE_NAMES) + list(ds.MALE_NAMES)
@@ -143,7 +132,6 @@ class TextGenderModel:
             return False
 
     def ensure_ready(self) -> bool:
-        """Modelni keshdan yuklaydi yoki o'qitadi (bir marta)."""
         if self._ready:
             return True
         key = f"{self.kind}:{self.VERSION}:{self.force_retrain}"
@@ -165,9 +153,7 @@ class TextGenderModel:
     def available(self) -> bool:
         return self.ensure_ready()
 
-    # ----------------------------------------------------------------- inferens
     def predict_female_prob(self, text: str) -> float:
-        """'Ayol' bo'lish ehtimoli (0..1). Model tayyor bo'lmasa 0.0."""
         if not text or not str(text).strip():
             return 0.0
         if not self.ensure_ready():

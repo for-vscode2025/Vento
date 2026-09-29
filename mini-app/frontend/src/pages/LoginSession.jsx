@@ -1,22 +1,12 @@
 import { useState, useEffect, useCallback } from 'react'
 
-const POLL_INTERVAL = 3000 // 3 soniya
+const POLL_INTERVAL = 3000
 
-/**
- * LoginSession page — Mini-app orqali Telegram akkountini ulash.
- * 
- * Jarayon:
- *  1. "Ulash" bosilganda bot orqali xabar ketadi
- *  2. Foydalanuvchi botda "Sessiya Ulash" tugmasini bosadi
- *  3. Mini-app polling orqali sessiya ulanganini tekshirib turadi
- *  4. Sessiya ulangach — onConnected() chaqiriladi
- */
 export default function LoginSession({ user, onConnected, onSkip }) {
-  const [step, setStep] = useState('idle') // idle | requesting | waiting | connected | error
+  const [step, setStep] = useState('idle')
   const [errorMsg, setErrorMsg] = useState('')
   const [pollCount, setPollCount] = useState(0)
 
-  // Polling — sessiya ulanganligi tekshiruvi
   const poll = useCallback(async () => {
     try {
       const res = await fetch('/api/login/check', {
@@ -30,7 +20,6 @@ export default function LoginSession({ user, onConnected, onSkip }) {
         setPollCount(c => c + 1)
       }
     } catch {
-      // Polling xatosi — davom etaverar
     }
   }, [onConnected])
 
@@ -42,7 +31,6 @@ export default function LoginSession({ user, onConnected, onSkip }) {
     return () => clearInterval(timer)
   }, [step, poll])
 
-  // Avvalgi holat yuklash
   useEffect(() => {
     fetch('/api/login/status', { headers: buildHeaders() })
       .then(r => r.json())
@@ -110,7 +98,6 @@ export default function LoginSession({ user, onConnected, onSkip }) {
         </p>
       </div>
 
-      {/* Steps */}
       <div style={{
         display: 'flex', gap: 8, marginBottom: 28, justifyContent: 'center'
       }}>
@@ -139,7 +126,6 @@ export default function LoginSession({ user, onConnected, onSkip }) {
         })}
       </div>
 
-      {/* Content per step */}
       {step === 'idle' && (
         <div style={{ animation: 'fadeIn 0.3s ease' }}>
           <div className="card" style={{ marginBottom: 16 }}>

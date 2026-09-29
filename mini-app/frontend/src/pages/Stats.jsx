@@ -21,7 +21,6 @@ export default function Stats({ user }) {
         <h1>📊 Statistika</h1>
       </div>
 
-      {/* Stat grid */}
       <div className="stat-grid">
         <div className="stat-card">
           <div className="stat-value">{data?.active_timer_count || 0}</div>
@@ -41,7 +40,6 @@ export default function Stats({ user }) {
         </div>
       </div>
 
-      {/* Active timers */}
       {data?.active_timers?.length > 0 && (
         <>
           <p className="section-title">Faol taymerlar</p>

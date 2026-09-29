@@ -291,7 +291,6 @@ TOTAL_PAGES = len(GUIDE_PAGES)
 
 @Client.on_callback_query(filters.regex("^menu_guide$"))
 async def menu_guide_callback(client: Client, cq: CallbackQuery):
-    """Tezkor tushuncha - Guide boshi"""
     uid = cq.from_user.id
     
     user_states[uid] = GUIDE_STATE
@@ -301,7 +300,6 @@ async def menu_guide_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 async def show_guide_page(client: Client, message: Message, uid: int, page: int):
-    """Guide sahifasini ko'rsatish"""
     if page < 0:
         page = 0
     elif page >= TOTAL_PAGES:
@@ -335,7 +333,6 @@ async def show_guide_page(client: Client, message: Message, uid: int, page: int)
 
 @Client.on_callback_query(filters.regex(r"^guide_page_(\d+)$"))
 async def guide_page_callback(client: Client, cq: CallbackQuery):
-    """Guide sahifasi o'tish"""
     uid = cq.from_user.id
     
     if user_states.get(uid) != GUIDE_STATE:
@@ -349,13 +346,12 @@ async def guide_page_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text & ~filters.command(["start"]), group=-8)
 async def guide_message_handler(client: Client, message: Message):
-    """Guide message handler - ignore all messages in guide mode"""
     from pyrogram import ContinuePropagation
     
     uid = message.from_user.id
     state = user_states.get(uid)
     
     if state == GUIDE_STATE:
-        raise ContinuePropagation  # Guide state doesn't process messages, just ignore
+        raise ContinuePropagation
     
     raise ContinuePropagation

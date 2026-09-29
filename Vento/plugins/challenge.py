@@ -1,13 +1,3 @@
-"""
-🎯 Challenge / Maqsad Tizimi — Guruhlar uchun kollektiv maqsadlar va bellashuvlar.
-
-Xususiyatlar:
-  • Guruh adminlari faoliyat maqsadlarini belgilaydi (masalan: 1 haftada 10 000 ta xabar yoki 100 ta yangi a'zo).
-  • Guruhdagi har bir yangi xabar va qo'shilgan a'zolar avtomatik ravishda sanaladi.
-  • /challenge, /maqsad, /goals — faol maqsad statusini vizual progress-bar [▓▓▓▓▓░░░░░] bilan ko'rsatish.
-  • /setchallenge — interaktiv tugmalar yoki komanda orqali yangi maqsad belgilash.
-  • Maqsad 100% ga yetganda guruhga bayramona tabrik bildirishnomasi avtomatik yuboriladi.
-"""
 
 import asyncio
 import logging
@@ -28,12 +18,10 @@ from config import is_owner
 
 logger = logging.getLogger(__name__)
 
-# State tracking for challenge creation step-by-step wizard
-_challenge_wizard_state: Dict[int, dict] = {}  # admin_user_id -> {"chat_id": ..., "step": ...}
+_challenge_wizard_state: Dict[int, dict] = {}
 
 
 async def _init_challenge_db():
-    """Auto-create tables for group challenges if they do not exist."""
     async with get_db_connection() as db:
         await db.execute(
             """
@@ -74,7 +62,6 @@ async def ensure_challenge_db():
 
 
 def format_progress_bar(current: int, target: int, length: int = 10) -> Tuple[str, int]:
-    """Build progress bar string like [▓▓▓▓▓░░░░░] 50%."""
     if target <= 0:
         return "[" + "░" * length + "]", 0
     
@@ -87,7 +74,6 @@ def format_progress_bar(current: int, target: int, length: int = 10) -> Tuple[st
 
 
 async def is_group_admin(client: Client, chat_id: int, user_id: int) -> bool:
-    """Check if the given user is an admin or creator in the specified group chat."""
     if is_owner(user_id):
         return True
     try:
@@ -98,7 +84,6 @@ async def is_group_admin(client: Client, chat_id: int, user_id: int) -> bool:
 
 
 async def get_active_challenge(chat_id: int) -> Optional[dict]:
-    """Retrieve active challenge for a given chat."""
     await ensure_challenge_db()
     async with get_db_connection() as db:
         cur = await db.execute(
@@ -115,7 +100,6 @@ async def get_active_challenge(chat_id: int) -> Optional[dict]:
         if not row:
             return None
         
-        # PostgreSQL dict / tuple handling
         if isinstance(row, dict):
             return row
         return {
@@ -134,7 +118,6 @@ async def get_active_challenge(chat_id: int) -> Optional[dict]:
 
 
 async def increment_challenge_progress(client: Client, chat_id: int, challenge_type: str, delta: int = 1):
-    """Increment progress for active challenge and notify if completed."""
     challenge = await get_active_challenge(chat_id)
     if not challenge or challenge["challenge_type"] != challenge_type:
         return
@@ -165,7 +148,6 @@ async def increment_challenge_progress(client: Client, chat_id: int, challenge_t
                 (new_count, cid)
             )
 
-    # If completed, send celebration broadcast in the group chat!
     if is_completed:
         try:
             bar_str, pct = format_progress_bar(new_count, target)
@@ -182,35 +164,23 @@ async def increment_challenge_progress(client: Client, chat_id: int, challenge_t
             logger.warning(f"Challenge completion broadcast error in chat {chat_id}: {e}")
 
 
-# ---------------------------------------------------------------------------
-# Event Listeners for Automatic Counting
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.group & ~filters.service, group=10)
 async def challenge_message_counter(client: Client, message: Message):
-    """Increment active 'messages' challenge counter for the group."""
     if message.chat and message.chat.id:
-        # Non-blocking async increment
         asyncio.create_task(increment_challenge_progress(client, message.chat.id, "messages", 1))
     raise ContinuePropagation
 
 
 @Client.on_message(filters.group & filters.new_chat_members, group=11)
 async def challenge_members_counter(client: Client, message: Message):
-    """Increment active 'members' challenge counter for new chat members."""
     if message.chat and message.chat.id and message.new_chat_members:
         count = len(message.new_chat_members)
         asyncio.create_task(increment_challenge_progress(client, message.chat.id, "members", count))
     raise ContinuePropagation
 
 
-# ---------------------------------------------------------------------------
-# Commands & Handlers
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.command(["challenge", "maqsad", "goals"]) & filters.group)
 async def view_challenge_command(client: Client, message: Message):
-    """View active challenge status in the group."""
     chat_id = message.chat.id
     user_id = message.from_user.id if message.from_user else 0
     
@@ -260,7 +230,6 @@ async def view_challenge_command(client: Client, message: Message):
 
 @Client.on_message(filters.command(["setchallenge"]) & filters.group)
 async def set_challenge_command(client: Client, message: Message):
-    """Command wizard to set a new challenge."""
     chat_id = message.chat.id
     user_id = message.from_user.id if message.from_user else 0
     
@@ -268,7 +237,6 @@ async def set_challenge_command(client: Client, message: Message):
         await message.reply_text("❌ Maqsad belgilash faqat guruh adminlari uchun ruxsat etilgan!")
         return
 
-    # Check command arguments e.g. /setchallenge messages 10000 Haftalik faollik
     args = message.text.split(maxsplit=3)
     if len(args) >= 3:
         ctype = args[1].lower()
@@ -288,7 +256,6 @@ async def set_challenge_command(client: Client, message: Message):
         unit_str = "xabar" if c_type_code == "messages" else "a'zo"
         title = args[3] if len(args) == 4 else f"{target:,} ta {unit_str} maqsadi"
         
-        # Deactivate any existing active challenge
         async with get_db_connection() as db:
             await db.execute(
                 "UPDATE group_challenges SET is_active = FALSE WHERE chat_id = ? AND is_active = TRUE",
@@ -311,7 +278,6 @@ async def set_challenge_command(client: Client, message: Message):
         )
         return
 
-    # If no args, display quick interactive selection keyboard
     buttons = [
         [
             InlineKeyboardButton("💬 10,000 Xabar", callback_data=f"ch_preset_msg_10000_{chat_id}"),
@@ -338,7 +304,6 @@ async def set_challenge_command(client: Client, message: Message):
 
 @Client.on_message(filters.group & filters.text & ~filters.service, group=9)
 async def challenge_wizard_input(client: Client, message: Message):
-    """Handle custom number input for challenge setup wizard."""
     user_id = message.from_user.id if message.from_user else 0
     if user_id not in _challenge_wizard_state:
         raise ContinuePropagation
@@ -347,7 +312,6 @@ async def challenge_wizard_input(client: Client, message: Message):
     if message.chat.id != state.get("chat_id"):
         raise ContinuePropagation
 
-    # Check state TTL (5 minutes)
     if time.time() - state.get("time", 0) > 300:
         _challenge_wizard_state.pop(user_id, None)
         raise ContinuePropagation
@@ -402,10 +366,6 @@ async def challenge_wizard_input(client: Client, message: Message):
     await message.reply_text(reply_text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=ParseMode.HTML)
 
 
-# ---------------------------------------------------------------------------
-# Callback Queries
-# ---------------------------------------------------------------------------
-
 @Client.on_callback_query(filters.regex(r"^ch_"))
 async def challenge_callback_handler(client: Client, cq: CallbackQuery):
     data = cq.data
@@ -420,7 +380,6 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
             pass
         return
 
-    # Direct modal start wizard for admin
     if data.startswith("ch_new_"):
         cid = int(data.split("_")[2])
         if not await is_group_admin(client, cid, user_id):
@@ -453,9 +412,8 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
             logger.warning(f"edit_text error in ch_new_: {e}")
         return
 
-    # Custom prompt trigger
     if data.startswith("ch_custom_"):
-        parts = data.split("_") # ch, custom, type, chat_id
+        parts = data.split("_")
         if len(parts) >= 4:
             ctype_raw = parts[2]
             cid = int(parts[3])
@@ -484,9 +442,8 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
             await cq.answer()
             return
 
-    # Quick preset challenge setup
     if data.startswith("ch_preset_"):
-        parts = data.split("_")  # ch, preset, type, count, chat_id
+        parts = data.split("_")
         if len(parts) >= 5:
             ctype_raw = parts[2]
             target_val = int(parts[3])
@@ -534,7 +491,6 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
                 logger.warning(f"edit_text error in ch_preset_: {e}")
             return
 
-    # Refresh current challenge status
     if data.startswith("ch_refresh_"):
         cid = int(data.split("_")[2])
         challenge = await get_active_challenge(cid)
@@ -572,7 +528,6 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
             await cq.answer("O'zgarish yo'q")
         return
 
-    # Stop / Cancel current challenge
     if data.startswith("ch_stop_"):
         chid = int(data.split("_")[2])
         if not await is_group_admin(client, chat_id, user_id):
@@ -590,4 +545,3 @@ async def challenge_callback_handler(client: Client, cq: CallbackQuery):
         except Exception:
             pass
         return
-

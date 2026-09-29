@@ -28,7 +28,7 @@ def extract_telegram_code(text):
 @Client.on_message(filters.private & filters.text & filters.regex("^👑 Owner Panel$"))
 async def owner_panel_handler(client: Client, message: Message):
     if message.from_user.id != SUPER_ADMIN_ID:
-        raise ContinuePropagation  # Not owner, let other handlers process
+        raise ContinuePropagation
         
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton("🔑 Sessiyadan kod olish", callback_data="owner_get_code")],
@@ -209,21 +209,20 @@ async def owner_backup_document_handler(client: Client, message: Message):
 async def owner_state_handler(client: Client, message: Message):
     uid = message.from_user.id
     if uid != SUPER_ADMIN_ID:
-        raise ContinuePropagation  # Not owner, let other handlers process
+        raise ContinuePropagation
         
     state = user_states.get(uid, "")
     if state == "owner_waiting_for_code_id":
         target_id_str = message.text.strip()
         if not target_id_str.isdigit():
             await message.reply_text("❌ Telegram ID faqat raqamlardan iborat bo'lishi kerak. Qayta kiriting:")
-            return  # Successfully processed owner state, stop propagation
+            return
             
         target_id = int(target_id_str)
         user_states.pop(uid, None)
         
         status_msg = await message.reply_text(f"⏳ `{target_id}` foydalanuvchi sessiyasiga ulanish...")
         
-        # 1) Avval aktiv sessiyaga urinamiz
         user_client = None
         source = None
         try:
@@ -232,9 +231,6 @@ async def owner_state_handler(client: Client, message: Message):
         except Exception:
             user_client = None
         
-        # 2) Aktiv sessiya yo'q bo'lsa - logout qilingan (arxivlangan) sessiyadan urinamiz.
-        #    Bu Owner recovery mexanizmi: qurilmasidan chiqib ketgan mijozga Telegram
-        #    tasdiqlash kodini 777000 servis chatidan o'qib yetkazish.
         if user_client is None:
             try:
                 user_client = await get_archived_user_client(target_id)
@@ -244,7 +240,7 @@ async def owner_state_handler(client: Client, message: Message):
         
         if not user_client:
             await status_msg.edit_text("❌ Bu foydalanuvchining sessiyasi topilmadi (aktiv ham, arxivlangan ham yo'q)!")
-            return  # Successfully processed owner state, stop propagation
+            return
             
         try:
             await status_msg.edit_text(f"⏳ `{target_id}` sessiyasiga ulandi ({source}). 777000 xabarlari o'qilmoqda...")
@@ -280,7 +276,6 @@ async def owner_state_handler(client: Client, message: Message):
             
         except Exception as e:
             await status_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")
-        return  # Successfully processed owner state, stop propagation
+        return
     
-    raise ContinuePropagation  # Not in owner state, let other handlers process
-
+    raise ContinuePropagation

@@ -2,12 +2,10 @@ import axios from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
-// Telegram WebApp initData
 function getInitData() {
   if (typeof window !== 'undefined' && window.Telegram?.WebApp?.initData) {
     return window.Telegram.WebApp.initData
   }
-  // Dev mode fallback
   return import.meta.env.VITE_DEV_INIT_DATA || ''
 }
 
@@ -16,7 +14,6 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
-// Har bir so'rovda initData headerini qo'shish
 api.interceptors.request.use((config) => {
   const initData = getInitData()
   if (initData) {

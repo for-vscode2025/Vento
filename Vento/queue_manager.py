@@ -1,6 +1,3 @@
-"""
-Dinamik Queue System - Server load asosida avtomatik navbat tashkil qiladi
-"""
 import asyncio
 import time
 import psutil
@@ -14,35 +11,29 @@ logger = logging.getLogger(__name__)
 import asyncio
 from typing import Dict, Any
 
-active_user_tasks: Dict[int, Dict[str, Any]] = {}  # {user_id: {task_type, target, progress, stop_flag, task_object, start_time}}
-active_tasks_lock = asyncio.Lock()  # Protects active_user_tasks
+active_user_tasks: Dict[int, Dict[str, Any]] = {}
+active_tasks_lock = asyncio.Lock()
 
-# Integration with new modular systems
 _massdm_service = None
 _utag_service = None
 _login_service = None
 
 def set_massdm_service(service):
-    """Set MassDM service for integration"""
     global _massdm_service
     _massdm_service = service
 
 def set_utag_service(service):
-    """Set UTAG service for integration"""
     global _utag_service
     _utag_service = service
 
 def set_login_service(service):
-    """Set Login service for integration"""
     global _login_service
     _login_service = service
 
 async def sync_active_tasks_from_services():
-    """Sync active tasks from new modular systems"""
     global active_user_tasks
     
     try:
-        # Sync MassDM tasks
         if _massdm_service:
             massdm_tasks = await _massdm_service.get_active_tasks()
             for user_id, task_info in massdm_tasks.items():
@@ -60,7 +51,6 @@ async def sync_active_tasks_from_services():
                                 "status": "running"
                             }
         
-        # Sync UTAG tasks  
         if _utag_service:
             utag_tasks = await _utag_service.timer_manager.get_due_timers()
             for timer in utag_tasks:
@@ -82,7 +72,6 @@ async def sync_active_tasks_from_services():
         logger.error(f"Error syncing active tasks: {e}")
 
 async def register_active_task(user_id: int, task_type: str, target: str, stop_flag: dict, task_object: asyncio.Task):
-    """Register a new active task for admin monitoring"""
     async with active_tasks_lock:
         active_user_tasks[user_id] = {
             "task_type": task_type,
@@ -95,23 +84,19 @@ async def register_active_task(user_id: int, task_type: str, target: str, stop_f
         }
 
 async def update_task_progress(user_id: int, progress: int):
-    """Update task progress"""
     async with active_tasks_lock:
         if user_id in active_user_tasks:
             active_user_tasks[user_id]["progress"] = progress
 
 async def unregister_active_task(user_id: int):
-    """Remove task from registry"""
     async with active_tasks_lock:
         active_user_tasks.pop(user_id, None)
 
 async def get_all_active_tasks() -> Dict[int, Dict[str, Any]]:
-    """Get snapshot of all active tasks"""
     async with active_tasks_lock:
         return active_user_tasks.copy()
 
 async def terminate_user_task(user_id: int, ban_user: bool = False) -> bool:
-    """Terminate user's active task and optionally ban them"""
     async with active_tasks_lock:
         if user_id not in active_user_tasks:
             return False
@@ -136,23 +121,23 @@ async def terminate_user_task(user_id: int, ban_user: bool = False) -> bool:
         return True
 
 LOAD_THRESHOLDS = {
-    "cpu_low": 50,        # CPU < 50% - low load
-    "cpu_high": 80,       # CPU > 80% - high load
-    "memory_low": 70,     # Memory < 70% - low load  
-    "memory_high": 90,    # Memory > 90% - high load
-    "processes_low": 10,  # Active processes < 10 - low load
-    "processes_high": 25, # Active processes > 25 - high load
+    "cpu_low": 50,
+    "cpu_high": 80,
+    "memory_low": 70,
+    "memory_high": 90,
+    "processes_low": 10,
+    "processes_high": 25,
 }
 
 @dataclass
 class QueueItem:
     user_id: int
-    operation_type: str  # "scraper", "massdm", "utag"
+    operation_type: str
     data: Dict[str, Any]
     callback: Callable
     timestamp: float = field(default_factory=time.time)
-    priority: int = 0  # Higher = more important
-    status_msg: Optional[Any] = None  # Telegram message object for updates
+    priority: int = 0
+    status_msg: Optional[Any] = None
     
     def __lt__(self, other):
         if self.priority != other.priority:
@@ -165,24 +150,29 @@ class LoadMonitor:
         self.memory_usage = 0.0
         self.active_processes = 0
         self.last_update = 0
-        self.update_interval = 5  # Update every 5 seconds
+        try:
+            from eco_mode import get_limits as _eco_limits, is_eco_sync as _is_eco_sync
+            self.update_interval = float(_eco_limits(_is_eco_sync()).get("load_update_interval", 15.0))
+        except Exception:
+            self.update_interval = 15
     
     def update(self):
-        """Load ma'lumotlarini yangilash"""
         now = time.time()
         if now - self.last_update < self.update_interval:
             return
         
         try:
-            self.cpu_usage = psutil.cpu_percent(interval=0.5)
+            self.cpu_usage = psutil.cpu_percent(interval=None)
             self.memory_usage = psutil.virtual_memory().percent
-            self.active_processes = len(psutil.Process().children(recursive=True))
+            try:
+                self.active_processes = len(psutil.Process().children(recursive=True))
+            except Exception:
+                self.active_processes = 0
             self.last_update = now
         except Exception as e:
             logger.error(f"Load monitor xatosi: {e}")
     
     def get_load_level(self) -> str:
-        """Hozirgi load level ni qaytarish: 'low', 'medium', 'high'"""
         self.update()
         
         high_load_count = 0
@@ -211,14 +201,6 @@ class LoadMonitor:
             return "low"
     
     def should_queue(self, operation_size: str = "medium") -> bool:
-        """
-        Berilgan operatsiyani queue ga qo'yish kerakmi?
-        
-        operation_size: "small", "medium", "large"
-        - small: Oddiy operatsiyalar (masalan, adminlar scrape)
-        - medium: O'rtacha operatsiyalar (masalan, oddiy scraper)
-        - large: Katta operatsiyalar (masalan, 10000+ xabar scrape, massdm)
-        """
         load_level = self.get_load_level()
         
         if load_level == "high":
@@ -229,7 +211,6 @@ class LoadMonitor:
             return False
     
     def get_status(self) -> Dict[str, Any]:
-        """Load status ma'lumotlari"""
         self.update()
         return {
             "cpu": self.cpu_usage,
@@ -244,18 +225,20 @@ class QueueManager:
         self.processing: List[QueueItem] = []
         self.completed: List[Dict] = []
         self.load_monitor = LoadMonitor()
-        self.max_concurrent = 3  # Queue processor concurrent limit
+        try:
+            from eco_mode import get_limits as _eco_limits2, is_eco_sync as _is_eco_sync2
+            self.max_concurrent = int(_eco_limits2(_is_eco_sync2()).get("queue_max_concurrent", 1))
+        except Exception:
+            self.max_concurrent = 1
         self.processor_task = None
         self._lock = asyncio.Lock()
     
     async def start(self):
-        """Queue processor ni boshlash"""
         if self.processor_task is None:
             self.processor_task = asyncio.create_task(self._process_queue())
             logger.info("Queue processor boshlandi")
     
     async def stop(self):
-        """Queue processor ni to'xtatish"""
         if self.processor_task:
             self.processor_task.cancel()
             try:
@@ -275,13 +258,6 @@ class QueueManager:
         priority: int = 0,
         status_msg: Optional[Any] = None
     ) -> bool:
-        """
-        Operatsiyani queue ga qo'shish
-        
-        Returns:
-            True - queue ga qo'shildi
-            False - darhol bajariladi (queue ga kerak emas)
-        """
         async with self._lock:
             if not self.load_monitor.should_queue(operation_size):
                 logger.info(f"User {user_id} operatsiyasi darhol bajariladi (load: {self.load_monitor.get_load_level()})")
@@ -297,7 +273,7 @@ class QueueManager:
             )
             
             self.queue.append(item)
-            self.queue.sort()  # Priority va timestamp bo'yicha sort
+            self.queue.sort()
             
             position = len(self.queue)
             logger.info(f"User {user_id} operatsiyasi queue ga qo'shildi. Position: {position}")
@@ -317,7 +293,6 @@ class QueueManager:
             return True
     
     async def _process_queue(self):
-        """Background task - queue ni qayta ishlash"""
         async def run_callback_wrapper(qi: QueueItem):
             try:
                 await qi.callback(qi.data)
@@ -340,7 +315,7 @@ class QueueManager:
 
         while True:
             try:
-                await asyncio.sleep(2)  # Har 2 sekundda tekshirish
+                await asyncio.sleep(2)
                 
                 async with self._lock:
                     if not self.queue or len(self.processing) >= self.max_concurrent:
@@ -364,7 +339,6 @@ class QueueManager:
                 await asyncio.sleep(5)
     
     async def _update_queue_positions(self):
-        """Barcha queue itemlar uchun position update"""
         for i, item in enumerate(self.queue):
             if item.status_msg:
                 try:
@@ -381,7 +355,6 @@ class QueueManager:
                     logger.error(f"Position update xatosi: {e}")
     
     def get_queue_status(self) -> Dict[str, Any]:
-        """Queue status ma'lumotlari"""
         return {
             "queue_length": len(self.queue),
             "processing_count": len(self.processing),
@@ -390,14 +363,12 @@ class QueueManager:
         }
     
     def get_user_position(self, user_id: int) -> Optional[int]:
-        """Foydalanuvchining queue dagi position ini qaytarish"""
         for i, item in enumerate(self.queue):
             if item.user_id == user_id:
                 return i + 1
         return None
     
     async def remove_from_queue(self, user_id: int) -> bool:
-        """Foydalanuvchining queue dagi itemini o'chirish"""
         async with self._lock:
             for i, item in enumerate(self.queue):
                 if item.user_id == user_id:

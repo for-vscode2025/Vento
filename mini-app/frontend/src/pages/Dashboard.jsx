@@ -53,7 +53,6 @@ export default function Dashboard({ user, onStartLogin }) {
         </div>
       </div>
 
-      {/* Sessiya ogohlantiruvi */}
       {sessionStatus?.has_session === false && (
         <div className="card" style={{
           background: 'rgba(245,158,11,0.1)',

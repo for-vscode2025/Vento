@@ -7,16 +7,6 @@ logger = logging.getLogger(__name__)
 UNLOCK_KEYWORDS = ["qush", "erkin", "free", "premium", "unlimited", "no limits"]
 
 async def send_and_check_unlock(client: Client, max_attempts: int = 5) -> bool:
-    """
-    Send messages to @spambot and check if unlocked
-    
-    Args:
-        client: Pyrogram client instance
-        max_attempts: Maximum number of attempts to unlock
-    
-    Returns:
-        bool: True if unlocked, False otherwise
-    """
     for attempt in range(max_attempts):
         try:
             await client.send_message("spambot", "/start")
@@ -43,17 +33,6 @@ async def send_and_check_unlock(client: Client, max_attempts: int = 5) -> bool:
     return False
 
 async def unlock_with_message(client: Client, message: str = "free", max_attempts: int = 3) -> bool:
-    """
-    Send specific message to @spambot and check for unlock
-    
-    Args:
-        client: Pyrogram client instance
-        message: Message to send
-        max_attempts: Maximum number of attempts
-    
-    Returns:
-        bool: True if unlocked, False otherwise
-    """
     for attempt in range(max_attempts):
         try:
             await client.send_message("spambot", message)
@@ -77,15 +56,6 @@ async def unlock_with_message(client: Client, message: str = "free", max_attempt
     return False
 
 async def check_if_locked(client: Client) -> bool:
-    """
-    Check if account is currently locked by checking recent spambot messages
-    
-    Args:
-        client: Pyrogram client instance
-    
-    Returns:
-        bool: True if locked, False if unlocked
-    """
     try:
         async for message in client.get_chat_history("spambot", limit=3):
             if message.from_user and message.from_user.username == "SpamBot":
@@ -96,4 +66,4 @@ async def check_if_locked(client: Client) -> bool:
         return True
     except Exception as e:
         logger.warning("Check lock status xatosi: %s", e)
-        return True  # Assume locked if we can't check
+        return True

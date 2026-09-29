@@ -1,13 +1,3 @@
-"""
-📊 Guruh Statistikasi va Top Faollar Tizimi
-
-Xususiyatlar:
-  • Guruhdagi barcha xabarlar aktivligi hisoblab boriladi.
-  • Bugungi, haftalik va barcha davrlar bo'yicha statistikani ko'rish.
-  • /stats, /gstats, /top20 buyruqlari.
-  • Adminlar uchun sozlamalar paneli: /statssettings yoki /statset.
-  • Sozlamalar: Botlarni ignor qilish, Adminlarni ignor qilish, Min. xabar uzunligi, Top N hajmi.
-"""
 
 import asyncio
 from datetime import datetime
@@ -155,7 +145,6 @@ def get_current_date_and_week() -> Tuple[str, int]:
 
 @Client.on_message(filters.group & ~filters.service, group=12)
 async def track_group_user_activity(client: Client, message: Message):
-    """Guruh xabarlari asosida foydalanuvchilar aktivligini hisoblash"""
     if not message.from_user or not message.chat:
         raise ContinuePropagation
 
@@ -166,18 +155,15 @@ async def track_group_user_activity(client: Client, message: Message):
     if not settings["is_enabled"]:
         raise ContinuePropagation
 
-    # Botlarni ignor qilish sozlamasi
     if settings["ignore_bots"] and message.from_user.is_bot:
         raise ContinuePropagation
 
-    # Min. xabar uzunligi sozlamasi
     text_content = (message.text or message.caption or "").strip()
     if len(text_content) < settings["min_msg_len"] and not (
         message.photo or message.video or message.document or message.sticker or message.voice
     ):
         raise ContinuePropagation
 
-    # Adminlarni ignor qilish sozlamasi
     if settings["ignore_admins"]:
         if await is_group_admin(client, chat_id, user_id):
             raise ContinuePropagation
@@ -230,7 +216,6 @@ async def track_group_user_activity(client: Client, message: Message):
 
 
 async def build_stats_data(chat_id: int, mode: str = "week") -> Tuple[str, InlineKeyboardMarkup]:
-    """Statistika va Top-N xabari hamda tugmalarini shakllantirish"""
     settings = await get_stats_settings(chat_id)
     top_limit = settings["top_limit"]
     cur_date, cur_week = get_current_date_and_week()
@@ -245,7 +230,7 @@ async def build_stats_data(chat_id: int, mode: str = "week") -> Tuple[str, Inlin
         where_clause = "WHERE chat_id = ?"
         params = (chat_id,)
         order_col = "total_messages"
-    else:  # week
+    else:
         mode = "week"
         period_title = "Shu hafta"
         where_clause = "WHERE chat_id = ? AND last_week_number = ?"
@@ -253,7 +238,6 @@ async def build_stats_data(chat_id: int, mode: str = "week") -> Tuple[str, Inlin
         order_col = "weekly_messages"
 
     async with get_db_connection() as db:
-        # Overall stats
         async with db.execute(
             f"SELECT SUM({order_col}), COUNT(DISTINCT user_id) FROM group_user_activity {where_clause}",
             params
@@ -262,7 +246,6 @@ async def build_stats_data(chat_id: int, mode: str = "week") -> Tuple[str, Inlin
             total_msgs = (tot_row[0] if tot_row and tot_row[0] is not None else 0)
             active_users = (tot_row[1] if tot_row and tot_row[1] is not None else 0)
 
-        # Top N users query
         async with db.execute(
             f"SELECT user_id, first_name, username, {order_col} "
             f"FROM group_user_activity {where_clause} AND {order_col} > 0 ORDER BY {order_col} DESC LIMIT ?",
@@ -347,7 +330,6 @@ def build_settings_keyboard(settings: dict) -> InlineKeyboardMarkup:
 
 @Client.on_message(filters.command(["stats", "gstats", "top20"]))
 async def group_stats_command(client: Client, message: Message):
-    """Guruh statistikasi va Top-20 faollar buyrug'i"""
     if not message.chat or message.chat.type.value not in ("group", "supergroup"):
         await message.reply_text("⚠️ Bu buyruq faqat guruhlarda ishlaydi!")
         return
@@ -355,7 +337,6 @@ async def group_stats_command(client: Client, message: Message):
     chat_id = message.chat.id
     user_id = message.from_user.id if message.from_user else 0
 
-    # Oldingi panelni o'chirish (Chat tozaligi uchun)
     prev_msg_id = _last_stats_msg.get((chat_id, user_id))
     if prev_msg_id:
         try:
@@ -363,7 +344,6 @@ async def group_stats_command(client: Client, message: Message):
         except Exception:
             pass
 
-    # Foydalanuvchining /stats buyroq xabarini ham o'chirishga harakat qilish
     try:
         await message.delete()
     except Exception:
@@ -377,7 +357,6 @@ async def group_stats_command(client: Client, message: Message):
 
 @Client.on_message(filters.command(["statssettings", "statsettings", "statset"]))
 async def stats_settings_command(client: Client, message: Message):
-    """Guruh aktivlik va reyting sozlamalari (Faqat adminlar)"""
     if not message.chat or message.chat.type.value not in ("group", "supergroup"):
         await message.reply_text("⚠️ Bu buyruq faqat guruhlarda ishlaydi!")
         return
@@ -389,7 +368,6 @@ async def stats_settings_command(client: Client, message: Message):
         await message.reply_text("❌ Bu buyruq faqat guruh adminlari uchun!")
         return
 
-    # Oldingi sozlamalar panelini o'chirish (Chat tozaligi uchun)
     prev_msg_id = _last_settings_msg.get((chat_id, user_id))
     if prev_msg_id:
         try:
@@ -397,7 +375,6 @@ async def stats_settings_command(client: Client, message: Message):
         except Exception:
             pass
 
-    # Foydalanuvchining /statssettings buyroq xabarini o'chirishga harakat qilish
     try:
         await message.delete()
     except Exception:
@@ -418,7 +395,6 @@ async def stats_settings_command(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^gstats_"))
 async def group_stats_callback(client: Client, cq: CallbackQuery):
-    """Guruh statistikasi inline tugmalarini boshqarish"""
     data = cq.data
     chat_id = cq.message.chat.id
 
@@ -461,7 +437,6 @@ async def group_stats_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^statset_"))
 async def stats_settings_callback(client: Client, cq: CallbackQuery):
-    """Sozlamalar paneli callback tugmalari"""
     chat_id = cq.message.chat.id
     user_id = cq.from_user.id
 
@@ -530,7 +505,6 @@ async def stats_settings_callback(client: Client, cq: CallbackQuery):
             await db.commit()
         await cq.answer("Guruh statistikasi tozalandi!", show_alert=True)
 
-    # Re-render settings screen
     current_settings = await get_stats_settings(chat_id)
     kb = build_settings_keyboard(current_settings)
     text = (

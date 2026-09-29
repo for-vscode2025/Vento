@@ -1,14 +1,3 @@
-"""
-Majburiy kanal obunasi (force join) tizimi.
-
-- Admin paneldan kanallar qo'shiladi/olib tashlanadi, xususiyat yoqiladi/o'chiriladi.
-- /start da user kanal(lar)ga a'zo bo'lmasa — ulanish ekrani ko'rsatiladi.
-- Sozlamalar (bot_settings):
-    force_join_enabled — "1"/"0" (default: "0")
-    force_channels     — JSON ro'yxat (kanal ID'lari: "-100...")
-- Muhim: bot ushbu kanallarda a'zo bo'lishi kerak (aks holda kanal fail-open
-  qilinadi — bot kira olmaydigan kanal userlarni bloklab qo'ymasligi uchun).
-"""
 import json
 import logging
 import re
@@ -26,16 +15,10 @@ logger = logging.getLogger(__name__)
 
 
 def _is_member_status(status) -> bool:
-    """Status 'a'zo' hisoblanadimi?
-
-    Muhim: get_chat_member xato chiqarmasdan ham 'left' yoki 'banned' holatini
-    qaytarishi mumkin (kanaldan chiqib ketgan user) — bu holda a'zo EMAS!
-    """
     if isinstance(status, str):
         return status in ("creator", "owner", "administrator", "member", "restricted")
     if status is None:
         return False
-    # Eski pyrogram 'OWNER' o'rniga 'CREATOR' ishlatadi — ikkalasi ham qo'llansin
     member_states = {
         getattr(ChatMemberStatus, "OWNER", None),
         getattr(ChatMemberStatus, "CREATOR", None),
@@ -54,9 +37,6 @@ def _admin_cb_filter_fn(_, __, query):
 _admin_cb_filter = filters.create(_admin_cb_filter_fn)
 
 
-# ------------------------- Sozlamalar -------------------------
-
-# Tekshiruv amalga oshmaganida (bot kanalga kira olmasa) userlarga ko'rsatiladigan aloqa
 ADMIN_CONTACT = "@Nova_OS_Builder_Admin"
 
 
@@ -65,11 +45,6 @@ async def is_force_join_enabled() -> bool:
 
 
 async def get_force_channels() -> list:
-    """[{'id': '-100...', 'name': 'Custom nom'|''}, ...]
-
-    Eski format (oddiy string ro'yxat) ham avtomatik normalize qilinadi.
-    name bo'sh bo'lsa — kanalning haqiqiy nomi ishlatiladi.
-    """
     raw = await get_bot_setting("force_channels")
     try:
         data = json.loads(raw) if raw else []
@@ -103,14 +78,11 @@ async def set_force_channels(channels: list) -> bool:
     return await set_bot_setting("force_channels", json.dumps(cleaned))
 
 
-# ------------------------- Kanal ma'lumotlari keshi -------------------------
-
 _chat_info_cache = {}
 _CHAT_INFO_TTL = 600.0
 
 
 async def _get_chat_info(client: Client, channel_id: str):
-    """{'id', 'title', 'url'} yoki None (bot kira olmasa). Kesh 10 daqiqa."""
     key = str(channel_id)
     now = time.time()
     cached = _chat_info_cache.get(key)
@@ -134,25 +106,13 @@ async def _get_chat_info(client: Client, channel_id: str):
         return None
 
 
-# ------------------------- Tekshiruv -------------------------
-
 async def check_user_joined(client: Client, user_id: int):
-    """('ok', [], '') — hammasiga a'zo; ('join', missing, '') — a'zo bo'lish kerak;
-    ('error', [], reason) — tekshiruv amalga oshmadi.
-
-    PEER_ID_INVALID muammosiga qarshi: avval ref (@username) orqali peer'ni
-    warm-up qilamiz, keyin get_chat_member'ni qayta urinamiz.
-
-    Status tekshiruvi muhim: get_chat_member xato chiqarmasdan 'left'/'banned'
-    statusini qaytarishi mumkin (kanaldan chiqib ketgan user) — a'zo EMAS.
-    """
     channels = await get_force_channels()
     if not channels:
         return "ok", [], ""
     missing = []
 
     async def _member_check(target) -> bool:
-        """True = a'zo; False = a'zo emas; None = xato/aniqlanmadi."""
         try:
             member = await client.get_chat_member(target, user_id)
         except UserNotParticipant:
@@ -163,7 +123,6 @@ async def check_user_joined(client: Client, user_id: int):
         except Exception as e:
             logger.warning(f"force_join: tekshiruv xatosi ({target}): {e}")
             return None
-        # Status 'left'/'banned' bo'lsa ham muvaffaqiyat qaytadi — tekshiramiz!
         if _is_member_status(getattr(member, "status", None)):
             return True
         logger.debug(f"force_join: user {user_id} a'zo emas ({target}), status={getattr(member, 'status', None)}")
@@ -176,7 +135,6 @@ async def check_user_joined(client: Client, user_id: int):
 
         member = await _member_check(cid)
         if member is None:
-            # Peer cache warm-up: @username/ref orqali resolve, keyin retry
             try:
                 chat = await client.get_chat(probe)
             except Exception as warm_err:
@@ -195,7 +153,6 @@ async def check_user_joined(client: Client, user_id: int):
         if member:
             continue
 
-        # User a'zo emas — missing ro'yxatga qo'shamiz (maxsus nom ustuvor)
         info = await _get_chat_info(client, probe)
         if info:
             title = ch["name"] or info["title"]
@@ -207,9 +164,7 @@ async def check_user_joined(client: Client, user_id: int):
                 "url": f"https://t.me/{ref.lstrip('@')}",
             })
         else:
-            # kanal ma'lumoti olinmadi, lekin a'zolik holati aniq — baribir ko'rsatamiz
             missing.append({"id": cid, "title": ch["name"] or cid, "url": ""})
-    # MUHIM: missing bo'lsa status "join" bo'ladi, "ok" EMAS!
     return ("join" if missing else "ok"), missing, ""
 
 
@@ -225,7 +180,6 @@ def _build_screen(missing):
 
 
 def _error_screen_for(user_id: int):
-    """Tekshiruv amalga oshmadi — admin va oddiy userga turli xabar."""
     try:
         admin = is_admin(user_id)
     except Exception:
@@ -244,7 +198,6 @@ def _error_screen_for(user_id: int):
 
 
 async def enforce_force_join(client: Client, message: Message) -> bool:
-    """/start gate. True = o'tdi; False = ekrani ko'rsatildi (handler to'xtatsin)."""
     uid = message.from_user.id
     try:
         enabled = await is_force_join_enabled()
@@ -278,8 +231,6 @@ async def enforce_force_join(client: Client, message: Message) -> bool:
         logger.warning(f"force_join: ekran yuborilmadi: {e}")
     return False
 
-
-# ------------------------- User: tekshirish tugmasi -------------------------
 
 @Client.on_callback_query(filters.regex("^fj_check$"))
 async def fj_check_callback(client: Client, cq):
@@ -331,8 +282,6 @@ async def fj_check_callback(client: Client, cq):
     await cq.answer("❌ Hali ham a'zo bo'lmagansiz. Kanal(lar)ga qo'shilib qayta bosing.", show_alert=True)
 
 
-# ------------------------- Admin: boshqaruv paneli -------------------------
-
 async def _admin_perm_check(cq) -> bool:
     from config import can_manage_users
     if not await can_manage_users(cq.from_user.id):
@@ -346,14 +295,12 @@ async def admin_force_join_callback(client: Client, cq):
     if not await _admin_perm_check(cq):
         return
 
-    # Bekor qilingan qo'shish oqimlarini tozalash
     user_states.pop(cq.from_user.id, None)
 
     enabled = await is_force_join_enabled()
     channels = await get_force_channels()
     status_label = "🟢 Yoqilgan" if enabled else "🔴 O'chirilgan"
 
-    # Bot identity — qaysi akkaunt tekshiruvni bajarishi aniq ko'rinsin
     bot_line = ""
     try:
         me = await client.get_me()
@@ -408,7 +355,6 @@ async def admin_force_join_callback(client: Client, cq):
 
 @Client.on_callback_query(filters.regex("^admin_fj_diag$") & _admin_cb_filter)
 async def admin_fj_diag_callback(client: Client, cq):
-    """Har bir kanal bo'yicha aniq diagnostika: get_chat, bot a'zoligi, user a'zoligi."""
     if not await _admin_perm_check(cq):
         return
 
@@ -423,7 +369,6 @@ async def admin_fj_diag_callback(client: Client, cq):
             probe = ref or cid
             lines.append(f"📌 Kanal: `{cid}`  (resolve: `{probe}`)")
 
-            # 1) get_chat — bot kanalni umuman topa oladimi
             try:
                 chat = await client.get_chat(probe)
                 tname = f"@{chat.username}" if getattr(chat, "username", None) else "username yo'q"
@@ -433,7 +378,6 @@ async def admin_fj_diag_callback(client: Client, cq):
                 lines.append("")
                 continue
 
-            # 2) Botning o'zi a'zomi (eng muhimi)
             try:
                 m = await client.get_chat_member(chat.id, "me")
                 st = getattr(m, "status", None)
@@ -443,7 +387,6 @@ async def admin_fj_diag_callback(client: Client, cq):
             except Exception as e:
                 lines.append(f"  ❌ Bot a'zoligi: **{type(e).__name__}**: {e}")
 
-            # 3) Siz (admin) a'zomi — ham exception, ham 'left' statusini tekshiramiz
             try:
                 m = await client.get_chat_member(chat.id, cq.from_user.id)
                 st = getattr(m, "status", None)
@@ -518,7 +461,6 @@ async def admin_fj_del_callback(client: Client, cq):
     if 0 <= idx < len(channels):
         removed = channels.pop(idx)
         await set_force_channels(channels)
-        # removed endi dict (id/name) — keshdan id bo'yicha o'chiriladi
         _chat_info_cache.pop(removed.get("id", removed), None)
         try:
             from database import log_admin_action
@@ -533,7 +475,6 @@ async def admin_fj_del_callback(client: Client, cq):
 
 
 async def handle_admin_add_channel_input(client: Client, message: Message):
-    """Admin kanal qo'shish uchun yuborgan inputni qayta ishlaydi (state holati)."""
     uid = message.from_user.id
     raw = (message.text or "").strip()
 
@@ -593,7 +534,6 @@ async def handle_admin_add_channel_input(client: Client, message: Message):
         )
         return
 
-    # 2-bosqich: maxsus nom so'rash (userlarga shu nom ko'rinadi)
     user_states[uid] = f"admin_fj_add_name|{target}|{chat.id}|{chat.title or target}"
     await message.reply_text(
         f"✅ **Kanal topildi:** {chat.title or target}\n\n"
@@ -607,14 +547,13 @@ async def handle_admin_add_channel_input(client: Client, message: Message):
 
 
 async def handle_admin_add_name_input(client: Client, message: Message):
-    """Kanal qo'shishning 2-bosqichi: maxsus nomni qabul qilish."""
     uid = message.from_user.id
     state = user_states.get(uid)
     if not isinstance(state, str) or not state.startswith("admin_fj_add_name|"):
         user_states.pop(uid, None)
         return
     parts = state.split("|", 3)
-    ref = parts[1] if len(parts) > 1 else ""          # asl input (@username/ID)
+    ref = parts[1] if len(parts) > 1 else ""
     channel_id = parts[2] if len(parts) > 2 else ""
     channel_title = parts[3] if len(parts) > 3 else ""
     user_states.pop(uid, None)
@@ -631,7 +570,7 @@ async def handle_admin_add_name_input(client: Client, message: Message):
     raw = (message.text or "").strip()
 
     def _retry_prompt(text_hint):
-        user_states[uid] = state  # holatni saqlab qo'yamiz
+        user_states[uid] = state
         return text_hint
 
     if not raw:
@@ -668,7 +607,6 @@ async def handle_admin_add_name_input(client: Client, message: Message):
         )
         return
 
-    # Bot kanalga a'zomi — bo'lmasa ogohlantirish (har qanday xatoda)
     warning = ""
     try:
         await client.get_chat_member(channel_id, "me")

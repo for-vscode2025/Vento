@@ -8,11 +8,9 @@ router = APIRouter()
 
 @router.get("/")
 async def get_user_stats(user: dict = Depends(get_current_user)):
-    """Foydalanuvchi o'z statistikasini ko'radi."""
     uid = user["id"]
     pool = await get_pool()
 
-    # Faol jarayonlar (utag timers)
     timers = await pool.fetch(
         """SELECT id, chat_id, message_text, interval_minutes, is_active, last_sent, created_at
            FROM utag_timers WHERE user_id = $1 AND is_active = 1""",
@@ -20,12 +18,10 @@ async def get_user_stats(user: dict = Depends(get_current_user)):
     )
     timers = [dict(r) for r in timers]
 
-    # Scraped guruhlar soni
     scraped_groups = (await pool.fetchrow(
         "SELECT COUNT(*) as cnt FROM scraped_groups WHERE owner_id = $1", uid
     ))["cnt"]
 
-    # Scraped a'zolar soni
     scraped_members = (await pool.fetchrow(
         """SELECT COUNT(*) as cnt FROM scraped_members sm
            JOIN scraped_groups sg ON sg.group_id = sm.group_id
@@ -33,7 +29,6 @@ async def get_user_stats(user: dict = Depends(get_current_user)):
         uid
     ))["cnt"]
 
-    # To'lovlar soni
     pay_row = await pool.fetchrow(
         "SELECT COUNT(*) as cnt, COALESCE(SUM(amount), 0) as total FROM payments WHERE user_id = $1 AND status = 'paid'",
         uid

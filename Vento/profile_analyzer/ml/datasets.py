@@ -1,4 +1,3 @@
-"""Ism/bio ML modellari uchun belgilangan (labeled) seed ma'lumotlar."""
 
 FEMALE_NAMES = [
     "Madina", "Sevinch", "Dilafruz", "Nilufar", "Malika", "Aziza", "Zarina", "Kamola",
@@ -54,7 +53,6 @@ MALE_NAMES = [
 ]
 
 
-# ------------------------------------------------------------------ BIO: AYOL
 FEMALE_BIOS = [
     "qiz", "qizaloq", "ayol", "onam", "singlim", "opam", "kelin", "xonim",
     "men qizman", "qiz bola", "uy bekasi", "farzandim bor", "2 farzandim bor",
@@ -69,7 +67,6 @@ FEMALE_BIOS = [
     "мама двоих детей", "ищу друзей", "люблю цветы", "кошка", "собачка",
 ]
 
-# ---------------------------------------------------- BIO: AYOL EMAS / NEYTRAL
 NONFEMALE_BIOS = [
     "erkak", "yigit", "ota", "aka", "uka", "bobom", "sportchi",
     "men yigitman", "yigit bola", "kasalxona", "shifokor", "dasturchi",

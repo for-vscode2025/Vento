@@ -101,7 +101,6 @@ export default function LandingPage() {
 
   return (
     <div className="page" style={{ padding: '30px 16px 50px', maxWidth: '800px', margin: '0 auto', width: '100%' }}>
-      {/* Header / Brand */}
       <div style={{ textAlign: 'center', marginBottom: 28 }}>
         <div style={{
           width: 64, height: 64,
@@ -119,7 +118,6 @@ export default function LandingPage() {
         </p>
       </div>
 
-      {/* Navigation Tabs */}
       <div style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(4, 1fr)',
@@ -161,7 +159,6 @@ export default function LandingPage() {
         ))}
       </div>
 
-      {/* Tab Content */}
       <div style={{ animation: 'fadeIn 0.3s ease' }}>
         <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
           {features[activeTab].title}
@@ -189,7 +186,6 @@ export default function LandingPage() {
         </div>
       </div>
 
-      {/* Bot Link */}
       <div className="card card-gradient" style={{ textAlign: 'center', padding: '24px', maxWidth: '500px', margin: '0 auto' }}>
         <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>Vento Assistant'ni Boshlang</h3>
         <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 18, lineHeight: '1.4' }}>

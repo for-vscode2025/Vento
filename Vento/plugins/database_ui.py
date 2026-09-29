@@ -39,7 +39,6 @@ import os
 from session_manager import get_user_client
 
 
-
 def _is_admin(uid: int) -> bool:
     return is_admin(uid)
 
@@ -70,7 +69,6 @@ def _home_btn():
 
 
 def _safe_title(group_title, group_id):
-    """Nomsiz yoki noto'g'ri nomli bazalar uchun ID ko'rsatish."""
     if not group_title or not group_title.strip():
         return f"ID: {group_id}"
     first_line = group_title.split("\n")[0].strip()[:40]
@@ -80,21 +78,11 @@ def _safe_title(group_title, group_id):
 
 
 def _parse_confirm_users_state(state_str: str) -> dict | None:
-    """Parse both legacy and new confirm_users state formats.
-    
-    Legacy: confirm_users|title|count|user1|user2|...
-    New:     confirm_users|||title|||count|||user1
-    
-    Returns:
-        {"title": str, "count": int, "targets": list[str]} or None if invalid
-    """
     if not isinstance(state_str, str) or not state_str.startswith("confirm_users"):
         return None
     
-    # New format: confirm_users|||title|||count|||targets
     if "|||" in state_str:
         parts = state_str.split("|||")
-        # parts[0] = "confirm_users"
         if len(parts) < 4:
             return None
         title = parts[1]
@@ -103,13 +91,10 @@ def _parse_confirm_users_state(state_str: str) -> dict | None:
         except ValueError:
             return None
         targets_str = parts[3]
-        # targets may be single username or multiple joined by |
         targets = targets_str.split("|") if "|" in targets_str else [targets_str]
         return {"title": title, "count": count, "targets": targets}
     
-    # Legacy format: confirm_users|title|count|user1|user2|...
     parts = state_str.split("|")
-    # parts[0] = "confirm_users", parts[1] = title, parts[2] = count, parts[3:] = targets
     if len(parts) < 4:
         return None
     title = parts[1]
@@ -119,7 +104,6 @@ def _parse_confirm_users_state(state_str: str) -> dict | None:
         return None
     targets = parts[3:]
     return {"title": title, "count": count, "targets": targets}
-
 
 
 PAGE_SIZE = 10
@@ -151,7 +135,6 @@ async def admin_baza_page_callback(client: Client, cq: CallbackQuery):
 
 
 async def _show_baza_page(cq: CallbackQuery, uid: int, page: int):
-    """Bazalar ro'yxatini sahifa ko'rinishida ko'rsatish."""
     is_admin_flag = _is_admin(uid)
     groups = await get_all_scraped_groups(owner_id=None if is_admin_flag else uid)
 
@@ -230,8 +213,6 @@ async def _show_baza_page(cq: CallbackQuery, uid: int, page: int):
     await cq.answer()
 
 
-
-
 @Client.on_callback_query(filters.regex("^baza_search_id$"))
 async def baza_search_id_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -250,8 +231,6 @@ async def baza_search_id_callback(client: Client, cq: CallbackQuery):
         ])
     )
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex(r"^baza_open_(.+)$"))
@@ -315,8 +294,6 @@ async def baza_open_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
 @Client.on_callback_query(filters.regex(r"^baza_list_(.+)_(\d+)$"))
 async def baza_list_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -375,8 +352,6 @@ async def baza_list_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
 @Client.on_callback_query(filters.regex(r"^baza_add_(.+)$"))
 async def baza_add_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -404,8 +379,6 @@ async def baza_add_callback(client: Client, cq: CallbackQuery):
         ),
     )
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex(r"^baza_send_(.+)$"))
@@ -440,8 +413,6 @@ async def baza_send_callback(client: Client, cq: CallbackQuery):
         ),
     )
     await cq.answer()
-
-
 
 
 @Client.on_callback_query(filters.regex(r"^baza_del_confirm_(.+)$"))
@@ -480,8 +451,6 @@ async def baza_del_confirm_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
-
 @Client.on_callback_query(filters.regex(r"^baza_del_do_(.+)$"))
 async def baza_del_do_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -501,8 +470,6 @@ async def baza_del_do_callback(client: Client, cq: CallbackQuery):
         ),
     )
     await cq.answer("O'chirildi!", show_alert=True)
-
-
 
 
 @Client.on_callback_query(filters.regex("^baza_clear_menu$"))
@@ -635,8 +602,6 @@ async def baza_clear_all_do_callback(client: Client, cq: CallbackQuery):
     await cq.answer("Tozalandi!", show_alert=True)
 
 
-
-
 @Client.on_callback_query(filters.regex("^stop_process$"))
 async def stop_process_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -645,8 +610,6 @@ async def stop_process_callback(client: Client, cq: CallbackQuery):
         return
     stop_flags[uid] = True
     await cq.answer("🛑 To'xtatish signali yuborildi.", show_alert=True)
-
-
 
 
 @Client.on_callback_query(filters.regex("^baza_new_manual$"))
@@ -665,7 +628,6 @@ async def baza_new_manual_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
 @Client.on_callback_query(filters.regex("^baza_new_users_start$"))
 async def baza_new_users_start_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -681,7 +643,6 @@ async def baza_new_users_start_callback(client: Client, cq: CallbackQuery):
         ),
     )
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^baza_confirm_add_yes$"))
@@ -795,7 +756,6 @@ async def baza_confirm_add_no_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
 @Client.on_callback_query(filters.regex("^baza_cancel_confirm_yes$"))
 async def baza_cancel_confirm_yes_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
@@ -808,7 +768,6 @@ async def baza_cancel_confirm_yes_callback(client: Client, cq: CallbackQuery):
         )
     )
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^baza_cancel_confirm_no$"))
@@ -838,8 +797,6 @@ async def baza_cancel_confirm_no_callback(client: Client, cq: CallbackQuery):
         )
     )
     await cq.answer()
-
-
 
 
 @Client.on_message(filters.private & filters.text, group=-2)
@@ -971,7 +928,7 @@ async def baza_state_handler(client: Client, message: Message):
             from pyrogram.errors import FloodWait
             
             user_client = await get_user_client(uid)
-            try: await cq.message.edit_text(f"🔄 0 / {len(targets)} ta user tekshirilmoqda...\nIltimos kuting...")
+            try: await msg.edit_text(f"🔄 0 / {len(targets)} ta user tekshirilmoqda...\nIltimos kuting...")
             except: pass
             
             for i, username in enumerate(targets, 1):
@@ -1067,7 +1024,7 @@ async def baza_state_handler(client: Client, message: Message):
 
             offset = 0
             CHUNK = 500
-            base_delay = 1.2  # Adaptive — FloodWait kelsa oshadi, normal ketsa tushadi
+            base_delay = 1.2
             
             try:
                 from spambot_unlock import send_and_check_unlock
@@ -1110,9 +1067,9 @@ async def baza_state_handler(client: Client, message: Message):
                                 await asyncio.sleep(e.value + 2)
                                 retries += 1
                             except Exception:
-                                break  # Bu attempt ishlamadi
+                                break
                         if is_sent:
-                            break  # username ishladi
+                            break
 
                     if is_sent:
                         sent += 1
@@ -1155,7 +1112,7 @@ async def baza_state_handler(client: Client, message: Message):
                             )
                         except: pass
 
-                    offset += 1  # har user uchun offset +1
+                    offset += 1
 
 
         except Exception as e:
@@ -1415,14 +1372,12 @@ async def run_adder_task(bot_client: Client, message: Message, uid: int, gid: st
     import re
     target_clean = target_group.strip()
     
-    # 1. Check if numeric chat ID (-100...)
     target_input = None
     try:
         target_input = int(target_clean)
     except ValueError:
         target_input = target_clean
 
-    # 2. Check if invite link
     is_invite = (
         isinstance(target_input, str) and (
             target_input.startswith("+") or
@@ -1489,7 +1444,7 @@ async def run_adder_task(bot_client: Client, message: Message, uid: int, gid: st
         try:
             await user_client.add_chat_members(target_chat.id, [user_to_add])
             added += 1
-            await asyncio.sleep(2) # Anti-flood delay
+            await asyncio.sleep(2)
         except UserAlreadyParticipant:
             added += 1
         except FloodWait as e:

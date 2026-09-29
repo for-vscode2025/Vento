@@ -10,7 +10,6 @@ router = APIRouter()
 
 @router.get("/")
 async def get_subscription(user: dict = Depends(get_current_user)):
-    """Foydalanuvchining obuna holatini qaytaradi (tasdiq / admin kunlari / to'lov — bir xil expiry)."""
     uid = user["id"]
     pool = await get_pool()
 
@@ -37,7 +36,6 @@ async def get_subscription(user: dict = Depends(get_current_user)):
 
 @router.get("/history")
 async def get_payment_history(user: dict = Depends(get_current_user)):
-    """To'lovlar tarixini qaytaradi."""
     uid = user["id"]
     pool = await get_pool()
 
@@ -53,7 +51,6 @@ async def get_payment_history(user: dict = Depends(get_current_user)):
 
 @router.post("/pay")
 async def create_invoice(user: dict = Depends(get_current_user)):
-    """Telegram Stars orqali invoice link yaratadi."""
     uid = user["id"]
     pool = await get_pool()
 
@@ -79,7 +76,7 @@ async def create_invoice(user: dict = Depends(get_current_user)):
         "title": "⭐️ Vento Obuna",
         "description": "Vento botidan 30 kun to'liq foydalanish uchun 100 Telegram Stars to'lang.",
         "payload": f"stars_payment_{uid}",
-        "provider_token": "",  # Empty for Telegram Stars
+        "provider_token": "",
         "currency": "XTR",
         "prices": [{"label": "⭐️ Obuna", "amount": 100}]
     }
@@ -93,4 +90,3 @@ async def create_invoice(user: dict = Depends(get_current_user)):
             return {"invoice_link": res["result"]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Faktura yaratishda xatolik: {str(e)}")
-

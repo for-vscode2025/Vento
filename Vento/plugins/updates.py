@@ -14,7 +14,6 @@ from datetime import datetime
 
 @Client.on_callback_query(filters.regex("^admin_updates$"))
 async def admin_updates_menu(client: Client, cq: CallbackQuery):
-    """Admin yangilanishlar menyusi"""
     if not is_admin(cq.from_user.id):
         await cq.answer("⛔ Ruxsat yo'q!", show_alert=True)
         return
@@ -44,7 +43,6 @@ async def admin_updates_menu(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^admin_add_update$"))
 async def admin_add_update_callback(client: Client, cq: CallbackQuery):
-    """Yangi yangilanish qo'shish - sarlavha so'rash"""
     if not is_admin(cq.from_user.id):
         return
     
@@ -65,7 +63,6 @@ async def admin_add_update_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text)
 async def update_state_handler(client: Client, message: Message):
-    """Yangilanish yozish state handler"""
     user_id = message.from_user.id
     state = user_states.get(user_id)
     
@@ -131,7 +128,6 @@ async def update_state_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^admin_list_updates_(\d+)$"))
 async def admin_list_updates(client: Client, cq: CallbackQuery):
-    """Barcha yangilanishlar ro'yxati (sahifalangan)"""
     if not is_admin(cq.from_user.id):
         return
     
@@ -186,7 +182,6 @@ async def admin_list_updates(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_view_update_(\d+)$"))
 async def admin_view_update(client: Client, cq: CallbackQuery):
-    """Admin yangilanishni ko'rish"""
     if not is_admin(cq.from_user.id):
         return
     
@@ -214,7 +209,6 @@ async def admin_view_update(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_del_update_confirm_(\d+)$"))
 async def admin_del_update_confirm(client: Client, cq: CallbackQuery):
-    """Yangilanishni o'chirishni tasdiqlash"""
     if not is_admin(cq.from_user.id):
         return
     
@@ -240,7 +234,6 @@ async def admin_del_update_confirm(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_del_update_do_(\d+)$"))
 async def admin_del_update_do(client: Client, cq: CallbackQuery):
-    """Yangilanishni o'chirish"""
     if not is_admin(cq.from_user.id):
         return
     
@@ -257,9 +250,7 @@ async def admin_del_update_do(client: Client, cq: CallbackQuery):
     await cq.answer("O'chirildi!", show_alert=True)
 
 
-
 async def send_update_notification(client: Client, update_id: int, title: str):
-    """Barcha foydalanuvchilarga yangi yangilanish haqida bildirishnoma yuborish"""
     users = await get_all_registered_user_ids()
     
     notification_text = (
@@ -294,10 +285,8 @@ async def send_update_notification(client: Client, update_id: int, title: str):
     return sent_count, failed_count
 
 
-
 @Client.on_callback_query(filters.regex("^menu_updates$"))
 async def user_updates_menu(client: Client, cq: CallbackQuery):
-    """Foydalanuvchi yangilanishlar menyusi"""
     user_id = cq.from_user.id
     updates = await get_all_updates()
     
@@ -342,7 +331,6 @@ async def user_updates_menu(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^user_view_update_(\d+)$"))
 async def user_view_update(client: Client, cq: CallbackQuery):
-    """Foydalanuvchi yangilanishni ko'rish"""
     user_id = cq.from_user.id
     update_id = int(cq.matches[0].group(1))
     update = await get_update_by_id(update_id)
@@ -369,10 +357,8 @@ async def user_view_update(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-
 @Client.on_callback_query(filters.regex("^user_toggle_notif$"))
 async def user_toggle_notif(client: Client, cq: CallbackQuery):
-    """Yangilanish bildirishnomasini yoqish/o'chirish"""
     user_id = cq.from_user.id
     current = await get_update_notification_pref(user_id)
     

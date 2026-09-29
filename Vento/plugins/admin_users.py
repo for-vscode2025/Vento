@@ -1,4 +1,3 @@
-"""Admin: foydalanuvchilarni to'liq boshqarish"""
 from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from config import is_admin, SESSIONS_DIR, user_states, can_manage_users
@@ -132,7 +131,6 @@ def _profile_keyboard(uid: int) -> InlineKeyboardMarkup:
     ])
 
 
-
 @Client.on_callback_query(filters.regex("^admin_stats$") & is_admin_cb)
 async def admin_stats_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
@@ -165,11 +163,6 @@ async def admin_stats_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_queue(_refresh)?$") & is_admin_cb)
 async def admin_queue_callback(client: Client, cq: CallbackQuery):
-    """Navbatdagilar — tasdiqlash kutilayotgan foydalanuvchilar ro'yxati.
-
-    Har bir foydalanuvchi uchun: ✅ Tasdiqlash / ❌ Rad etish / 💳 Faktura.
-    Tasdiqlansa yoki rad etilsa ro'yxatdan avtomatik o'chadi (pending_approvals).
-    """
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Sizda bu amallni bajarish uchun Foydalanuvchilarni boshqarish yo'q!", show_alert=True)
         return
@@ -216,8 +209,6 @@ async def admin_queue_callback(client: Client, cq: CallbackQuery):
                 wait = f" • {mins // 1440} kun kutilmoqda"
 
         lines.append(f"{i}. {name or 'Foydalanuvchi'} (`{uid}`){wait}")
-        # Tugmalarga ro'yxat raqamini qo'shamiz — qaysi tugma qaysi user'ga
-        # tegishli ekanini darhol ko'rish uchun.
         buttons.append([
             InlineKeyboardButton(f"✅ {i}", callback_data=f"admin_approve_{uid}"),
             InlineKeyboardButton(f"❌ {i}", callback_data=f"admin_reject_{uid}"),
@@ -229,7 +220,6 @@ async def admin_queue_callback(client: Client, cq: CallbackQuery):
 
     await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex(r"^adm_users_(\d+)$") & is_admin_cb)
@@ -286,7 +276,6 @@ async def admin_users_list_callback(client: Client, cq: CallbackQuery):
 
     await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(kb))
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^adm_search$") & is_admin_cb)
@@ -366,7 +355,6 @@ async def admin_search_handler(client: Client, message: Message):
     raise ContinuePropagation
 
 
-
 @Client.on_callback_query(filters.regex(r"^adm_user_(\d+)$") & is_admin_cb)
 async def admin_user_profile_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
@@ -391,7 +379,6 @@ async def admin_user_profile_callback(client: Client, cq: CallbackQuery):
         reply_markup=_profile_keyboard(target_id)
     )
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex("^adm_bans$") & is_admin_cb)
@@ -425,7 +412,6 @@ async def admin_bans_callback(client: Client, cq: CallbackQuery):
     buttons.append([InlineKeyboardButton("🔙 Foydalanuvchilar", callback_data="adm_users_0")])
     await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
     await cq.answer()
-
 
 
 @Client.on_callback_query(filters.regex(r"^adm_sub_(\d+)_(\d+)$") & is_admin_cb)
@@ -483,7 +469,6 @@ async def admin_remove_sub_callback(client: Client, cq: CallbackQuery):
     )
 
 
-
 @Client.on_callback_query(filters.regex(r"^adm_free_(\d+)$") & is_admin_cb)
 async def admin_free_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
@@ -521,7 +506,6 @@ async def admin_unfree_callback(client: Client, cq: CallbackQuery):
         await _build_profile_text(profile),
         reply_markup=_profile_keyboard(target_id)
     )
-
 
 
 @Client.on_callback_query(filters.regex(r"^adm_ban_(\d+)$") & is_admin_cb)
@@ -574,7 +558,6 @@ async def admin_unban_callback(client: Client, cq: CallbackQuery):
         await _build_profile_text(profile),
         reply_markup=_profile_keyboard(target_id)
     )
-
 
 
 @Client.on_callback_query(filters.regex(r"^adm_dbs_(\d+)$") & is_admin_cb)
@@ -717,7 +700,6 @@ async def admin_clear_dbs_do_callback(client: Client, cq: CallbackQuery):
     )
 
 
-
 @Client.on_callback_query(filters.regex(r"^adm_del_sess_(\d+)$") & is_admin_cb)
 async def admin_del_session_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
@@ -725,8 +707,6 @@ async def admin_del_session_callback(client: Client, cq: CallbackQuery):
         return
     
     target_id = int(cq.matches[0].group(1))
-    # Sessiya faylini o'chirmaymiz - Owner panelida akkaunt qaytarish uchun kerak
-    # Faqat xotiradagi clientni yopamiz
     from session_manager import close_user_client
     await close_user_client(target_id)
 
@@ -736,7 +716,6 @@ async def admin_del_session_callback(client: Client, cq: CallbackQuery):
         await _build_profile_text(profile),
         reply_markup=_profile_keyboard(target_id)
     )
-
 
 
 @Client.on_message(filters.command("user") & is_admin_msg)

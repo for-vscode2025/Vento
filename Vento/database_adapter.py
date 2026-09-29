@@ -1,7 +1,3 @@
-"""
-Database Adapter Layer - Clean interface for modular systems to interact with database
-Provides thread-safe, error-handled database operations for login_system, massdm_system, utag_system
-"""
 import asyncio
 import logging
 from typing import Dict, List, Optional, Any, Tuple
@@ -11,36 +7,28 @@ logger = logging.getLogger(__name__)
 
 
 class DatabaseAdapterError(Exception):
-    """Base database adapter error"""
     pass
 
 
 class ConnectionError(DatabaseAdapterError):
-    """Database connection error"""
     pass
 
 
 class QueryError(DatabaseAdapterError):
-    """Database query error"""
     pass
 
 
 class MassDMDatabaseAdapter:
-    """Database adapter for MassDM system"""
     
     @staticmethod
     async def save_progress(user_id: int, stats: Dict[str, Any]) -> bool:
-        """Save MassDM progress to database"""
         try:
             from database import save_massdm_progress
-            # Extract group_id and last_index from stats
-            # If stats contains total/success/failed, calculate last_index
             total = stats.get("total", 0)
             success = stats.get("success", 0)
             failed = stats.get("failed", 0)
-            last_index = success + failed  # Current progress position
+            last_index = success + failed
             
-            # Try to get group_id from stats, otherwise use a default
             group_id = stats.get("group_id", "unknown")
             
             await save_massdm_progress(user_id, group_id, last_index)
@@ -51,7 +39,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def get_progress(user_id: int, group_id: str) -> int:
-        """Get MassDM progress from database"""
         try:
             from database import get_massdm_progress
             return await get_massdm_progress(user_id, group_id)
@@ -61,7 +48,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def reset_progress(user_id: int, group_id: str) -> bool:
-        """Reset MassDM progress in database"""
         try:
             from database import reset_massdm_progress
             await reset_massdm_progress(user_id, group_id)
@@ -72,7 +58,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def save_setting(user_id: int, auto_stop_on_high_risk: bool) -> bool:
-        """Save MassDM user setting to database"""
         try:
             from database import save_massdm_setting
             await save_massdm_setting(user_id, auto_stop_on_high_risk)
@@ -83,7 +68,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def get_setting(user_id: int) -> Dict[str, Any]:
-        """Get MassDM user settings from database"""
         try:
             from database import get_massdm_setting
             auto_stop = await get_massdm_setting(user_id)
@@ -105,10 +89,8 @@ class MassDMDatabaseAdapter:
         stats: Dict[str, Any], 
         reason: str
     ) -> bool:
-        """Save auto-stopped task to database"""
         try:
             from database import save_auto_stopped_task
-            # Extract data from stats with fallbacks
             group_id = stats.get("group_id", "unknown")
             resume_after = stats.get("resume_after", 0)
             message_to_copy_id = stats.get("message_to_copy_id", 0)
@@ -125,7 +107,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def get_auto_stopped_task(stop_key: str) -> Optional[Dict[str, Any]]:
-        """Get auto-stopped task from database"""
         try:
             from database import get_auto_stopped_task
             task = await get_auto_stopped_task(stop_key)
@@ -147,7 +128,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def delete_auto_stopped_task(stop_key: str) -> bool:
-        """Delete auto-stopped task from database"""
         try:
             from database import delete_auto_stopped_task
             await delete_auto_stopped_task(stop_key)
@@ -158,7 +138,6 @@ class MassDMDatabaseAdapter:
     
     @staticmethod
     async def get_user_auto_stopped_tasks(user_id: int) -> List[Dict[str, Any]]:
-        """Get all auto-stopped tasks for user"""
         try:
             from database import get_all_auto_stopped_tasks_for_user
             tasks = await get_all_auto_stopped_tasks_for_user(user_id)
@@ -181,19 +160,9 @@ class MassDMDatabaseAdapter:
 
 
 class LoginDatabaseAdapter:
-    """Database adapter for Login system"""
     
     @staticmethod
     async def save_user_session(user_id: int, phone: str, session_data: Dict[str, Any]) -> bool:
-        """Record that a Telegram login session was completed.
-
-        IMPORTANT: this must NOT create/activate a row in the ``users`` table.
-        A user is only activated when an admin approves the request
-        (``handle_admin_approve`` -> ``grant_subscription``). Creating an
-        active (is_active=1) row here would let users bypass the admin
-        approval gate, and it also breaks the ``users_row_exists`` based
-        pending-approval detection used after bot restarts.
-        """
         try:
             logger.info(
                 "Login session completed for user %s (phone masked: %s) - awaiting admin approval.",
@@ -207,7 +176,6 @@ class LoginDatabaseAdapter:
     
     @staticmethod
     async def get_user_subscription(user_id: int) -> int:
-        """Get user subscription expiry date"""
         try:
             from database import get_user_subscription
             return await get_user_subscription(user_id)
@@ -217,7 +185,6 @@ class LoginDatabaseAdapter:
     
     @staticmethod
     async def log_login_attempt(user_id: int, phone: str, success: bool) -> bool:
-        """Log login attempt to database"""
         try:
             from database import log_user_action
             action = "login_success" if success else "login_failed"
@@ -229,7 +196,6 @@ class LoginDatabaseAdapter:
     
     @staticmethod
     async def get_user_info(user_id: int) -> Optional[Dict[str, Any]]:
-        """Get user information from database"""
         try:
             from database import get_user_subscription, get_user_active_status
             expiry = await get_user_subscription(user_id)
@@ -245,7 +211,6 @@ class LoginDatabaseAdapter:
     
     @staticmethod
     async def set_user_active_status(user_id: int, is_active: bool) -> bool:
-        """Set user active status in database"""
         try:
             from database import set_user_active_status
             await set_user_active_status(user_id, is_active)
@@ -256,7 +221,6 @@ class LoginDatabaseAdapter:
     
     @staticmethod
     async def get_user_active_status(user_id: int) -> bool:
-        """Get user active status from database"""
         try:
             from database import get_user_active_status
             return await get_user_active_status(user_id)
@@ -266,7 +230,6 @@ class LoginDatabaseAdapter:
 
 
 class UtagDatabaseAdapter:
-    """Database adapter for UTAG system"""
     
     @staticmethod
     async def save_timer(
@@ -277,7 +240,6 @@ class UtagDatabaseAdapter:
         repeat_count: int = 1,
         repeat_delay: int = 5
     ) -> bool:
-        """Save UTAG timer to database"""
         try:
             from database import get_db_connection
             import time
@@ -304,7 +266,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def get_timer(user_id: int, chat_id: int) -> Optional[Dict[str, Any]]:
-        """Get UTAG timer from database"""
         try:
             from database import get_db_connection
             
@@ -334,7 +295,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def delete_timer(user_id: int, chat_id: int) -> bool:
-        """Delete UTAG timer from database"""
         try:
             from database import get_db_connection
             
@@ -351,7 +311,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def update_timer_last_sent(user_id: int, chat_id: int, last_sent: int) -> bool:
-        """Update timer last sent timestamp"""
         try:
             from database import get_db_connection
             
@@ -368,7 +327,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def get_user_timers(user_id: int) -> List[Dict[str, Any]]:
-        """Get all UTAG timers for user"""
         try:
             from database import get_db_connection
             
@@ -399,7 +357,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def get_all_active_timers() -> List[Dict[str, Any]]:
-        """Get all active UTAG timers for background processing"""
         try:
             from database import get_db_connection
             import time
@@ -430,7 +387,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def get_user_command_preference(user_id: int, command_type: str) -> str:
-        """Get user's custom command preference"""
         try:
             from database import get_db_connection
             
@@ -449,7 +405,6 @@ class UtagDatabaseAdapter:
     
     @staticmethod
     async def set_user_command_preference(user_id: int, command_type: str, command: str) -> bool:
-        """Set user's custom command preference"""
         try:
             from database import get_db_connection
             
@@ -467,7 +422,6 @@ class UtagDatabaseAdapter:
 
     @staticmethod
     async def save_custom_command(user_id: int, command: str, message: str) -> bool:
-        """Save custom tag command to database"""
         try:
             from database import save_user_custom_command
             import time
@@ -479,7 +433,6 @@ class UtagDatabaseAdapter:
 
     @staticmethod
     async def delete_custom_command(user_id: int, command: str) -> bool:
-        """Delete custom tag command from database"""
         try:
             from database import delete_user_custom_command
             await delete_user_custom_command(user_id, command)
@@ -490,7 +443,6 @@ class UtagDatabaseAdapter:
 
     @staticmethod
     async def get_user_custom_commands(user_id: int) -> List[Dict[str, Any]]:
-        """Get all custom tag commands for user"""
         try:
             from database import get_user_custom_commands
             return await get_user_custom_commands(user_id)
@@ -500,7 +452,6 @@ class UtagDatabaseAdapter:
 
     @staticmethod
     async def get_all_custom_commands() -> List[Dict[str, Any]]:
-        """Get all custom tag commands for background cache initialization"""
         try:
             from database import get_all_custom_commands
             return await get_all_custom_commands()
@@ -510,7 +461,6 @@ class UtagDatabaseAdapter:
 
 
 class GlobalErrorLogger:
-    """Global error logging system for all modular systems"""
     
     @staticmethod
     async def log_error(
@@ -520,7 +470,6 @@ class GlobalErrorLogger:
         error_message: str,
         context: Dict[str, Any] = None
     ) -> bool:
-        """Log error to database for monitoring and debugging"""
         try:
             from database import get_db_connection
             import time
@@ -547,7 +496,6 @@ class GlobalErrorLogger:
         event_type: str,
         details: str
     ) -> bool:
-        """Log system event to database"""
         try:
             from database import get_db_connection
             import time
@@ -564,19 +512,15 @@ class GlobalErrorLogger:
             return False
 
 
-# Convenience functions for backward compatibility
 async def save_massdm_progress(user_id: int, stats: Dict[str, Any]) -> bool:
-    """Convenience function for MassDM progress saving"""
     return await MassDMDatabaseAdapter.save_progress(user_id, stats)
 
 
 async def get_massdm_progress(user_id: int, group_id: str) -> int:
-    """Convenience function for MassDM progress retrieval"""
     return await MassDMDatabaseAdapter.get_progress(user_id, group_id)
 
 
 async def save_auto_stopped_task(user_id: int, stats: Dict[str, Any], reason: str, stop_key: str = None) -> bool:
-    """Convenience function for auto-stopped task saving"""
     if stop_key is None:
         import time
         stop_key = f"{user_id}_{int(time.time())}"

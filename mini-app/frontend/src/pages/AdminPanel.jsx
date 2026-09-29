@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback } from 'react'
 import { adminApi } from '../api'
 
-// ─── Toast component ─────────────────────────────────────────────────────────
 function Toast({ msg, type, onClose }) {
   useEffect(() => {
     const t = setTimeout(onClose, 2500)
@@ -14,7 +13,6 @@ function Toast({ msg, type, onClose }) {
   )
 }
 
-// ─── UserDetailModal ─────────────────────────────────────────────────────────
 function UserDetailModal({ userId, onClose, onAction }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -109,7 +107,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
           </div>
         ) : (
           <>
-            {/* Header */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
               <div>
                 <h3 style={{ fontSize: 18, fontWeight: 700 }}>{name}</h3>
@@ -124,7 +121,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
               }}>✕</button>
             </div>
 
-            {/* Status badges */}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
               {data.is_banned ? <span className="badge badge-danger">🚫 Banlangan</span> : null}
               {data.is_free ? <span className="badge badge-purple">♾️ Bepul</span> : null}
@@ -132,7 +128,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
               {!data.is_banned && !data.is_free && !data.has_subscription ? <span className="badge badge-warning">❌ Obuna yo'q</span> : null}
             </div>
 
-            {/* Info grid */}
             <div className="card" style={{ marginBottom: 16 }}>
               <div className="list-item" style={{ borderBottom: '1px solid var(--card-border)' }}>
                 <div className="item-left">
@@ -166,7 +161,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
               </div>
             </div>
 
-            {/* Obuna boshqaruv */}
             <p className="section-title">Obuna boshqarish</p>
             <div className="card" style={{ marginBottom: 12 }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8, marginBottom: 12 }}>
@@ -205,7 +199,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
               </div>
             </div>
 
-            {/* Boshqa harakatlar */}
             <p className="section-title">Boshqaruv</p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button
@@ -228,7 +221,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
               </button>
             </div>
 
-            {/* So'nggi to'lovlar */}
             {data.recent_payments?.length > 0 && (
               <>
                 <p className="section-title" style={{ marginTop: 16 }}>So'nggi to'lovlar</p>
@@ -266,7 +258,6 @@ function UserDetailModal({ userId, onClose, onAction }) {
   )
 }
 
-// ─── AdminPanel ──────────────────────────────────────────────────────────────
 export default function AdminPanel({ user }) {
   const [stats, setStats] = useState(null)
   const [users, setUsers] = useState([])
@@ -303,7 +294,6 @@ export default function AdminPanel({ user }) {
       .finally(() => setLoading(false))
   }, [])
 
-  // Search debounce
   const handleSearch = (val) => {
     setSearch(val)
     if (searchTimeout) clearTimeout(searchTimeout)
@@ -314,7 +304,6 @@ export default function AdminPanel({ user }) {
 
   const handleAction = (msg, type = 'success') => {
     showToast(msg, type)
-    // Refresh users list
     loadUsers(page, search)
   }
 
@@ -332,7 +321,6 @@ export default function AdminPanel({ user }) {
         <h1>🛠 Admin Panel</h1>
       </div>
 
-      {/* Tabs */}
       <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
         {['stats', 'users'].map(t => (
           <button
@@ -385,7 +373,6 @@ export default function AdminPanel({ user }) {
 
       {tab === 'users' && (
         <>
-          {/* Search */}
           <div style={{ marginBottom: 12 }}>
             <input
               className="input"
@@ -397,7 +384,6 @@ export default function AdminPanel({ user }) {
             />
           </div>
 
-          {/* Total count */}
           <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 12 }}>
             Jami: {total} foydalanuvchi {search && `("${search}" uchun)`}
           </p>
@@ -440,7 +426,6 @@ export default function AdminPanel({ user }) {
             ))}
           </div>
 
-          {/* Pagination */}
           {totalPages > 1 && (
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 16 }}>
               <button
@@ -467,7 +452,6 @@ export default function AdminPanel({ user }) {
         </>
       )}
 
-      {/* User Detail Modal */}
       {selectedUserId && (
         <UserDetailModal
           userId={selectedUserId}
@@ -476,7 +460,6 @@ export default function AdminPanel({ user }) {
         />
       )}
 
-      {/* Toast */}
       {toast && <Toast msg={toast.msg} type={toast.type} onClose={() => setToast(null)} />}
     </div>
   )

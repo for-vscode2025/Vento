@@ -15,7 +15,6 @@ GROUP_SEARCH_STATE = "group_search_state"
 
 @Client.on_callback_query(filters.regex("^menu_group_search$"))
 async def menu_group_search_callback(client: Client, cq: CallbackQuery):
-    """Guruh qidirish menyusi"""
     uid = cq.from_user.id
     
     await cq.message.edit_text(
@@ -34,7 +33,6 @@ async def menu_group_search_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text & ~filters.command(["start"]), group=-9)
 async def group_search_message_handler(client: Client, message: Message):
-    """Guruh qidirish - Telegram global search orqali"""
     from pyrogram import ContinuePropagation
     
     uid = message.from_user.id
@@ -145,7 +143,7 @@ async def group_search_message_handler(client: Client, message: Message):
         
         text_parts = [f"🔍 **'{query}'** - {len(results)} ta guruh topildi:\n"]
         
-        for idx, group in enumerate(results[:10], 1):  # Show max 10
+        for idx, group in enumerate(results[:10], 1):
             group_title = group["group_title"]
             group_id = group["group_id"]
             members_count = group.get("members_count", 0)
@@ -189,7 +187,6 @@ async def group_search_message_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex("^admin_all_groups$"))
 async def admin_all_groups_callback(client: Client, cq: CallbackQuery):
-    """Admin uchun barcha guruhlar"""
     uid = cq.from_user.id
     
     if not is_owner(uid):
@@ -211,7 +208,7 @@ async def admin_all_groups_callback(client: Client, cq: CallbackQuery):
         return
     
     keyboard = []
-    for group in groups[:20]:  # Show first 20
+    for group in groups[:20]:
         group_title = group["group_title"]
         group_id = group["group_id"]
         owner_id = group["owner_id"]
@@ -235,7 +232,6 @@ async def admin_all_groups_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_view_group_(.+)$"))
 async def admin_view_group_callback(client: Client, cq: CallbackQuery):
-    """Admin uchun guruh ma'lumotlarini ko'rish"""
     uid = cq.from_user.id
     
     if not is_owner(uid):

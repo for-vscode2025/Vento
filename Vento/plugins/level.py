@@ -1,23 +1,3 @@
-"""
-🏆 XP / Level Tizimi — Guruh faolligiga qarab a'zolarga XP, level va reyting berish.
-
-Xususiyatlar:
-  • Har bir guruh xabari uchun foydalanuvchiga XP beriladi (cooldown bilan anti-spam).
-  • Reply qilib '+' yuborilganda:
-      - Reply qilingan xabar tekshiriladi (kamida 5 ta belgi, kalit so'zlar yoki media).
-      - Reply qilingan foydalanuvchiga +25 XP beriladi.
-      - '+' bosgan foydalanuvchiga +10 XP beriladi.
-      - Cooldown: 30 soniya.
-  • Avto-Level Up bildirishnomasi:
-      - Bot orqali shaxsiy xabarda (PM) batafsil statistika yuboriladi.
-      - Agar shaxsiy chatdan yozish imkoni bo'lmasa (bot bloklangan bo'lsa), guruhdagi xabarga maxsus ogohlantirish qo'shib ketiladi:
-        "Siz bilan shaxsiy chatda bog'lana olmadik, iltimos botga ulaning va botni bloklamang!"
-  • /rank, /level, /xp — o'zining yoki belgilan a'zoning darajasi va statistikasi.
-  • /top, /leaderboard — guruhning Top-10 faol a'zolari reytingi.
-  • /xpsettings — adminlar uchun guruh sozlamalarini boshqarish.
-  • /checkxp — bot adminlari uchun interaktiv XP boshqarish paneli.
-  • /addxp, /removexp, /setlevel — guruh adminlari tomonidan XP/darajani qo'lda sozlash.
-"""
 
 import asyncio
 from datetime import datetime
@@ -41,21 +21,17 @@ from config import can_manage_xp
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Kesh va O'zgaruvchilar
-# ---------------------------------------------------------------------------
 
-_cooldown_cache: Dict[Tuple, float] = {}   # Cooldown keshi
-_settings_cache: Dict[int, dict] = {}       # chat_id -> settings dict
+_cooldown_cache: Dict[Tuple, float] = {}
+_settings_cache: Dict[int, dict] = {}
 _tables_initialized = False
 _db_lock = asyncio.Lock()
 
-DEFAULT_COOLDOWN = 45  # soniya
+DEFAULT_COOLDOWN = 45
 DEFAULT_XP_PER_MSG = 10
 LEVELUP_ANNOUNCE_DEFAULT = True
 XP_ENABLED_DEFAULT = True
 
-# Mazmundorlik va Faktual so'zlar ro'yxati
 QUALITY_KEYWORDS = [
     "shuning uchun", "demak", "chunki", "sababi", "aslida", "masalan",
     "muhim", "fakt", "maslahat", "manba", "xulosa", "javob", "fikrimcha",
@@ -63,7 +39,6 @@ QUALITY_KEYWORDS = [
     "bo'yicha", "tavsiya", "yechim", "tushuntirish", "asosiysi", "xususan"
 ]
 
-# Unvonlar ro'yxati: (Min Level, Unvon Nomi, Emoji)
 TITLES = [
     (1, "Havaskor", "🥉"),
     (5, "Faol a'zo", "🥈"),
@@ -75,7 +50,6 @@ TITLES = [
 ]
 
 def get_title_info(level: int) -> Tuple[str, str]:
-    """Level ga mos unvon nomi va emojisini qaytaradi."""
     title_name = "Havaskor"
     emoji = "🥉"
     for min_lvl, name, em in TITLES:
@@ -88,7 +62,6 @@ def get_title_info(level: int) -> Tuple[str, str]:
 
 
 def get_next_title_name(level: int) -> str:
-    """Keyingi unvon nomini qaytaradi."""
     for min_lvl, name, _ in TITLES:
         if min_lvl > level:
             return name
@@ -96,9 +69,6 @@ def get_next_title_name(level: int) -> str:
 
 
 def calculate_level(xp: int) -> int:
-    """XP bo'yicha Level aniqlash.
-    Formula: Required XP for Level L = 50 * L * (L + 1)
-    """
     if xp <= 0:
         return 1
     val = (-1.0 + math.sqrt(1.0 + 0.08 * xp)) / 2.0
@@ -107,7 +77,6 @@ def calculate_level(xp: int) -> int:
 
 
 def xp_for_level(level: int) -> int:
-    """Berilgan darajaga erishish uchun jami kerakli XP"""
     if level <= 1:
         return 0
     lvl = level - 1
@@ -123,13 +92,6 @@ def make_progress_bar(current: int, total: int, length: int = 5) -> str:
 
 
 def is_quality_message(target_msg: Message) -> Tuple[bool, str]:
-    """Reply qilingan xabar mazmunli yoki mos ekanligini aniqlash.
-    
-    Qoidalar:
-      1. Media (rasm, video, hujjat, audio, stiker) bo'lsa -> Qabul qilinadi
-      2. Kamida 5 ta belgi bo'lsa -> Qabul qilinadi
-      3. Fakt/mantiqiy so'zlar bo'lsa -> Qabul qilinadi
-    """
     if not target_msg:
         return False, "Xabar topilmadi"
 
@@ -150,10 +112,6 @@ def is_quality_message(target_msg: Message) -> Tuple[bool, str]:
 
     return False, "juda_qisqa"
 
-
-# ---------------------------------------------------------------------------
-# Bazaviy Jadvallarni Tayyorlash
-# ---------------------------------------------------------------------------
 
 async def _ensure_level_tables():
     global _tables_initialized
@@ -255,7 +213,6 @@ async def is_group_admin(client: Client, chat_id: int, user_id: int) -> bool:
 
 
 async def send_levelup_notifications(client: Client, user, chat_id: int, new_level: int, new_xp: int, settings: dict):
-    """Level Up xabarlarini Bot PM va Guruhga yuborish"""
     title_name, emoji = get_title_info(new_level)
     next_title = get_next_title_name(new_level)
 
@@ -270,7 +227,6 @@ async def send_levelup_notifications(client: Client, user, chat_id: int, new_lev
     now_str = datetime.now().strftime("%d.%m.%Y %H:%M")
 
     pm_sent = False
-    # 1. Shaxsiy bot xabari (PM)
     pm_text = (
         f"Darajangiz oshdi!\n"
         f"Unvon: {title_name}\n"
@@ -285,7 +241,6 @@ async def send_levelup_notifications(client: Client, user, chat_id: int, new_lev
         logger.debug(f"User {user.id} PM notification failed: {e}")
         pm_sent = False
 
-    # 2. Guruh xabari
     if settings.get("announce_levelup", True):
         if user.username:
             user_mention = f"@{user.username}"
@@ -315,13 +270,8 @@ async def send_levelup_notifications(client: Client, user, chat_id: int, new_lev
             logger.warning(f"Guruhga Level Up xabarini yuborishda xato: {e}")
 
 
-# ---------------------------------------------------------------------------
-# Guruh Xabarlari Listener (XP va Smart Reply '+' Tizimi)
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.group & ~filters.bot & ~filters.service, group=10)
 async def process_group_xp(client: Client, message: Message):
-    """Guruhda xabar yozganda yoki reply qilib '+' yuborganda XP berish"""
     if not message.from_user or not message.chat:
         raise ContinuePropagation
 
@@ -335,19 +285,14 @@ async def process_group_xp(client: Client, message: Message):
 
     text = (message.text or "").strip()
 
-    # -----------------------------------------------------------------------
-    # Dynamic Smart Reply '+' rejimi
-    # -----------------------------------------------------------------------
     if message.reply_to_message and message.reply_to_message.from_user and (
         text == "+" or text.startswith("+") or text.startswith("👍") or text.startswith("❤️") or text.startswith("🔥")
     ):
         target_user = message.reply_to_message.from_user
 
-        # O'ziga o'zi yoki botga + bosish taqiqlanadi
         if target_user.id == user_id or target_user.is_bot:
             raise ContinuePropagation
 
-        # 1. Mazmundorlik filtri
         is_valuable, reason = is_quality_message(message.reply_to_message)
         if not is_valuable:
             try:
@@ -358,10 +303,9 @@ async def process_group_xp(client: Client, message: Message):
                 pass
             raise ContinuePropagation
 
-        # 2. Dinamik Cooldown (1 daqiqa)
         pair_cd_key = (chat_id, user_id, target_user.id, "rep_pair")
         last_pair = _cooldown_cache.get(pair_cd_key, 0)
-        if now - last_pair < 60:  # 60 soniya (1 daqiqa)
+        if now - last_pair < 60:
             try:
                 await message.reply_text("⚠️ Bir foydalanuvchiga har 1 daqiqada faqat 1 marta '+' berishingiz mumkin.")
             except Exception:
@@ -370,7 +314,6 @@ async def process_group_xp(client: Client, message: Message):
 
         _cooldown_cache[pair_cd_key] = now
 
-        # Target ga +2 XP
         async with get_db_connection() as db:
             async with db.execute(
                 "SELECT xp, level, messages_count FROM group_user_xp WHERE chat_id = ? AND user_id = ?",
@@ -395,7 +338,6 @@ async def process_group_xp(client: Client, message: Message):
                     username = EXCLUDED.username
             """, (chat_id, target_user.id, t_new_xp, t_new_lvl, t_msgs, int(now), target_user.first_name or "", target_user.username or ""))
 
-            # Giver ga +1 XP
             async with db.execute(
                 "SELECT xp, level, messages_count FROM group_user_xp WHERE chat_id = ? AND user_id = ?",
                 (chat_id, user_id)
@@ -420,19 +362,14 @@ async def process_group_xp(client: Client, message: Message):
                     username = EXCLUDED.username
             """, (chat_id, user_id, g_new_xp, g_new_lvl, g_msgs + 1, int(now), message.from_user.first_name or "", message.from_user.username or ""))
 
-        # Target level up bo'lsa
         if t_new_lvl > t_old_lvl:
             await send_levelup_notifications(client, target_user, chat_id, t_new_lvl, t_new_xp, settings)
 
-        # Giver level up bo'lsa
         if g_new_lvl > g_old_lvl:
             await send_levelup_notifications(client, message.from_user, chat_id, g_new_lvl, g_new_xp, settings)
 
         raise ContinuePropagation
 
-    # -----------------------------------------------------------------------
-    # Oddiy xabarlar bo'yicha XP berish
-    # -----------------------------------------------------------------------
     cooldown = settings["cooldown_sec"]
     last_time = _cooldown_cache.get((chat_id, user_id), 0)
 
@@ -479,20 +416,14 @@ async def process_group_xp(client: Client, message: Message):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (chat_id, user_id, new_xp, new_level, new_msgs, int(now), first_name, username))
 
-    # Level Up bo'lgan bo'lsa bildirishnoma yuborish
     if new_level > old_level:
         await send_levelup_notifications(client, message.from_user, chat_id, new_level, new_xp, settings)
 
     raise ContinuePropagation
 
 
-# ---------------------------------------------------------------------------
-# Komandalar: /rank, /level, /xp
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.command(["rank", "level", "xp"]) & filters.group)
 async def rank_command(client: Client, message: Message):
-    """Foydalanuvchi darajasi va statistikasi"""
     await _ensure_level_tables()
     chat_id = message.chat.id
 
@@ -563,13 +494,8 @@ async def rank_command(client: Client, message: Message):
     await message.reply_text(reply_text)
 
 
-# ---------------------------------------------------------------------------
-# Komanda: /top, /leaderboard, /top_xp
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.command(["top", "leaderboard", "top_xp"]) & filters.group)
 async def top_command(client: Client, message: Message):
-    """Guruhning Top 10 faol a'zolari"""
     await _ensure_level_tables()
     chat_id = message.chat.id
 
@@ -604,13 +530,8 @@ async def top_command(client: Client, message: Message):
     await message.reply_text("\n".join(lines), disable_web_page_preview=True)
 
 
-# ---------------------------------------------------------------------------
-# Admin Komandalari: /xpsettings, /addxp, /removexp, /setlevel
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.command("xpsettings") & filters.group)
 async def xp_settings_command(client: Client, message: Message):
-    """Guruh XP va Level sozlamalari (Faqat Adminlar uchun)"""
     chat_id = message.chat.id
     user_id = message.from_user.id
 
@@ -729,7 +650,6 @@ async def xp_settings_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.command(["addxp", "removexp", "setlevel"]) & filters.group)
 async def admin_manage_xp(client: Client, message: Message):
-    """Adminlar tomonidan XP yoki Levelni qo'lda o'zgartirish"""
     chat_id = message.chat.id
     user_id = message.from_user.id
 
@@ -799,13 +719,8 @@ async def admin_manage_xp(client: Client, message: Message):
     await message.reply_text(msg_res)
 
 
-# ---------------------------------------------------------------------------
-# Bot Adminlari uchun XP Nazorati: /checkxp va Tugmalar
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.command("checkxp"))
 async def checkxp_command(client: Client, message: Message):
-    """Bot adminlari uchun XP va darajani tekshirish va boshqarish paneli (/checkxp)."""
     sender_id = message.from_user.id if message.from_user else 0
     if not sender_id or not await can_manage_xp(sender_id):
         return
@@ -966,13 +881,8 @@ async def checkxp_admin_callback(client: Client, cq: CallbackQuery):
     await cq.answer(ans_text, show_alert=(action == "reset"))
 
 
-# ---------------------------------------------------------------------------
-# "📊 Darajamni ko'rish" Tugmasi va /myrank Buyrug'i Handler
-# ---------------------------------------------------------------------------
-
 @Client.on_message(filters.regex(r"^(📊 Darajamni ko'rish|🏆 Darajam)$") | filters.command(["myrank", "mylevel", "myxp"]))
 async def my_rank_handler(client: Client, message: Message):
-    """Foydalanuvchining shaxsiy darajasi va statistikasi"""
     await _ensure_level_tables()
     user = message.from_user
     if not user or user.is_bot:

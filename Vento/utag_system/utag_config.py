@@ -1,33 +1,24 @@
-"""
-UTAG Configuration - System settings and constants
-"""
 from dataclasses import dataclass
 from typing import Dict
 
 
 @dataclass
 class UtagSettings:
-    """UTAG system settings"""
     
-    # Rate limiting
     max_parallel_utag: int = 5
     default_delay: float = 0.8
     min_delay: float = 0.01
     max_delay: float = 5.0
     
-    # Command settings
     max_command_length: int = 15
     max_custom_commands: int = 10
     
-    # Timer settings
-    timer_check_interval: int = 60  # seconds
-    timer_default_interval: int = 3600  # 1 hour
+    timer_check_interval: int = 60
+    timer_default_interval: int = 3600
     
-    # Game settings
-    game_cooldown: int = 300  # 5 minutes
+    game_cooldown: int = 300
     game_max_per_day: int = 50
     
-    # Messages
     messages: Dict[str, str] = None
     
     def __post_init__(self):
@@ -46,16 +37,13 @@ class UtagSettings:
 
 
 class UtagConstants:
-    """UTAG system constants"""
     
-    # States
     STATE_IDLE = "idle"
     STATE_SETUP_COMMAND = "setup_command"
     STATE_SETUP_COMMAND_MESSAGE = "setup_message"
     STATE_SETUP_TIMER = "setup_timer"
     STATE_RUNNING = "running"
     
-    # Callback data
     CALLBACK_UTAG_START = "utag_start"
     CALLBACK_UTAG_ADD_COMMAND = "utag_add_command"
     CALLBACK_UTAG_REMOVE_COMMAND = "utag_remove_command"
@@ -64,7 +52,6 @@ class UtagConstants:
     CALLBACK_UTAG_REMOVE_TIMER = "utag_remove_timer"
     CALLBACK_UTAG_CANCEL = "utag_cancel"
     
-    # Buttons
     BUTTON_ADD_COMMAND = "➕ Komanda qo'shish"
     BUTTON_REMOVE_COMMAND = "🗑 Komanda o'chirish"
     BUTTON_LIST_COMMANDS = "📋 Komandalar ro'yxati"
@@ -74,7 +61,6 @@ class UtagConstants:
     BUTTON_BACK = "🔙 Orqaga"
 
 
-# Default tag messages (simplified - can be expanded)
 DEFAULT_TAG_MESSAGES = {
     1: "Kibr bo'lmasa bitta kelib keting 👋",
     2: "Yo'qolib ketdingiz, FBI qidiruviga beraylikmi? 🔍",
@@ -328,5 +314,4 @@ DEFAULT_TAG_MESSAGES = {
 }
 
 
-# Default settings instance
 default_settings = UtagSettings()

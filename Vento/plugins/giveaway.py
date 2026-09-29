@@ -1,28 +1,3 @@
-"""
-🎁 Giveaway / Konkurs — to'liq multi-bosqichli konkurs tizimi
-
-Wizard (7 bosqich): konkurs nomi → konkurs matni → sovrin → ishtirokchilar
-soni → boshlanish vaqti → tugash vaqti → turi (battle / oddiy).
-
-Ikkita rejim:
-
-  • 🥊 BATTLE — bot ulangan akkountdan "Vento Konkurs" kanalini ochadi va
-    har bir ishtirokchini kanalga post qiladi. Reaksiya va kommentlar
-    hisoblanadi (polling orqali):
-        1 reaksiya = 1 ball
-        1 komment  = 2 ball
-        1 star     = 5 ball
-    Bitta user bir necha komment yozsa ham 1 ta hisoblanadi (discussion thread);
-    kanal nomidan (anonim admin) yozilgan kommentlar hisoblanmaydi.
-
-  • 🎯 ODDIY — taklif/ovoz havolasi orqali. Bot kanal ochadi (yoki berilgan
-    kanalni tozalab) va ishtirokchilar ro'yxatini tugmalar bilan post qiladi.
-    Biror ishtirokchi tanlansa botga olib boradi, "ovoz berdingiz" deydi.
-    Har kim 1 marta ovoz bera oladi, o'ziga o'zi ovoz berolmaydi.
-
-Boshqaruv: ishtirokchi qo'shish, o'chirish, statistika, template, yakunlash, bekor.
-Ma'lumotlar `data/giveaway_data.json` da saqlanadi (restartdan omon qoladi).
-"""
 import asyncio
 import json
 import logging
@@ -54,10 +29,10 @@ DEFAULT_TEMPLATE = (
     "Omad tilaymiz"
 )
 
-_wizard = {}          # {user_id: draft}
-_contests = {}        # {contest_id: contest}
-_poll_tasks = {}      # {contest_id: asyncio.Task}
-_admin_cache = {}     # {chat_id: {user_id: (is_admin, ts)}}
+_wizard = {}
+_contests = {}
+_poll_tasks = {}
+_admin_cache = {}
 _bot_username = None
 _PENDING_ADD = {}
 _PENDING_TMPL = {}
@@ -225,7 +200,6 @@ async def _is_subscribed_to_channel(client, user_id: int, channel_ref: str) -> b
 
 
 async def _get_unsubscribed_channels(client, user_id: int, c: dict = None) -> list[str]:
-    """Admin doimiy majburiy kanali va konkurs kanallarini tekshiradi."""
     from feature_flags import get_bot_setting
     unsubbed = []
     global_ch = await get_bot_setting("gw_force_channel", "")
@@ -242,7 +216,6 @@ async def _get_unsubscribed_channels(client, user_id: int, c: dict = None) -> li
                     unsubbed.append(ch)
 
     return unsubbed
-
 
 
 def _format_duration(seconds: float) -> str:
@@ -281,7 +254,6 @@ async def _get_bot_username(client: Client) -> str:
 
 
 async def _can_manage_giveaway(uid: int) -> tuple[bool, str]:
-    """Foydalanuvchi konkurs o'tkaza oladimi va sessiya ulanganmi?"""
     if is_bot_admin(uid):
         from session_manager import has_active_sessions
         if not has_active_sessions(uid):
@@ -473,7 +445,6 @@ async def wizard_confirm_cb(client: Client, cq: CallbackQuery):
     _contests[str(cid)] = c
     _save()
 
-    # Konkurs yaratildi — kanal tanlovi ko'rsatiladi
     await cq.message.edit_text(
         "🎁 **Konkurs yaratildi!**\n\n" + _build_contest_card(c) +
         "\n\n📢 **Konkurs kanali kerak.** Qanday qilishni tanlang:",
@@ -656,7 +627,6 @@ async def giveaway_group_cmd(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex("^gw_ch_auto_(\\d+)$"))
 async def gw_ch_auto_cb(client: Client, cq: CallbackQuery):
-    """Avtomatik kanal yaratish tugmasi bosilganda."""
     cid = cq.matches[0].group(1)
     c = _get_contest(cid)
     if not c:
@@ -693,12 +663,8 @@ async def gw_ch_auto_cb(client: Client, cq: CallbackQuery):
             ]),
         )
 
-# ---------------------------------------------------------------------------
-# Kanal yaratish / tozalash / ulash
-# ---------------------------------------------------------------------------
 
 async def _ensure_channel(c: dict):
-    """Kanal yo'q bo'lsa, user akkountdan 'Vento Konkurs' nomli kanal ochadi."""
     if c.get("channel_id"):
         return c["channel_id"], c.get("channel_link")
 
@@ -744,7 +710,6 @@ async def _clear_channel(uc, channel_id: int):
 
 
 async def _use_existing_channel(c: dict, link_or_username: str):
-    """Oddiy konkurs uchun oldin ochilgan kanalni ulaydi va tozalaydi."""
     from session_manager import get_user_client
     uc = await get_user_client(c["creator_id"])
     target = (link_or_username or "").strip()
@@ -772,7 +737,6 @@ async def _use_existing_channel(c: dict, link_or_username: str):
 
 
 async def _post_battle_participant(uc, c: dict, seq: int, p: dict):
-    """Battle: ishtirokchiga kanalda alohida post (ball shu post uchun hisoblanadi)."""
     text = _render_template(
         c.get("template", DEFAULT_TEMPLATE), seq, p.get("name"), p.get("username"), p.get("user_id")
     )
@@ -800,7 +764,6 @@ async def _build_odd_list_text(c: dict) -> str:
 
 
 async def _refresh_odd_list(uc, c: dict, bot_username: str = None):
-    """Oddiy: kanaldagi ro'yxatni tugmalar bilan yangilaydi."""
     global _bot_username
     if not bot_username:
         bot_username = _bot_username or "empire_family_bot"
@@ -826,7 +789,6 @@ async def _refresh_odd_list(uc, c: dict, bot_username: str = None):
 
 
 async def _resolve_user(uc, ref: str):
-    """Username / link / id ni user akkount orqali hal qiladi: (User, None) yoki (None, error)."""
     ref = (ref or "").strip()
     if not ref:
         return None, "Bo'sh qiymat"
@@ -846,7 +808,6 @@ async def _resolve_user(uc, ref: str):
 
 
 async def _add_participant(c: dict, user, bot_username: str = None) -> dict:
-    """Ishtirokchi qo'shadi va kanalga post tashlaydi."""
     from session_manager import get_user_client
     uc = await get_user_client(c["creator_id"])
 
@@ -885,16 +846,11 @@ async def _add_participant(c: dict, user, bot_username: str = None) -> dict:
     _save()
     return p
 
-# ---------------------------------------------------------------------------
-# Ishtirokchi qo'shish / o'chirish / template oqimlari
-# ---------------------------------------------------------------------------
 
 @Client.on_message(filters.private & (filters.text | filters.forwarded), group=-5)
 async def gw_add_text_handler(client: Client, message: Message):
-    """Ishtirokchi qo'shish, o'chirish, template va kanal ulash text handleri."""
     uid = message.from_user.id
 
-    # 1) Ishtirokchi qo'shish
     cid = _PENDING_ADD.get(uid)
     if cid:
         c = _get_contest(cid)
@@ -924,7 +880,6 @@ async def gw_add_text_handler(client: Client, message: Message):
             await message.reply_text("❌ Foydalanuvchi ma'lumotlari olinmadi.")
             raise StopPropagation
 
-        # Duplicate tekshiruvi
         if any(p.get("user_id") == user.id for p in c.get("participants", {}).values() if p.get("user_id")):
             await message.reply_text("❌ Bu foydalanuvchi allaqachon **ishtirokchilar ro'yxatida bor**!")
             raise StopPropagation
@@ -948,7 +903,6 @@ async def gw_add_text_handler(client: Client, message: Message):
         _PENDING_ADD.pop(uid, None)
         raise StopPropagation
 
-    # 2) Ishtirokchini o'chirish
     cid = _PENDING_DEL.get(uid)
     if cid:
         c = _get_contest(cid)
@@ -971,7 +925,6 @@ async def gw_add_text_handler(client: Client, message: Message):
             await message.reply_text("❌ Bunday raqamli ishtirokchi topilmadi. Qayta yuboring yoki /cancel bosing.")
             raise StopPropagation
 
-    # 3) Template o'zgartirish
     cid = _PENDING_TMPL.get(uid)
     if cid:
         c = _get_contest(cid)
@@ -987,7 +940,6 @@ async def gw_add_text_handler(client: Client, message: Message):
         )
         raise StopPropagation
 
-    # 4) Kanal ulash
     cid = _PENDING_CHANNEL.get(uid)
     if cid:
         c = _get_contest(cid)
@@ -1150,7 +1102,6 @@ async def gw_channel_cb(client: Client, cq: CallbackQuery):
 
 
 async def _finish_contest(c: dict):
-    """Konkursni yakunlaydi: g'olibni aniqlaydi va holatni yopadi."""
     if c.get("status") == "ended":
         return None
 
@@ -1198,7 +1149,6 @@ async def gw_end_cb(client: Client, cq: CallbackQuery):
 
 
 async def _publish_final_results(client: Client, orig_msg, c: dict, winner: dict | None):
-    """Konkurs yakunlandi, natijalar ro'yxati kanalga + panelga xabar sifatida."""
     parts = list(c.get("participants", {}).items())
     key = "points" if c["ctype"] == "battle" else "votes"
     parts.sort(key=lambda kv: kv[1].get(key, 0), reverse=True)
@@ -1282,10 +1232,6 @@ async def gw_cancel_cb(client: Client, cq: CallbackQuery):
     await cq.answer("❌ Bekor qilindi")
 
 
-# ---------------------------------------------------------------------------
-# BATTLE — polling orqali reaksiya/komment ballarini hisoblash
-# ---------------------------------------------------------------------------
-
 def _start_battle_polling(c: dict):
     cid = str(c["id"])
     if cid in _poll_tasks:
@@ -1309,7 +1255,6 @@ def _reaction_counts(message):
 
 
 async def _count_comments(uc, channel_id: int, message_id: int, me_id: int) -> int:
-    """Ishtirokchi postiga yozilgan UNIKAL kommenterlar soni (discussion replies orqali)."""
     from feature_flags import get_bot_setting
     global_ch = await get_bot_setting("gw_force_channel", "")
     unique = set()
@@ -1370,7 +1315,6 @@ async def _battle_poll_tick(c: dict):
             p["points"] = points
             changed = True
 
-            # Post matnini kanalda yangilash
             try:
                 new_text = _render_template(
                     c.get("template", DEFAULT_TEMPLATE),
@@ -1406,13 +1350,9 @@ async def _battle_poll_loop(c: dict):
     finally:
         _poll_tasks.pop(cid, None)
 
-# ---------------------------------------------------------------------------
-# ODDIY — ovoz berish (taklif havolasi orqali)
-# ---------------------------------------------------------------------------
 
 @Client.on_message(filters.command("start") & filters.private, group=-2)
 async def giveaway_payload_start(client: Client, message: Message):
-    """/start payload — 'giveaway' (wizard) va 'vt_...' (ovoz) ni ishlaydi."""
     parts = (message.text or "").split()
     if len(parts) < 2:
         raise ContinuePropagation
@@ -1434,7 +1374,6 @@ async def giveaway_payload_start(client: Client, message: Message):
 
 
 async def _process_vote(client: Client, message: Message, contest_id, seq: int):
-    """ODDIY konkursda ovoz berish."""
     voter = message.from_user
     c = _get_contest(contest_id)
 
@@ -1541,10 +1480,6 @@ async def gw_recheck_vote_cb(client: Client, cq: CallbackQuery):
     await _execute_vote(client, cq.from_user, cq.message, cid, seq)
 
 
-# ---------------------------------------------------------------------------
-# Admin — Konkurs majburiy obuna kanali boshqaruvi
-# ---------------------------------------------------------------------------
-
 @Client.on_callback_query(filters.regex("^admin_gw_force_sub$"))
 async def admin_gw_force_sub_cb(client: Client, cq: CallbackQuery):
     if not is_bot_admin(cq.from_user.id):
@@ -1638,10 +1573,6 @@ async def giveaway_comment_check_handler(client: Client, message: Message):
             pass
 
 
-# ---------------------------------------------------------------------------
-# Bot qayta ishga tushganda va avto-yakunlash taymerlari
-# ---------------------------------------------------------------------------
-
 async def _resume_polling_on_startup():
     await asyncio.sleep(5)
     for c in _contests.values():
@@ -1655,7 +1586,6 @@ async def _resume_polling_on_startup():
 
 
 async def _auto_end_monitor_loop():
-    """Vaqti tugagan active konkurslarni avtomatik yakunlaydi."""
     await asyncio.sleep(10)
     while True:
         try:

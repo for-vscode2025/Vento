@@ -25,7 +25,6 @@ CHAT_STATE_SEARCHING_USER = "chat_searching_user"
 
 
 async def get_chat_keyboard(uid: int) -> ReplyKeyboardMarkup:
-    """Chat menyusi tugmalari"""
     unread = await get_unread_chat_count(uid)
     badge = f" ({unread})" if unread > 0 else ""
     
@@ -36,7 +35,6 @@ async def get_chat_keyboard(uid: int) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 async def format_timestamp(ts: int) -> str:
-    """Timestampni formatlash"""
     import datetime
     dt = datetime.datetime.fromtimestamp(ts)
     return dt.strftime("%H:%M · %d.%m.%Y")
@@ -44,7 +42,6 @@ async def format_timestamp(ts: int) -> str:
 
 @Client.on_callback_query(filters.regex("^menu_chat$"))
 async def menu_chat_callback(client: Client, cq: CallbackQuery):
-    """Chat menyusi callback"""
     from feature_flags import gate_feature
     uid = cq.from_user.id
     if not await gate_feature(cq, "chat"):
@@ -74,7 +71,6 @@ async def menu_chat_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_accept_terms$"))
 async def chat_accept_terms_callback(client: Client, cq: CallbackQuery):
-    """Chat shartlariga rozilik"""
     uid = cq.from_user.id
     
     await accept_chat_terms(uid)
@@ -84,7 +80,6 @@ async def chat_accept_terms_callback(client: Client, cq: CallbackQuery):
 
 
 async def show_chats_list(client: Client, message: Message, uid: int):
-    """Chatlar ro'yxatini ko'rsatish"""
     chats = await get_chat_history(uid)
     
     if not chats:
@@ -100,7 +95,7 @@ async def show_chats_list(client: Client, message: Message, uid: int):
         return
     
     keyboard = []
-    for chat in chats[:10]:  # Show first 10 chats
+    for chat in chats[:10]:
         other_id = chat["other_user_id"]
         other_user = await get_known_user(other_id)
         if other_user:
@@ -122,7 +117,6 @@ async def show_chats_list(client: Client, message: Message, uid: int):
 
 @Client.on_callback_query(filters.regex("^chat_new_search$"))
 async def chat_new_search_callback(client: Client, cq: CallbackQuery):
-    """Yangi chat boshlash - user ID yoki username kiritish"""
     uid = cq.from_user.id
     user_states[uid] = CHAT_STATE_SEARCHING_USER
     
@@ -139,7 +133,6 @@ async def chat_new_search_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_back$"))
 async def chat_back_callback(client: Client, cq: CallbackQuery):
-    """Chat menyusiga qaytish"""
     uid = cq.from_user.id
     user_states.pop(uid, None)
 
@@ -148,7 +141,6 @@ async def chat_back_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_blocked_list$"))
 async def chat_blocked_list_callback(client: Client, cq: CallbackQuery):
-    """Bloklangan foydalanuvchilar ro'yxati"""
     uid = cq.from_user.id
     blocked_users = await get_blocked_users(uid)
 
@@ -184,7 +176,6 @@ async def chat_blocked_list_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_unblock_(\\d+)$"))
 async def chat_unblock_callback(client: Client, cq: CallbackQuery):
-    """Blokni olib tashlash"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     blocked_id = int(match[2])
@@ -197,7 +188,6 @@ async def chat_unblock_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_open_(\\d+)$"))
 async def chat_open_callback(client: Client, cq: CallbackQuery):
-    """Chatni ochish va xabalarni ko'rsatish"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -215,7 +205,6 @@ async def chat_open_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 async def show_chat_messages(client: Client, message: Message, uid: int, other_id: int):
-    """Chat xabarlarni ko'rsatish"""
     messages = await get_chat_history(uid, other_id, limit=50)
 
     is_first_message = not await has_chat_before(other_id, uid) and messages
@@ -255,7 +244,6 @@ async def show_chat_messages(client: Client, message: Message, uid: int, other_i
 
 @Client.on_callback_query(filters.regex("^chat_send_(\\d+)$"))
 async def chat_send_callback(client: Client, cq: CallbackQuery):
-    """Xabar yuborish - matn kiritish"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -274,7 +262,6 @@ async def chat_send_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_back_to_chat$"))
 async def chat_back_to_chat_callback(client: Client, cq: CallbackQuery):
-    """Chatga qaytish"""
     uid = cq.from_user.id
     other_id = user_states.get(f"{uid}_current_chat")
     
@@ -289,7 +276,6 @@ async def chat_back_to_chat_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_settings_(\\d+)$"))
 async def chat_settings_callback(client: Client, cq: CallbackQuery):
-    """Chat sozlamalari"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -315,7 +301,6 @@ async def chat_settings_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_delete_(\\d+)$"))
 async def chat_delete_callback(client: Client, cq: CallbackQuery):
-    """Chatni o'chirish"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -333,7 +318,6 @@ async def chat_delete_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_delete_confirm_(\\d+)$"))
 async def chat_delete_confirm_callback(client: Client, cq: CallbackQuery):
-    """Chatni o'chirishni tasdiqlash"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -350,7 +334,6 @@ async def chat_delete_confirm_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_block_(\\d+)$"))
 async def chat_block_callback(client: Client, cq: CallbackQuery):
-    """Blok/blokni ochish"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -366,7 +349,6 @@ async def chat_block_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^chat_mute_(\\d+)$"))
 async def chat_mute_callback(client: Client, cq: CallbackQuery):
-    """Mute/unmute"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     other_id = int(match[2])
@@ -383,7 +365,6 @@ async def chat_mute_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & filters.text & ~filters.command(["start"]), group=-11)
 async def chat_message_handler(client: Client, message: Message):
-    """Chat xabarlarni qabul qilish"""
     from config import user_states
     from pyrogram import ContinuePropagation
     
@@ -405,7 +386,7 @@ async def chat_message_handler(client: Client, message: Message):
             input_text = message.text.strip()
             
             if input_text.startswith("@"):
-                username = input_text[1:]  # Remove @ symbol
+                username = input_text[1:]
                 
                 from database import search_users
                 found_ids = await search_users(username)
@@ -484,7 +465,7 @@ async def chat_message_handler(client: Client, message: Message):
                     [InlineKeyboardButton("🔙 Chatlar ro'yxati", callback_data="chat_back")]
                 ])
             )
-            return  # Successfully processed, stop propagation
+            return
         except ValueError:
             await message.reply_text(
                 "❌ Noto'g'ri format.\n"
@@ -494,7 +475,7 @@ async def chat_message_handler(client: Client, message: Message):
                     [InlineKeyboardButton("❌ Bekor qilish", callback_data="chat_back")]
                 ])
             )
-            return  # Successfully processed error, stop propagation
+            return
     
     elif state == CHAT_STATE_SENDING_MESSAGE:
         other_id = user_states.get(f"{uid}_current_chat")
@@ -540,14 +521,13 @@ async def chat_message_handler(client: Client, message: Message):
             except:
                 pass
         
-        return  # Successfully processed, stop propagation
+        return
     
-    raise ContinuePropagation  # Not in chat state, let other handlers process
+    raise ContinuePropagation
 
 
 @Client.on_callback_query(filters.regex(r"^chat_invite_(\d+)$"))
 async def chat_invite_callback(client: Client, cq: CallbackQuery):
-    """Taklif havolasini yuborish (ID orqali)"""
     uid = cq.from_user.id
     match = cq.data.split("_")
     target_id = match[2]
@@ -572,9 +552,8 @@ async def chat_invite_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^chat_invite_username_(.+)$"))
 async def chat_invite_username_callback(client: Client, cq: CallbackQuery):
-    """Taklif havolasini yuborish (username orqali)"""
     uid = cq.from_user.id
-    match = cq.data.split("_", 3)  # Split into: chat_invite_username_<username>
+    match = cq.data.split("_", 3)
     username = match[3]
     
     invitation_text = (
@@ -598,16 +577,13 @@ async def chat_invite_username_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^owner_chat_monitor$"))
 async def owner_chat_monitor_callback(client: Client, cq: CallbackQuery):
-    """Owner uchun barcha chatlarni ko'rish"""
     import time
     start_time = time.time()
-    logger.info("[DIAG] HANDLER_START: handler=owner_chat_monitor_callback callback_data=%s", cq.data)
     
     try:
         uid = cq.from_user.id
         
         if not is_owner(uid):
-            logger.info("[DIAG] OWNER_CHECK_FAILED: user_id=%d", uid)
             await cq.answer("⛔️ Sizda huquq yo'q!", show_alert=True)
             return
         
@@ -624,7 +600,6 @@ async def owner_chat_monitor_callback(client: Client, cq: CallbackQuery):
             await cq.answer()
             
             duration_ms = (time.time() - start_time) * 1000
-            logger.info("[DIAG] HANDLER_END: handler=owner_chat_monitor_callback duration_ms=%.2f (no chats)", duration_ms)
             return
         
         keyboard = []
@@ -650,17 +625,14 @@ async def owner_chat_monitor_callback(client: Client, cq: CallbackQuery):
         await cq.answer()
         
         duration_ms = (time.time() - start_time) * 1000
-        logger.info("[DIAG] HANDLER_END: handler=owner_chat_monitor_callback duration_ms=%.2f", duration_ms)
         if duration_ms > 2000:
-            logger.warning("[DIAG] HANDLER_SLOW: handler=owner_chat_monitor_callback duration_ms=%.2f", duration_ms)
+            logger.warning("HANDLER_SLOW: handler=owner_chat_monitor_callback duration_ms=%.2f", duration_ms)
     except Exception as e:
         duration_ms = (time.time() - start_time) * 1000
-        logger.error("[DIAG] HANDLER_ERROR: handler=owner_chat_monitor_callback duration_ms=%.2f error=%s", duration_ms, e, exc_info=True)
         raise
 
 @Client.on_callback_query(filters.regex("^owner_view_chat_(\\d+)_(\\d+)$"))
 async def owner_view_chat_callback(client: Client, cq: CallbackQuery):
-    """Owner uchun ma'lum chatni ko'rish"""
     uid = cq.from_user.id
     
     if not is_owner(uid):

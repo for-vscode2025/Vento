@@ -1,6 +1,3 @@
-"""
-Login State Machine - User authentication state management
-"""
 import asyncio
 from enum import Enum
 from typing import Optional, Dict, Any
@@ -8,7 +5,6 @@ from dataclasses import dataclass
 
 
 class LoginState(Enum):
-    """Login process states"""
     IDLE = "idle"
     WAITING_PHONE = "waiting_for_phone"
     WAITING_CODE = "waiting_for_code"
@@ -21,11 +17,10 @@ class LoginState(Enum):
 
 @dataclass
 class LoginSession:
-    """Login session data"""
     user_id: int
     state: LoginState
     phone: Optional[str] = None
-    client: Optional[Any] = None  # Pyrogram client
+    client: Optional[Any] = None
     phone_code_hash: Optional[str] = None
     created_at: float = 0
     updated_at: float = 0
@@ -47,7 +42,6 @@ class LoginSession:
 
 
 class LoginStateManager:
-    """Manages login states and sessions"""
     
     VALID_TRANSITIONS = {
         LoginState.IDLE: [LoginState.WAITING_PHONE],
@@ -63,11 +57,10 @@ class LoginStateManager:
     def __init__(self):
         self._sessions: Dict[int, LoginSession] = {}
         self._lock = asyncio.Lock()
-        self._session_timeout = 600  # 10 minutes
-        self._resend_cooldown = 20  # seconds
+        self._session_timeout = 600
+        self._resend_cooldown = 20
     
     async def create_session(self, user_id: int) -> LoginSession:
-        """Create new login session"""
         async with self._lock:
             session = LoginSession(
                 user_id=user_id,
@@ -77,7 +70,6 @@ class LoginStateManager:
             return session
     
     async def get_session(self, user_id: int) -> Optional[LoginSession]:
-        """Get user's login session without recursively acquiring the same lock."""
         import time
         expired_client = None
         async with self._lock:
@@ -96,23 +88,19 @@ class LoginStateManager:
         return session
 
     async def update_state(self, user_id: int, new_state: LoginState, **kwargs) -> bool:
-        """Update session state with validation"""
         async with self._lock:
             session = self._sessions.get(user_id)
             if not session:
                 return False
             
-            # Validate transition
             current_state = session.state
             if new_state not in self.VALID_TRANSITIONS.get(current_state, []):
                 return False
             
-            # Update state
             session.state = new_state
             import time
             session.updated_at = time.time()
             
-            # Update additional data
             for key, value in kwargs.items():
                 if hasattr(session, key):
                     setattr(session, key, value)
@@ -120,7 +108,6 @@ class LoginStateManager:
             return True
     
     async def cleanup_session(self, user_id: int):
-        """Clean up user's login session without holding the state lock during I/O."""
         async with self._lock:
             session = self._sessions.pop(user_id, None)
 
@@ -132,7 +119,6 @@ class LoginStateManager:
                 pass
 
     async def can_resend_code(self, user_id: int) -> tuple[bool, int]:
-        """Atomically check and reserve the adaptive resend cooldown."""
         import time
         async with self._lock:
             session = self._sessions.get(user_id)
@@ -151,7 +137,6 @@ class LoginStateManager:
 
     async def set_resend_cooldown(self, user_id: int, seconds: int, *,
                                   server_timeout: int = 0) -> bool:
-        """Set the effective cooldown after Telegram responds."""
         import time
         seconds = max(0, int(seconds or 0))
         async with self._lock:
@@ -169,7 +154,6 @@ class LoginStateManager:
                                    delivery_method: Optional[str] = None,
                                    next_delivery_method: Optional[str] = None,
                                    server_timeout: int = 0) -> bool:
-        """Store Telegram delivery metadata."""
         async with self._lock:
             session = self._sessions.get(user_id)
             if not session:
@@ -195,16 +179,6 @@ class LoginStateManager:
                                   delivery_method: Optional[str] = None,
                                   next_delivery_method: Optional[str] = None,
                                   server_code_timeout: int = 0) -> LoginSession:
-        """Create-or-recover a WAITING_CODE session.
-
-        RECOVERY PATH — bypasses VALID_TRANSITIONS on purpose. Called only
-        AFTER a verification code has already been delivered by Telegram:
-        losing the bot-side state at that moment would strand the user
-        (code in flight, bot knows nothing — they would see
-        "'NoneType' object has no attribute 'delivery_method'"). This happens
-        when the pre-login session expired (e.g. the user waited longer than
-        _session_timeout before typing the phone) or was cleaned up.
-        """
         import time
         async with self._lock:
             session = self._sessions.get(user_id)
@@ -228,12 +202,10 @@ class LoginStateManager:
             return session
 
     async def get_all_sessions(self) -> Dict[int, LoginSession]:
-        """Get all active sessions"""
         async with self._lock:
             return self._sessions.copy()
     
     async def cleanup_expired_sessions(self):
-        """Clean up expired sessions without recursively acquiring the same lock."""
         import time
         clients = []
         async with self._lock:
@@ -255,10 +227,8 @@ class LoginStateManager:
                 pass
 
     async def get_session_count(self) -> int:
-        """Get count of active sessions"""
         async with self._lock:
             return len(self._sessions)
 
 
-# Global state manager instance
 login_state_manager = LoginStateManager()

@@ -1,9 +1,3 @@
-"""
-Telegram ChatAction engine — status suppression (Hide) model.
-
-ON  = suppress / hide → send ChatAction.CANCEL before dispatch
-OFF = default Telegram behavior → do nothing extra
-"""
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +10,6 @@ from pyrogram.errors import FloodWait
 
 logger = logging.getLogger(__name__)
 
-# (settings_key, UI label)
 FLAT_ACTION_TOGGLES: List[Tuple[str, str, Optional[ChatAction]]] = [
     ("action_status_typing", "Hide Typing", ChatAction.TYPING),
     ("action_status_playing", "Hide Playing game", ChatAction.PLAYING),
@@ -35,12 +28,10 @@ SETTINGS_KEY_ONLINE_STATUS = "privacy_online_status"
 
 
 def is_suppressed(settings: dict, key: str) -> bool:
-    """Return True when Hide/Suppress is ON for a setting."""
     if key == SETTINGS_KEY_MARK_AS_READ:
         if "privacy_hide_read" in settings:
             return bool(settings["privacy_hide_read"])
         if SETTINGS_KEY_MARK_AS_READ in settings:
-            # Legacy inverted: mark_as_read True meant read enabled → hide OFF
             return not bool(settings[SETTINGS_KEY_MARK_AS_READ])
         return bool(settings.get(SETTINGS_KEY_GHOST_READ, False))
     return bool(settings.get(key, False))
@@ -83,7 +74,6 @@ def should_suppress_typing(settings: dict, utag_settings: Optional[dict] = None)
 
 
 class ActionEngine:
-    """Status suppression via explicit CANCEL only — no background loops."""
 
     @staticmethod
     async def cancel_chat_action(client: Client, chat_id: int) -> bool:
@@ -109,7 +99,6 @@ class ActionEngine:
         settings: dict,
         utag_settings: Optional[dict] = None,
     ) -> None:
-        """If any Hide toggle is ON (or UTag typing hidden), send CANCEL once."""
         if any_chat_action_suppressed(settings) or should_suppress_typing(settings, utag_settings):
             await ActionEngine.cancel_chat_action(client, chat_id)
 
@@ -162,11 +151,9 @@ class ActionEngine:
         active_chat_ids: List[int],
         user_id: int,
     ) -> None:
-        """When Hide is turned ON, immediately CANCEL on active chats."""
         targets = list(set(active_chat_ids + [user_id]))
         await ActionEngine.cancel_on_chats(client, targets)
 
 
-# Backward-compatible aliases used elsewhere
 toggle_on = is_suppressed
 flip_toggle = flip_suppression

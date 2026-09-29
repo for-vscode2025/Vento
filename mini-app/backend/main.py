@@ -12,7 +12,6 @@ from db import get_pool, close_pool
 
 @asynccontextmanager
 async def lifespan(app):
-    """App ishga tushganda pool ochish, to'xtaganda yopish."""
     await get_pool()
     yield
     await close_pool()
@@ -20,7 +19,6 @@ async def lifespan(app):
 
 app = FastAPI(title="Vento Mini App API", version="1.0.0", lifespan=lifespan)
 
-# CORS
 allowed_origins_env = os.getenv("VENTO_ALLOWED_ORIGINS", "")
 allowed_origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()] if allowed_origins_env else ["*"]
 

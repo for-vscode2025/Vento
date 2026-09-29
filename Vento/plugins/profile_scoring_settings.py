@@ -1,6 +1,3 @@
-"""
-Profile Scoring Settings - Admin UI for profile analyzer configuration
-"""
 import logging
 from pyrogram import Client, filters
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
@@ -10,40 +7,36 @@ logger = logging.getLogger(__name__)
 
 PROFILE_SCORING_BTN = "🧠 Profile Scoring"
 
-# Check if profile analyzer is available
-try:
-    from profile_analyzer import ProfileAnalyzerConfig
-    PROFILE_ANALYZER_AVAILABLE = True
-except ImportError:
-    PROFILE_ANALYZER_AVAILABLE = False
-    logger.warning("Profile analyzer not available, settings disabled")
+PROFILE_ANALYZER_AVAILABLE = True
+
+
+async def _eco_scoring_allowed() -> bool:
+    try:
+        from eco_mode import heavy_enabled
+        return await heavy_enabled("profile_scoring")
+    except Exception:
+        return True
 
 
 def _status_emoji(enabled: bool) -> str:
-    """Return emoji based on enabled status"""
     return "✅" if enabled else "❌"
 
 
 def _profile_scoring_keyboard(config) -> InlineKeyboardMarkup:
-    """Generate keyboard for profile scoring settings"""
     rows = []
     
-    # Main toggle
     rows.append([InlineKeyboardButton(
         f"Profile Scoring — {_status_emoji(config.enabled)}",
         callback_data="pscore|toggle_main"
     )])
     
-    # Minimum score
     rows.append([InlineKeyboardButton(
         f"Minimum Score: {config.minimum_score}",
         callback_data="pscore|adjust_min_score"
     )])
     
-    # Separator
     rows.append([InlineKeyboardButton("─ Analizatorlar ─", callback_data="pscore|dummy")])
     
-    # Individual analyzers
     analyzers = config.analyzers
     rows.append([InlineKeyboardButton(
         f"Name Analyzer — {_status_emoji(analyzers.get('name', True))}",
@@ -62,7 +55,6 @@ def _profile_scoring_keyboard(config) -> InlineKeyboardMarkup:
         callback_data="pscore|toggle_photo"
     )])
     
-    # Cache settings
     rows.append([InlineKeyboardButton("─ Kesh Boshqaruvi ─", callback_data="pscore|dummy")])
     rows.append([
         InlineKeyboardButton(
@@ -76,14 +68,12 @@ def _profile_scoring_keyboard(config) -> InlineKeyboardMarkup:
     ])
     rows.append([InlineKeyboardButton("🧹 Keshni Tozalash", callback_data="pscore|clear_cache")])
     
-    # Back button
     rows.append([InlineKeyboardButton("🔙 Orqaga", callback_data="menu_main")])
     
     return InlineKeyboardMarkup(rows)
 
 
 def _profile_scoring_text(config) -> str:
-    """Generate text for profile scoring settings"""
     text = "🧠 **Profile Scoring — Profil Tahlili Sozlamalari**\n\n"
     status = "✅ Yoqilgan" if config.enabled else "❌ O'chirilgan"
     text += f"**Tizim holati:** {status}\n"
@@ -110,7 +100,6 @@ def _profile_scoring_text(config) -> str:
 
 @Client.on_message(filters.private & filters.text, group=-8)
 async def profile_scoring_menu_command(client: Client, message: Message):
-    """Handle profile scoring settings menu command"""
     if not message.from_user or (message.text or "").strip() != PROFILE_SCORING_BTN:
         from pyrogram import ContinuePropagation
         raise ContinuePropagation
@@ -125,7 +114,21 @@ async def profile_scoring_menu_command(client: Client, message: Message):
         from pyrogram import StopPropagation
         raise StopPropagation
     
-    config = ProfileAnalyzerConfig.load()
+    if not await _eco_scoring_allowed():
+        await message.reply_text(
+            "🌱 **ECO rejim:** Profile Scoring admin tomonidan o'chirilgan."
+        )
+        from pyrogram import StopPropagation as _SP2
+        raise _SP2
+
+    try:
+        from profile_analyzer import ProfileAnalyzerConfig as _PAC
+    except ImportError:
+        await message.reply_text("⚠️ Profile analyzer system not installed")
+        from pyrogram import StopPropagation as _SP3
+        raise _SP3
+
+    config = _PAC.load()
     await message.reply_text(
         _profile_scoring_text(config),
         reply_markup=_profile_scoring_keyboard(config)
@@ -136,7 +139,6 @@ async def profile_scoring_menu_command(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^pscore\|"))
 async def profile_scoring_callback(client: Client, callback_query: CallbackQuery):
-    """Handle profile scoring settings callbacks"""
     if not await can_manage_scraper(callback_query.from_user.id):
         await callback_query.answer("⛔️ Sizda scraper sozlamalarini boshqarish huquqi yo'q", show_alert=True)
         return
@@ -145,10 +147,18 @@ async def profile_scoring_callback(client: Client, callback_query: CallbackQuery
         await callback_query.answer("⚠️ Profile analyzer system not installed", show_alert=True)
         return
     
+    if not await _eco_scoring_allowed():
+        await callback_query.answer("🌱 ECO: Profile Scoring o'chirilgan", show_alert=True)
+        return
+
     action = callback_query.data.split("|")[1]
     
-    # Load current persistent config
-    config = ProfileAnalyzerConfig.load()
+    try:
+        from profile_analyzer import ProfileAnalyzerConfig as _PAC2
+    except ImportError:
+        await callback_query.answer("⚠️ Profile analyzer system not installed", show_alert=True)
+        return
+    config = _PAC2.load()
     
     if action == "toggle_main":
         config.enabled = not config.enabled
@@ -156,8 +166,7 @@ async def profile_scoring_callback(client: Client, callback_query: CallbackQuery
         await callback_query.answer(f"Profile Scoring {status}")
     
     elif action == "adjust_min_score":
-        # Simple increment/decrement for minimum score
-        config.minimum_score = (config.minimum_score % 4) + 1  # Cycle 1-4
+        config.minimum_score = (config.minimum_score % 4) + 1
         await callback_query.answer(f"Min score: {config.minimum_score}")
     
     elif action == "toggle_name":
@@ -229,10 +238,8 @@ async def profile_scoring_callback(client: Client, callback_query: CallbackQuery
         await callback_query.answer("Noma'lum amal")
         return
     
-    # Save persistent config
     config.save()
     
-    # Update UI
     await callback_query.message.edit_text(
         _profile_scoring_text(config),
         reply_markup=_profile_scoring_keyboard(config)

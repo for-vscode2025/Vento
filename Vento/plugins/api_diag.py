@@ -1,13 +1,3 @@
-"""
-Admin API diagnostics plugin.
-
-Helps diagnose "kod kelmadi" (code not delivered) issues:
-  /apidiag          - show per-credential sendCode volume of the API pool
-  /apitest <phone>  - perform a REAL sendCode through the login system and
-                      report which api pair was used and which delivery
-                      method Telegram chose. No login is completed; the
-                      pending session is cleaned up immediately.
-"""
 from pyrogram import Client, filters
 from pyrogram.types import Message
 from config import is_admin
@@ -102,7 +92,7 @@ async def api_test_command(client: Client, message: Message):
     auth = login_service.auth_manager
 
     try:
-        test_uid = uid  # pending session keyed by admin id; never completed
+        test_uid = uid
         client_obj, phone_code_hash, meta = await auth.send_code(
             test_uid, phone, force_sms=force_sms, pair_index=pair_index
         )
@@ -112,7 +102,6 @@ async def api_test_command(client: Client, message: Message):
         server_timeout = meta.get("server_timeout", 0)
         api_id = meta.get("api_id", "?")
 
-        # Clean up the test session immediately (no login is completed)
         try:
             if client_obj and client_obj.is_connected:
                 await client_obj.disconnect()

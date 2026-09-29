@@ -8,32 +8,37 @@ import os
 import asyncio
 import time
 import re
+import logging
 from session_manager import get_user_client
 import gender_guesser.detector as gender
 
-# Gender detector initialization
+logger = logging.getLogger(__name__)
+
 d = gender.Detector(case_sensitive=False)
 
-# Profile analyzer integration
 try:
-    from profile_analyzer import ProfileAnalyzer, ProfileAnalyzerConfig
     PROFILE_ANALYZER_AVAILABLE = True
-    # Initialize global profile analyzer instance
     _profile_analyzer = None
     _profile_analyzer_lock = asyncio.Lock()
-except ImportError:
+except Exception:
     PROFILE_ANALYZER_AVAILABLE = False
     _profile_analyzer = None
 
 
 async def get_profile_analyzer():
-    """Global profile analyzer obyektini olish yoki yaratish."""
     global _profile_analyzer
+    try:
+        from eco_mode import heavy_enabled
+        if not await heavy_enabled("profile_scoring"):
+            return None
+    except Exception:
+        pass
     if not PROFILE_ANALYZER_AVAILABLE:
         return None
     
     async with _profile_analyzer_lock:
         if _profile_analyzer is None:
+            from profile_analyzer import ProfileAnalyzer, ProfileAnalyzerConfig
             config = ProfileAnalyzerConfig.from_env()
             _profile_analyzer = ProfileAnalyzer(config)
         return _profile_analyzer
@@ -76,7 +81,6 @@ def parse_group_identifier(text: str) -> str:
     return text
 
 def is_likely_girl(first_name: str) -> bool:
-    """Ismni qiz ekanligini aniqlash uchun bir qancha metodlardan foydalanadi."""
     if not first_name:
         return False
     
@@ -87,45 +91,35 @@ def is_likely_girl(first_name: str) -> bool:
         
     first_word = words[0]
     
-    # 1. Check Uzbek female name list
     if first_word in GIRL_NAMES:
         return True
         
-    # 2. Check Uzbek female suffixes
     female_suffixes = ("xon", "bonu", "niso", "bibi", "begim", "oy", "goy")
     if first_word.endswith(female_suffixes):
         return True
         
-    # 3. Use AI/ML model for gender detection
     try:
         detected_gender = d.get_gender(first_word)
-        # Consider 'female' or 'mostly_female' as female
         if detected_gender in ('female', 'mostly_female'):
             return True
-        # Consider 'male' or 'mostly_male' as male
         if detected_gender in ('male', 'mostly_male'):
             return False
     except:
         pass
         
-    # 4. Check Uzbek female prefixes
     if first_word.startswith(("gul", "moh", "oy")):
         return True
         
-    # 5. Check Russian female suffixes
     if first_word.endswith(("ova", "eva", "ina", "aya", "skaya")):
         return True
         
-    # 6. Check male suffixes (definitely male if present)
     male_suffixes = ("bek", "jon", "boy", "mirzo", "ali", "xoja", "xuja", "iddin", "ulla", "ovich", "evich")
     if first_word.endswith(male_suffixes):
         return False
         
-    # 7. If model returns 'andy' (ambiguous), do additional checks
     try:
         detected_gender = d.get_gender(first_word)
         if detected_gender == 'andy':
-            # Additional Uzbek rules
             if first_word.startswith(("gul", "moh", "oy", "nur")):
                 return True
     except:
@@ -151,7 +145,6 @@ SCRAPER_TYPE_ERROR_TEXT = (
 
 
 def friendly_scrape_error(e: Exception) -> str:
-    """Telegram xatolarini tushunarli xabarlarga aylantirish"""
     s = str(e).upper()
     if "CHAT_ADMIN_REQUIRED" in s or "ADMIN_REQUIRED" in s:
         return (
@@ -171,13 +164,7 @@ def friendly_scrape_error(e: Exception) -> str:
 
 
 async def check_scrape_target(user_client: Client, chat, user_id: int):
-    """Check if the scrape target is a valid group/channel and if user has permissions.
-
-    Returns error message for user if something is wrong,
-    None if everything is okay.
-    """
     if chat.type == ChatType.CHANNEL:
-        # Channel: member list only visible to admins
         try:
             me = await user_client.get_chat_member(chat.id, user_id)
             if me.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
@@ -193,15 +180,6 @@ async def check_scrape_target(user_client: Client, chat, user_id: int):
 
 
 async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, client: Client, use_profile_scoring: bool = False):
-    """Tezkor scrape — a'zolar ro'yxati orqali yig'ish.
-    
-    Args:
-        user_id: Scrape qilayotgan foydalanuvchi ID
-        target: Scrape qilinadigan chat ID
-        status_msg: Yangilanuvchi status xabari
-        client: Pyrogram client
-        use_profile_scoring: Profile score bo'yicha filtrlash
-    """
     stop_key = f"scraper_{user_id}_{int(time.time())}"
     stop_flags[stop_key] = False
     
@@ -219,10 +197,9 @@ async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, cl
             await add_scraped_group(group_id, group_title, int(time.time()), owner_id=user_id)
 
         count = 0
-        filtered_count = 0  # Count of users filtered by profile scoring
+        filtered_count = 0
         batch = []
         
-        # Get profile analyzer if scoring is enabled
         profile_analyzer = None
         if use_profile_scoring and PROFILE_ANALYZER_AVAILABLE:
             profile_analyzer = await get_profile_analyzer()
@@ -235,7 +212,6 @@ async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, cl
             if not member.user.username:
                 continue
 
-            # Apply profile scoring filter if enabled
             if use_profile_scoring and profile_analyzer:
                 try:
                     analysis = await profile_analyzer.analyze(member.user, user_client)
@@ -243,7 +219,6 @@ async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, cl
                         filtered_count += 1
                         continue
                 except Exception as e:
-                    # If analysis fails, include the user anyway (graceful degradation)
                     logger.warning(f"Profile analysis failed for user {member.user.id}: {e}")
 
             batch.append((
@@ -280,7 +255,6 @@ async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, cl
 
         stop_flags.pop(stop_key, None)
         
-        # Activity tracking - log scraper statistics
         try:
             from database import record_scraper_activity
             await record_scraper_activity(user_id, count)
@@ -314,7 +288,6 @@ async def execute_fast_scrape(user_id: int, target: int, status_msg: Message, cl
         return False
 
 async def execute_msg_scrape(user_id: int, target: int, msg_limit: int, status_msg: Message, client: Client):
-    """Habarlar orqali scrape — chat tarixidan faol foydalanvchilarni yig'ish."""
     stop_key = f"scraper_{user_id}_{int(time.time())}"
     stop_flags[stop_key] = False
     
@@ -385,7 +358,6 @@ async def execute_msg_scrape(user_id: int, target: int, msg_limit: int, status_m
 
         stop_flags.pop(stop_key, None)
         
-        # Activity tracking - scraper statistikasini yozib qo'yish
         try:
             from database import record_scraper_activity
             await record_scraper_activity(user_id, count)
@@ -446,10 +418,10 @@ async def scraper_start(client: Client, callback_query: CallbackQuery):
 
 _scraper_targets = {}
 
-active_scraper_processes = {}  # stop_key -> {"user_id": int, "target": int, "status_msg": Message}
+active_scraper_processes = {}
 
-MAX_CONCURRENT_SCRAPERS = 5  # Butun bot uchun maksimal parallel scraper
-MAX_SCRAPER_PER_USER = 2  # Har bir user uchun maksimal parallel scraper
+MAX_CONCURRENT_SCRAPERS = 5
+MAX_SCRAPER_PER_USER = 2
 
 @Client.on_message(filters.private & filters.text)
 async def scraper_link_handler(client: Client, message: Message):
@@ -461,8 +433,8 @@ async def scraper_link_handler(client: Client, message: Message):
 
     target_input = parse_group_identifier(message.text)
     is_invite = (
-        target_input.startswith("+")          # +hash
-        or "joinchat/" in message.text         # t.me/joinchat/...
+        target_input.startswith("+")
+        or "joinchat/" in message.text
     )
 
     try:
@@ -540,7 +512,6 @@ async def scrape_fast_callback(client: Client, callback_query: CallbackQuery):
     
     target = target_data["target"]
     
-    # Check if profile scoring is enabled
     use_profile_scoring = False
     if PROFILE_ANALYZER_AVAILABLE:
         try:
@@ -551,7 +522,6 @@ async def scrape_fast_callback(client: Client, callback_query: CallbackQuery):
             logger.warning(f"Failed to check profile analyzer: {e}")
     
     async def scraper_callback(data):
-        """Queue processor tomonidan chaqiriladigan callback"""
         from config import bot_client
         status_text = "⚡ **Tezkor scrape boshlandi...**\n\n"
         if use_profile_scoring:
@@ -567,7 +537,7 @@ async def scrape_fast_callback(client: Client, callback_query: CallbackQuery):
         )
         await execute_fast_scrape(user_id, data["target"], msg, client, use_profile_scoring)
     
-    operation_size = "medium"  # Oddiy scraper - medium size
+    operation_size = "medium"
     
     queued = await queue_manager.add_to_queue(
         user_id=user_id,
@@ -663,7 +633,7 @@ async def scrape_msg_count_handler(client: Client, message: Message):
     target = target_data["target"]
 
     if not message.text.strip().isdigit():
-        _scraper_targets[user_id] = target_data  # qayta saqlaymiz
+        _scraper_targets[user_id] = target_data
         await message.reply_text(
             "❌ Faqat raqam kiriting!\n"
             "Masalan: `500`, `1000`, `5000`"
@@ -1026,13 +996,11 @@ async def add_to_baza_handler(client: Client, message: Message):
 
 @Client.on_message(filters.private & filters.contact, group=-10)
 async def add_contact_to_baza_handler(client: Client, message: Message):
-    """Foydalanuvchi kontakt yuborsa, avvalgi bazaga qo'shish imkonini beradi."""
     from config import user_states
     from login_system import LoginState
     user_id = message.from_user.id
     contact = message.contact
     
-    # If user sends their OWN contact or is in any login state, do NOT intercept contact!
     st = user_states.get(user_id)
     st_val = st.value if hasattr(st, "value") else str(st or "")
     if (contact and contact.user_id == user_id) or st_val in ("waiting_for_phone", "waiting_for_code", "waiting_for_password", "waiting_for_admin_approval"):
@@ -1052,7 +1020,6 @@ async def add_contact_to_baza_handler(client: Client, message: Message):
         await message.reply_text("Oldin akkauntingizni ulang!")
         return
     
-    # Baza ID so'rash
     await message.reply_text(
         f"📞 `{contact.phone_number}` raqamli foydalanuvchi bazaga qo'shilishi uchun Baza ID kiriting.\\n"
         f"Masalan: `GR1234567890`",
@@ -1061,7 +1028,6 @@ async def add_contact_to_baza_handler(client: Client, message: Message):
         ])
     )
     user_states[user_id] = f"waiting_baza_for_contact_{contact.user_id}"
-
 
 
 @Client.on_callback_query(filters.regex(r"^stop_scraper_(.+)$"))

@@ -1,4 +1,3 @@
-"""Yuz aniqlash: OpenCV DNN (res10 SSD) + Haar cascade zaxira."""
 import logging
 import threading
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class FaceBox:
-    """Aniqlangan yuz to'rtburchagi (piksel koordinatalari)."""
     x1: int
     y1: int
     x2: int
@@ -33,7 +31,6 @@ class FaceBox:
         return self.width * self.height
 
     def expand(self, img_w: int, img_h: int, pad: float = 0.25) -> "FaceBox":
-        """Yuz atrofidan kontekst qo'shib kengaytirish (klassifikator uchun)."""
         px = int(self.width * pad)
         py = int(self.height * pad)
         return FaceBox(
@@ -46,11 +43,6 @@ class FaceBox:
 
 
 class FaceDetector:
-    """Yuz detektori.
-
-    Asosiy: OpenCV DNN res10 SSD (aniq, ~30-130 ms).
-    Zaxira: Haar cascade (opencv bilan birga keladi, model fayl kerak emas).
-    """
 
     def __init__(self, conf_threshold: float = 0.5, min_size: int = 24, allow_download: bool = None):
         self.conf_threshold = float(conf_threshold)
@@ -72,7 +64,6 @@ class FaceDetector:
                 logger.warning("DNN yuz detektori yuklanmadi: %s", e)
                 self._net = None
 
-        # Haar zaxira (har doim mavjud)
         try:
             base = cv2.data.haarcascades
             self._haar_face = cv2.CascadeClassifier(base + "haarcascade_frontalface_default.xml")
@@ -89,7 +80,6 @@ class FaceDetector:
         )
 
     def detect(self, bgr_image: np.ndarray, max_faces: int = 5) -> list:
-        """Rasmdagi yuzlarni aniqlaydi (ishonch bo'yicha kamayish tartibida)."""
         if bgr_image is None or bgr_image.size == 0:
             return []
 

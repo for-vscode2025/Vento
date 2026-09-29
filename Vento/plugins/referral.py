@@ -1,11 +1,3 @@
-"""
-Referral (taklif) tizimi — foydalanuvchilar botga do'stlarini taklif qiladi
-va bepul obuna kunlarini yutib oladi.
-
-Bonuslar (database.py da konstanta):
-    REFERRAL_BONUS_REGISTRATION_DAYS = 1  — taklif qilingan user /start qilganda
-    REFERRAL_BONUS_PAYMENT_DAYS      = 3  — taklif qilingan user obuna sotib olganda
-"""
 from urllib.parse import quote
 
 from pyrogram import Client
@@ -19,7 +11,6 @@ SHARE_TEXT = "🚀 Vento Bot — Telegram uchun eng qulay ish vositasi. Sinab ko
 
 
 async def handle_referral_menu(client: Client, message: Message):
-    """'👥 Takliflar' tugmasi bosilganda referral ekranni ko'rsatish."""
     uid = message.from_user.id
 
     from feature_flags import is_referral_enabled

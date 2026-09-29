@@ -18,7 +18,6 @@ def _is_admin(uid: int) -> bool:
     return is_admin(uid)
 
 def _has_session(uid: int) -> bool:
-    """Multi-account: har qanday slotda session fayl bo'lsa True."""
     try:
         from session_manager import has_active_sessions
         return has_active_sessions(uid)
@@ -37,7 +36,6 @@ async def get_main_keyboard(uid: int) -> ReplyKeyboardMarkup:
     acc  = await _has_access(uid)
     adm  = _is_admin(uid)
 
-    # Referral tizimi admin tomonidan o'chirilgan bo'lsa tugma ko'rinmaydi
     try:
         from feature_flags import is_referral_enabled
         referral_on = await is_referral_enabled()
@@ -55,7 +53,6 @@ async def get_main_keyboard(uid: int) -> ReplyKeyboardMarkup:
             [KeyboardButton("🎁 Konkurs"),   KeyboardButton("📊 Darajamni ko'rish")],
         ]
         if adm:
-            # Check if profile analyzer is available
             try:
                 from profile_scoring_settings import PROFILE_SCORING_BTN
                 profile_scoring_available = True
@@ -128,7 +125,6 @@ async def state_cleaner(client: Client, message: Message):
     current_state = user_states.get(uid)
     logger.debug(f"[DIAG_STATE_CLEANER] User {uid}, text={txt[:30]}, state={current_state}")
     
-    # If user sends a command (like /start) or a menu button, force-reset states to prevent getting trapped
     if txt.startswith("/") or txt in _MENU_TEXTS:
         user_states.pop(uid, None)
         try:
@@ -139,7 +135,6 @@ async def state_cleaner(client: Client, message: Message):
             pass
         raise ContinuePropagation
     
-    # Don't interfere with login states for normal text - let login handlers handle them
     if current_state in ["waiting_for_phone", "waiting_for_code", "waiting_for_password", "waiting_for_admin_approval"]:
         raise ContinuePropagation
     if current_state in ["waiting_contact_subject", "waiting_contact_message", "chat_viewing_chats", "chat_viewing_messages", "chat_sending_message", "chat_searching_user", "group_search_state"]:
@@ -158,9 +153,11 @@ async def start_handler(client: Client, message: Message):
         name = message.from_user.first_name
         logger.info(f"[START_TRACE] STEP2: Got uid={uid}, name={name}")
 
-        # Referral deep-link capture: /start ref_<referrer_id>
-        # Runs before auth checks so the invite is recorded even when the
-        # invitee is still unauthenticated / pending approval.
+        try:
+            login_service.session_manager.clear_add_slot(uid)
+        except Exception:
+            pass
+
         try:
             from feature_flags import is_referral_enabled
             referral_on = await is_referral_enabled()
@@ -187,45 +184,30 @@ async def start_handler(client: Client, message: Message):
         except Exception as e:
             logger.warning(f"Referral capture failed for {uid}: {e}")
 
-        # MAJBURIY KANAL OBUNASI GATE - har qanday /start da, login/approvaldan oldin
-        # Force join yoqilgan bo'lsa, user kanal(lar)ga a'zo bo'lmaguncha
-        # keyingi oqimga (login, menyu, h.k.) o'tkazilmaydi.
         try:
             from plugins.force_join import enforce_force_join
             _fj_ok = await enforce_force_join(client, message)
             logger.info(f"[START_TRACE] STEP2b result: force_join_ok={_fj_ok}")
             if not _fj_ok:
                 logger.info("[START_TRACE] STEP2b: Force join gate blocked, returning")
-                # user_states'ni tozalamaymiz — user kanalga a'zo bo'lib qaytganda ochiq ekrandan davom etadi
                 return
         except Exception as e:
             logger.warning(f"Force join gate failed for {uid}: {e}. Proceeding without it.")
 
-        # MANDATORY: Database-driven authentication check - MUST be first check
-        # DB is_active is the ONLY source of truth for authentication status
-        # Disk .session files MUST NEVER determine authentication state
         from database_adapter import LoginDatabaseAdapter
         from login_system import LoginState
         logger.info("[START_TRACE] STEP3: Imports done")
         
-        # STRICT DB AUTH GUARD: Check if user is authenticated in database
         logger.info("[START_TRACE] STEP4: About to call get_user_active_status")
         is_db_active = await LoginDatabaseAdapter.get_user_active_status(uid)
         logger.info(f"[START_TRACE] STEP5: get_user_active_status returned={is_db_active}")
         
-        # CRITICAL: If is_active == 0, user is NOT authenticated regardless of disk files
         if not is_db_active:
             logger.info("[START_TRACE] STEP6: User not authenticated, showing login screen")
-            # PENDING APPROVAL GUARD: If the user already completed a Telegram login
-            # (session file exists) but has no users row yet, they are simply waiting
-            # for admin approval. Do NOT throw them back into the phone/code login
-            # loop every time they press /start — just tell them to wait.
             from database import users_row_exists
             if _has_session(uid) and not await users_row_exists(uid):
                 logger.info("[START_TRACE] STEP6a: Pending approval, showing waiting message")
                 user_states.pop(uid, None)
-                # Same "check approval" button as the first login flow, so the user
-                # can poll the status without re-logging in.
                 from login_system import LoginConstants
                 kb_inline = InlineKeyboardMarkup([
                     [InlineKeyboardButton(LoginConstants.BUTTON_CHECK_APPROVAL, callback_data="check_login_approval")]
@@ -240,11 +222,8 @@ async def start_handler(client: Client, message: Message):
                 kb = await get_main_keyboard(uid)
                 await message.reply_text("🏠 **Bosh menyu**", reply_markup=kb)
                 return
-            # User is logged out or not authenticated - show login screen immediately
-            # Clear any existing states
             user_states.pop(uid, None)
             
-            # Clean up pending session files
             old_data = login_data.pop(uid, None)
             logger.info(f"[START_TRACE] STEP7: old_data={old_data is not None}")
             if old_data and old_data.get("client"):
@@ -263,12 +242,10 @@ async def start_handler(client: Client, message: Message):
                 except:
                     pass
 
-            # Set state to waiting for phone
             user_states[uid] = "waiting_for_phone"
             login_data[uid]  = {}
             logger.info("[START_TRACE] STEP10: States set")
             
-            # Also set new LoginStateManager state for compatibility
             from login_system import login_service
             logger.info("[START_TRACE] STEP11: About to call login_service.start_login")
             await login_service.start_login(uid)
@@ -288,8 +265,6 @@ async def start_handler(client: Client, message: Message):
             logger.info("[START_TRACE] STEP14: Login message sent, returning")
             return
         
-        # User is authenticated in DB - proceed with normal flow
-        # Clear any existing states
         user_states.pop(uid, None)
         logger.info("[START_TRACE] STEP15: User authenticated, cleared states")
 
@@ -304,14 +279,11 @@ async def start_handler(client: Client, message: Message):
         await register_known_user(uid, message.from_user.username, name)
         logger.info("[START_TRACE] STEP19: register_known_user done")
 
-        # Session file check: Only for session management, NOT authentication
-        # Authentication is already verified by DB is_active check above
         logger.info("[START_TRACE] STEP20: About to check _has_session")
         has_session = _has_session(uid)
         logger.info(f"[START_TRACE] STEP21: _has_session returned={has_session}")
         if not has_session:
             logger.info("[START_TRACE] STEP22: No session file, cleaning up")
-            # Clean up pending session files (for new users or login retry)
             old_data = login_data.pop(uid, None)
             if old_data and old_data.get("client"):
                 try:
@@ -327,11 +299,9 @@ async def start_handler(client: Client, message: Message):
                 except:
                     pass
 
-            # Set state to waiting for phone (re-login will overwrite existing session)
             user_states[uid] = "waiting_for_phone"
             login_data[uid]  = {}
             
-            # Also set new LoginStateManager state for compatibility
             from login_system import login_service, LoginState
             logger.info("[START_TRACE] STEP23: About to call login_service.start_login (second time)")
             await login_service.start_login(uid)
@@ -364,7 +334,6 @@ async def start_handler(client: Client, message: Message):
             return
 
         logger.info("[START_TRACE] STEP29: About to call get_main_keyboard")
-        # (force join gate STEP2b da bajarilgan — bu yerda qayta tekshirish shart emas)
         kb = await get_main_keyboard(uid)
         logger.info("[START_TRACE] STEP30: get_main_keyboard done")
         logger.info("[START_TRACE] STEP31: About to send final welcome message")
@@ -377,7 +346,7 @@ async def start_handler(client: Client, message: Message):
     except Exception as e:
         logger.error(f"[START_HANDLER_ROOT_CAUSE] Exception in /start handler | uid={uid}")
         logger.exception(f"[START_HANDLER_ROOT_CAUSE] Full traceback:")
-        raise  # Re-raise to see the actual exception
+        raise
 
 
 async def _check_updates_notification(uid: int) -> str:
@@ -452,7 +421,6 @@ async def menu_button_handler(client: Client, message: Message):
                      "waiting_contact_subject", "waiting_contact_message"]:
             raise ContinuePropagation
         
-        # Multi-account: akkount nomini o'zgartirish inputi
         if isinstance(state, str) and state.startswith("acc_rename_inp|"):
             try:
                 slot = int(state.split("|", 1)[1])
@@ -506,16 +474,23 @@ async def menu_button_handler(client: Client, message: Message):
             if not sess:
                 await message.reply_text("Avval akkauntingizni ulang.")
                 return
-            from session_manager import get_accounts, get_active_slot, MAX_SESSIONS_PER_USER
+            from session_manager import get_accounts, get_active_slot, MAX_SESSIONS_PER_USER, ensure_accounts_metadata
+            try:
+                bot_tg_id = getattr(getattr(client, "me", None), "id", None)
+                await ensure_accounts_metadata(uid, bot_tg_id=bot_tg_id)
+            except Exception:
+                pass
             accounts = get_accounts(uid)
             active_slot = get_active_slot(uid)
             active_name = next((a["name"] for a in accounts if a["slot"] == active_slot),
-                               accounts[0]["name"] if accounts else "Akkount-1")
+                               accounts[0]["name"] if accounts else "Nomsiz")
 
+            acc_lines = ", ".join(f"{a['slot']}: {a['name']}" for a in accounts) or "—"
             text = (
                 "👤 **Akkaunt sozlamalari**\n\n"
                 f"🟢 Faol akkaunt: **{active_name}**\n"
-                f"👥 Ulangan akkauntlar: **{len(accounts)}/{MAX_SESSIONS_PER_USER}**"
+                f"👥 Ulangan akkauntlar: **{len(accounts)}/{MAX_SESSIONS_PER_USER}**\n"
+                f"📋 {acc_lines}"
             )
             buttons = [
                 [InlineKeyboardButton("📱 Mini App-ni ochish", web_app=WebAppInfo(url=MINI_APP_URL))],
@@ -693,7 +668,6 @@ async def do_link_account_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^contact_direct$"))
 async def contact_direct_callback(client: Client, cq: CallbackQuery):
-    """To'g'ridan to'gri Owner ga yonaltirish"""
     uid = cq.from_user.id
     user = await get_known_user(uid)
     lang = user.get("language", "uz") if user else "uz"
@@ -724,7 +698,6 @@ async def contact_direct_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^contact_template$"))
 async def contact_template_callback(client: Client, cq: CallbackQuery):
-    """Shablon orqali bog'lanish - sarlavha va xabar kiritish"""
     uid = cq.from_user.id
     user_states[uid] = "waiting_contact_subject"
     
@@ -740,7 +713,6 @@ async def contact_template_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^contact_back$"))
 async def contact_back_callback(client: Client, cq: CallbackQuery):
-    """Bog'lanish bo'limiga qaytish"""
     uid = cq.from_user.id
     user_states.pop(uid, None)
     
@@ -759,7 +731,6 @@ async def contact_back_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_message(filters.private & (filters.text | filters.photo) & ~filters.command(["start"]), group=-5)
 async def contact_message_handler(client: Client, message: Message):
-    """Shablon orqali bog'lanish - sarlavha va xabarni qabul qilish"""
     from config import user_states
     from pyrogram import ContinuePropagation
     
@@ -885,7 +856,6 @@ async def contact_message_handler(client: Client, message: Message):
 
 @Client.on_message(filters.command("start") & filters.group)
 async def group_start_handler(client: Client, message: Message):
-    """Handle /start command in group chats"""
     if not message.from_user:
         return
     
@@ -917,15 +887,11 @@ async def group_start_handler(client: Client, message: Message):
     await message.reply_text(text, reply_markup=keyboard)
 
 
-# ---------------------------------------------------------------------------
-# Multi-account: akkaunt qo'shish / almashtirish / nomlash / o'chirish
-# ---------------------------------------------------------------------------
-
 def _next_free_slot(uid: int):
-    """Bo'sh slot'ni topadi (2, 3, ...). None = hammasi band."""
-    from session_manager import get_accounts, MAX_SESSIONS_PER_USER
+    from session_manager import get_accounts, list_session_slots, MAX_SESSIONS_PER_USER
     taken = {a["slot"] for a in get_accounts(uid)}
-    for s in range(2, MAX_SESSIONS_PER_USER + 1):
+    taken.update(list_session_slots(uid))
+    for s in range(1, MAX_SESSIONS_PER_USER + 1):
         if s not in taken:
             return s
     return None
@@ -952,7 +918,6 @@ async def acc_add_callback(client: Client, cq: CallbackQuery):
         await cq.answer("❌ Barcha slotlar band!", show_alert=True)
         return
 
-    # Login jarayonini shu slot'ga yo'naltirish
     login_service.session_manager.set_add_slot(uid, slot)
     user_states[uid] = "waiting_for_phone"
     login_data[uid] = {"add_slot": slot}
@@ -962,7 +927,7 @@ async def acc_add_callback(client: Client, cq: CallbackQuery):
         logger.warning(f"acc_add start_login failed: {e}")
 
     await cq.message.edit_text(
-        f"➕ **Akkount-{slot} qo'shish**\n\n"
+        f"➕ **Yangi akkaunt qo'shish (Slot {slot})**\n\n"
         "📱 Yangi akkauntning **telefon raqamini** xalqaro formatda yuboring:\n"
         "`+998901234567`\n\n"
         "⚠️ Kod shu yangi akkauntga keladi (Telegram ilovasi yoki SMS).",
@@ -1034,7 +999,7 @@ async def acc_rename_pick_callback(client: Client, cq: CallbackQuery):
     slot = int(cq.matches[0].group(1))
     user_states[uid] = f"acc_rename_inp|{slot}"
     await cq.message.edit_text(
-        f"✏️ **Akkount-{slot} uchun yangi nom yuboring:**\n\n"
+        f"✏️ **Slot {slot} uchun yangi nom yuboring:**\n\n"
         "Masalan: `Akkount-2`, `Ish akkaunti`, `DimaPlay_Uz.exe`\n\n"
         "💡 Bu nom faqat bot ichida ko'rinadi — real Telegram ismi o'zgarmaydi.\n"
         "❌ Bekor qilish uchun /start bosing.",
@@ -1120,7 +1085,7 @@ async def acc_remove_do_callback(client: Client, cq: CallbackQuery):
 
     remaining = [a["name"] for a in get_accounts(uid)]
     new_active = get_active_slot(uid)
-    new_name = next((a["name"] for a in get_accounts(uid) if a["slot"] == new_active), "Akkount-1")
+    new_name = next((a["name"] for a in get_accounts(uid) if a["slot"] == new_active), "Nomsiz")
 
     await cq.answer("🗑 Akkount o'chirildi!", show_alert=True)
     await cq.message.edit_text(
@@ -1155,7 +1120,6 @@ async def acc_switch_callback(client: Client, cq: CallbackQuery):
         old_slot = get_active_slot(uid)
         logger.info(f"acc_switch_callback: old_slot={old_slot}, target_slot={slot}")
         if set_active_slot(uid, slot):
-            # Avvalgi faol akkaunt clientini yopamiz — keyingi amallar yangi akkauntda
             if old_slot != slot:
                 await close_user_client_slot(uid, old_slot)
             await cq.answer(f"✅ {target['name']} ga o'tildi!", show_alert=True)
@@ -1171,17 +1135,23 @@ async def acc_switch_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex("^menu_account_back$"))
 async def menu_account_back_callback(client: Client, cq: CallbackQuery):
-    """👤 Akkaunt sozlamalari ekrani (inline)."""
     uid = cq.from_user.id
-    from session_manager import get_accounts, get_active_slot, MAX_SESSIONS_PER_USER
+    from session_manager import get_accounts, get_active_slot, MAX_SESSIONS_PER_USER, ensure_accounts_metadata
+    try:
+        bot_tg_id = getattr(getattr(client, "me", None), "id", None)
+        await ensure_accounts_metadata(uid, bot_tg_id=bot_tg_id)
+    except Exception:
+        pass
     accounts = get_accounts(uid)
     active_slot = get_active_slot(uid)
-    active_name = next((a["name"] for a in accounts if a["slot"] == active_slot), "Akkount-1")
+    active_name = next((a["name"] for a in accounts if a["slot"] == active_slot), "Nomsiz")
+    acc_lines = ", ".join(f"{a['slot']}: {a['name']}" for a in accounts) or "—"
 
     lines = [
         "👤 **Akkaunt sozlamalari**\n",
         f"🟢 Faol akkaunt: **{active_name}**",
         f"👥 Ulangan akkauntlar: **{len(accounts)}/{MAX_SESSIONS_PER_USER}**",
+        f"📋 {acc_lines}",
     ]
     buttons = [
         [InlineKeyboardButton("📱 Mini App-ni ochish", web_app=WebAppInfo(url=MINI_APP_URL))],

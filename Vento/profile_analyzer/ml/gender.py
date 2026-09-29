@@ -1,4 +1,3 @@
-"""Yuzdan gender klassifikatsiya — transformers ViT modeli (lazy yuklanadi)."""
 import logging
 import os
 import threading
@@ -13,12 +12,6 @@ _DEFAULT_MODEL_ID = "rizvandwiki/gender-classification"
 
 
 class GenderClassifier:
-    """ViT-asosidagi gender klassifikatori.
-
-    Model birinchi chaqiruvda yuklanadi (~40s, 343 MB) va jarayon davomida
-    bir marta xotirada saqlanadi. Yuklab bo'lmasa (internet yo'q) —
-    ``available`` False qaytaradi va tahlil zaxira yo'lga o'tadi.
-    """
 
     def __init__(self, model_id: str = None, allow_download: bool = None):
         self.model_id = (model_id or os.getenv("PROFILE_GENDER_MODEL_ID") or _DEFAULT_MODEL_ID).strip()
@@ -32,12 +25,10 @@ class GenderClassifier:
         self._infer_lock = threading.Lock()
         self.last_load_seconds = 0.0
 
-    # ------------------------------------------------------------------ yuklash
     def _local_files_only(self) -> bool:
         return not self.allow_download
 
     def _ensure_loaded(self) -> bool:
-        """Modelni yuklaydi (bir marta). True — foydalanishga tayyor."""
         if self._pipe is not None:
             return True
         if self._load_failed:
@@ -49,13 +40,11 @@ class GenderClassifier:
             if self._load_failed:
                 return False
             if self._load_attempted and self._pipe is None:
-                # Boshqa thread yuklayapti — kutamiz
                 return self._pipe is not None
             self._load_attempted = True
 
             t0 = time.time()
             try:
-                # Og'ir importlar faqat shu yerda (bot ishga tushishini sekinlashtirmaslik uchun)
                 import torch  # noqa: F401
                 from transformers import pipeline
 
@@ -64,8 +53,6 @@ class GenderClassifier:
                 except Exception:
                     pass
 
-                # NOTE: transformers 5.x pipeline() local_files_only kwarg qabul
-                # qilmaydi — offline rejim HF_HUB_OFFLINE env orqali boshqariladi.
                 env_backup = os.environ.get("HF_HUB_OFFLINE")
                 try:
                     if not self.allow_download:
@@ -90,17 +77,13 @@ class GenderClassifier:
 
     @property
     def available(self) -> bool:
-        """Model allaqachon yuklanganmi (yuklashni boshlamaydi)."""
         return self._pipe is not None
 
     def warmup(self) -> bool:
-        """Modelni oldindan yuklash (ixtiyoriy)."""
         return self._ensure_loaded()
 
-    # ---------------------------------------------------------------- inferens
     @staticmethod
     def _to_female_prob(results: list) -> float:
-        """pipeline natijasidan 'female' ehtimolini ajratib olish."""
         prob = 0.0
         total = 0.0
         for item in results:
@@ -110,7 +93,6 @@ class GenderClassifier:
             if "female" in label or "woman" in label or label in ("f", "2"):
                 prob += score
         if total > 0 and prob == 0.0:
-            # Model boshqa nomlash ishlatsa — 'male' bo'lmaganini olamiz
             for item in results:
                 label = str(item.get("label", "")).lower()
                 if "male" not in label and "man" not in label:
@@ -118,11 +100,6 @@ class GenderClassifier:
         return max(0.0, min(1.0, prob))
 
     def classify_face(self, face_bgr: np.ndarray) -> dict:
-        """Yuz kesimini (BGR) klassifikatsiya qiladi.
-
-        Returns:
-            {"ok": bool, "female_prob": float, "label": str, "raw": [...]}
-        """
         if face_bgr is None or face_bgr.size == 0:
             return {"ok": False, "female_prob": 0.0, "label": "unknown", "raw": []}
 

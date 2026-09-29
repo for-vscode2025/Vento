@@ -1,13 +1,10 @@
 import os
 
-# WARNING: this file is committed to git and MUST stay secrets-free.
-# All credentials come from environment variables (Railway Variables / .env).
 
 try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
-    # Deployment environments may inject environment variables directly.
     pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,7 +49,6 @@ OWNER_ID = SUPER_ADMIN_ID
 ADMIN_IDS = [SUPER_ADMIN_ID] + ([SECOND_ADMIN_ID] if SECOND_ADMIN_ID else [])
 MINI_APP_URL = os.getenv("MINI_APP_URL", "https://ventowebapp.netlify.app")
 
-# Backward-compatible config object. It intentionally contains no secrets written to disk.
 config = {
     "API_ID": API_ID,
     "API_HASH": API_HASH,
@@ -61,21 +57,6 @@ config = {
     "SECOND_ADMIN_ID": SECOND_ADMIN_ID,
     "ADMIN_REPORT_CHAT_ID": ADMIN_REPORT_CHAT_ID,
 }
-
-# ---------------------------------------------------------------------------
-# Debug / development admin bypass
-# ---------------------------------------------------------------------------
-# DEBUG_MODE=true — DEBUG_ADMIN_IDS ga kiritilgan ID lar ham owner sifatida
-# ish olib boradi (barcha ruxsatlar beriladi). DEBUG_ADMIN_IDS ga kiritilgan
-# ID lar har doim admin sifatida qabul qilinadi (masalan, shaxsiy Telegram
-# ID ADMIN_IDS/DB ro'yxatiga tushmasa ham admin panelni ochish uchun).
-#
-# Namuna:
-#   DEBUG_MODE: "true"
-#   DEBUG_ADMIN_IDS: "123456789,987654321"
-# yoki:
-#   DEBUG_MODE=true
-#   DEBUG_ADMIN_IDS=123456789,987654321
 
 
 def _debug_flag(key: str, default: bool = False) -> bool:
@@ -113,13 +94,9 @@ DEBUG_ADMIN_IDS += [
 ]
 DEBUG_MODE = _debug_flag("DEBUG_MODE")
 
-# /say komandasi (guruhlarda bot nomidan yozish) — xavfsizlik uchun o'chirib/yoqish mumkin.
-# Default: O'CHIRILGAN. Yoqish uchun config.json ga "SAY_COMMAND_ENABLED": "true"
-# yoki env ga SAY_COMMAND_ENABLED=true qo'ying.
 SAY_COMMAND_ENABLED = _debug_flag("SAY_COMMAND_ENABLED", False)
 
 async def load_admin_ids_from_db():
-    """Bazadan admin ID larini yuklash"""
     global ADMIN_IDS
     from database import get_all_admins
     admins = await get_all_admins()
@@ -134,24 +111,21 @@ async def load_admin_ids_from_db():
 def is_admin(user_id: int) -> bool:
     if user_id in ADMIN_IDS:
         return True
-    # Debug paytida qo'shimcha admin ID lar ham ishlatiladi
     return user_id in DEBUG_ADMIN_IDS
 
 def is_owner(user_id: int) -> bool:
     if user_id == OWNER_ID:
         return True
-    # Debug rejimida debug admin lar ham owner huquqiga ega
     if DEBUG_MODE and user_id in DEBUG_ADMIN_IDS:
         return True
     return False
 
 
 async def has_permission(user_id: int, permission: str) -> bool:
-    """Adminning ma'lum huquqiga ega ekanligini tekshirish"""
     if not is_admin(user_id):
         return False
     if is_owner(user_id):
-        return True  # Owner har doim barcha huquqlarga ega
+        return True
     from database import get_admin_info
     admin_info = await get_admin_info(user_id)
     if not admin_info:
@@ -159,35 +133,27 @@ async def has_permission(user_id: int, permission: str) -> bool:
     return admin_info.get(permission, False)
 
 async def can_broadcast(user_id: int) -> bool:
-    """Broadcast huquqini tekshirish"""
     return await has_permission(user_id, "can_broadcast")
 
 async def can_ban(user_id: int) -> bool:
-    """Ban huquqini tekshirish"""
     return await has_permission(user_id, "can_ban")
 
 async def can_clear_db(user_id: int) -> bool:
-    """DB tozalash huquqini tekshirish"""
     return await has_permission(user_id, "can_clear_db")
 
 async def can_manage_users(user_id: int) -> bool:
-    """User boshqarish huquqini tekshirish"""
     return await has_permission(user_id, "can_manage_users")
 
 async def can_add_admin(user_id: int) -> bool:
-    """Admin qo'shish huquqini tekshirish"""
     return await has_permission(user_id, "can_add_admin")
 
 async def can_manage_scraper(user_id: int) -> bool:
-    """Scraper/Profile scoring sozlamalarini boshqarish huquqini tekshirish"""
     return await has_permission(user_id, "can_manage_scraper")
 
 async def can_use_owner_ux(user_id: int) -> bool:
-    """Owner UX reply (.xa, .xs, .xp, .xr) komandalarini ishlatish huquqini tekshirish"""
     return await has_permission(user_id, "can_use_owner_ux")
 
 async def can_manage_xp(user_id: int) -> bool:
-    """XP va Level tizimini boshqarish huquqini tekshirish"""
     return await has_permission(user_id, "can_manage_xp")
 
 user_states = {}

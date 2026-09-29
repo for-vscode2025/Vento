@@ -1,11 +1,9 @@
-"""Model fayllari menejeri: yuklab olish, hajm tekshirish, keshlash."""
 import logging
 import os
 import urllib.request
 
 logger = logging.getLogger(__name__)
 
-# OpenCV res10 SSD yuz detektori (BSD litsenziya, 2.7 MB)
 _FACE_PB_URL = (
     "https://github.com/spmallick/learnopencv/raw/master/"
     "AgeGender/opencv_face_detector_uint8.pb"
@@ -15,7 +13,6 @@ _FACE_PBTXT_URL = (
     "AgeGender/opencv_face_detector.pbtxt"
 )
 
-# Kutilayotgan minimal hajmlar (buzilgan yuklab olishni aniqlash uchun)
 _FACE_MIN_SIZES = {
     "opencv_face_detector_uint8.pb": 2_000_000,
     "opencv_face_detector.pbtxt": 20_000,
@@ -25,7 +22,6 @@ _UA = {"User-Agent": "Mozilla/5.0 (Vento ProfileAnalyzer)"}
 
 
 def models_dir() -> str:
-    """Model papkasi (env PROFILE_ML_MODEL_DIR bilan o'zgartiriladi)."""
     env = (os.getenv("PROFILE_ML_MODEL_DIR") or "").strip()
     if env:
         path = env
@@ -43,7 +39,6 @@ def _looks_valid(path: str, min_size: int) -> bool:
 
 
 def _download(url: str, path: str, min_size: int) -> bool:
-    """Faylni vaqtinchalik nomga yuklab, muvaffaqiyatli bo'lsa almashtiradi."""
     tmp = path + ".part"
     try:
         req = urllib.request.Request(url, headers=_UA)
@@ -71,11 +66,6 @@ def _download(url: str, path: str, min_size: int) -> bool:
 
 
 def ensure_face_detector(allow_download: bool = None) -> tuple:
-    """Yuz detektori fayllarini tayyorlaydi.
-
-    Returns:
-        (pb_path, pbtxt_path) yoki mavjud bo'lmasa (None, None)
-    """
     if allow_download is None:
         allow_download = os.getenv("PROFILE_ML_ALLOW_DOWNLOAD", "true").lower() == "true"
 
@@ -94,7 +84,6 @@ def ensure_face_detector(allow_download: bool = None) -> tuple:
 
 
 def assets_status() -> dict:
-    """Modellar holati (diagnostika/UI uchun)."""
     d = models_dir()
     pb = os.path.join(d, "opencv_face_detector_uint8.pb")
     pbtxt = os.path.join(d, "opencv_face_detector.pbtxt")

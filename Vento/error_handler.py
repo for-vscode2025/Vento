@@ -1,7 +1,3 @@
-"""
-Global Error Handling System - Centralized error management for all modular systems
-Provides consistent error handling, logging, and recovery mechanisms
-"""
 import asyncio
 import logging
 import traceback
@@ -9,11 +5,9 @@ from typing import Dict, Any, Optional, Callable, List
 from datetime import datetime
 from enum import Enum
 
-# Import Pyrogram control flow exceptions to re-raise them
 from pyrogram import ContinuePropagation, StopPropagation
 from pyrogram.errors import SessionPasswordNeeded
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
@@ -22,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 
 class ErrorSeverity(Enum):
-    """Error severity levels"""
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
@@ -30,7 +23,6 @@ class ErrorSeverity(Enum):
 
 
 class ErrorCategory(Enum):
-    """Error categories for classification"""
     NETWORK = "network"
     DATABASE = "database"
     AUTHENTICATION = "authentication"
@@ -42,7 +34,6 @@ class ErrorCategory(Enum):
 
 
 class SystemError:
-    """Standardized error representation"""
     
     def __init__(
         self,
@@ -67,7 +58,6 @@ class SystemError:
         self.traceback = traceback.format_exc()
     
     def to_dict(self) -> Dict[str, Any]:
-        """Convert error to dictionary"""
         return {
             "system": self.system,
             "error_type": self.error_type,
@@ -83,53 +73,42 @@ class SystemError:
 
 
 class ErrorClassifier:
-    """Classifies errors into categories and severity levels"""
     
     @staticmethod
     def classify_error(error: Exception, system: str = "unknown") -> SystemError:
-        """Classify an exception into a SystemError"""
-        # Skip Pyrogram control flow exceptions and authentication exceptions
         if isinstance(error, (ContinuePropagation, StopPropagation, SessionPasswordNeeded)):
             raise error
         
         error_name = type(error).__name__
         error_msg = str(error).lower()
         
-        # Determine category
         category = ErrorCategory.UNKNOWN
         severity = ErrorSeverity.MEDIUM
         
-        # Network errors
         if any(kw in error_name for kw in ["Timeout", "Connection", "Network"]):
             category = ErrorCategory.NETWORK
             severity = ErrorSeverity.HIGH
         
-        # Database errors
         elif any(kw in error_name for kw in ["Database", "SQL", "DB"]):
             category = ErrorCategory.DATABASE
             severity = ErrorSeverity.HIGH
         
-        # Authentication errors
         elif any(kw in error_name for kw in ["Auth", "Login", "Session", "Phone"]):
             category = ErrorCategory.AUTHENTICATION
             severity = ErrorSeverity.MEDIUM
         
-        # Validation errors
         elif any(kw in error_name for kw in ["Validation", "Invalid", "Value"]):
             category = ErrorCategory.VALIDATION
             severity = ErrorSeverity.LOW
         
-        # Rate limit errors
         elif "flood" in error_msg or "limit" in error_msg or "rate" in error_msg:
             category = ErrorCategory.RATE_LIMIT
             severity = ErrorSeverity.MEDIUM
         
-        # User errors
         elif any(kw in error_name for kw in ["Blocked", "Privacy", "Forbidden"]):
             category = ErrorCategory.USER
             severity = ErrorSeverity.LOW
         
-        # System errors
         elif any(kw in error_name for kw in ["System", "Runtime", "Internal"]):
             category = ErrorCategory.SYSTEM
             severity = ErrorSeverity.CRITICAL
@@ -145,7 +124,6 @@ class ErrorClassifier:
 
 
 class ErrorRecoveryStrategy:
-    """Error recovery strategies"""
     
     @staticmethod
     async def retry_operation(
@@ -154,7 +132,6 @@ class ErrorRecoveryStrategy:
         delay: float = 1.0,
         backoff: float = 2.0
     ) -> Any:
-        """Retry an operation with exponential backoff"""
         last_error = None
         
         for attempt in range(max_retries):
@@ -175,7 +152,6 @@ class ErrorRecoveryStrategy:
         fallback: Callable,
         error_types: List[type] = None
     ) -> Any:
-        """Try primary operation, fallback to alternative on failure"""
         error_types = error_types or [Exception]
         
         try:
@@ -186,7 +162,6 @@ class ErrorRecoveryStrategy:
 
 
 class GlobalErrorHandler:
-    """Central error handler for all systems"""
     
     def __init__(self):
         self.error_log: List[SystemError] = []
@@ -201,36 +176,27 @@ class GlobalErrorHandler:
         context: Optional[Dict[str, Any]] = None,
         auto_retry: bool = False
     ) -> SystemError:
-        """Handle an error with classification, logging, and optional recovery"""
-        # Classify error
         system_error = ErrorClassifier.classify_error(error, system)
         system_error.user_id = user_id
         system_error.context.update(context or {})
         
-        # Log error
         await self._log_error(system_error)
         
-        # Store in memory
         async with self._lock:
             self.error_log.append(system_error)
-            # Keep only last 100 errors
             if len(self.error_log) > 100:
                 self.error_log = self.error_log[-100:]
         
-        # Log to database
         await self._log_to_database(system_error)
         
-        # Trigger callbacks
         await self._trigger_callbacks(system_error)
         
-        # Auto-retry for recoverable errors
         if auto_retry and system_error.recoverable:
             logger.info(f"Auto-retry enabled for recoverable error: {system_error.error_type}")
         
         return system_error
     
     async def _log_error(self, error: SystemError):
-        """Log error to console/file"""
         log_method = logger.error if error.severity == ErrorSeverity.CRITICAL else \
                      logger.warning if error.severity == ErrorSeverity.HIGH else \
                      logger.info
@@ -241,7 +207,6 @@ class GlobalErrorHandler:
         )
     
     async def _log_to_database(self, error: SystemError):
-        """Log error to database for monitoring"""
         try:
             from database_adapter import GlobalErrorLogger
             await GlobalErrorLogger.log_error(
@@ -255,7 +220,6 @@ class GlobalErrorHandler:
             logger.error(f"Failed to log error to database: {e}")
     
     async def _trigger_callbacks(self, error: SystemError):
-        """Trigger registered error callbacks"""
         callbacks = self.error_callbacks.get(error.system, [])
         for callback in callbacks:
             try:
@@ -267,7 +231,6 @@ class GlobalErrorHandler:
                 logger.error(f"Error callback failed: {e}")
     
     def register_callback(self, system: str, callback: Callable):
-        """Register error callback for a system"""
         if system not in self.error_callbacks:
             self.error_callbacks[system] = []
         self.error_callbacks[system].append(callback)
@@ -278,7 +241,6 @@ class GlobalErrorHandler:
         severity: Optional[ErrorSeverity] = None,
         limit: int = 10
     ) -> List[SystemError]:
-        """Get recent errors with optional filtering"""
         filtered = self.error_log
         
         if system:
@@ -290,7 +252,6 @@ class GlobalErrorHandler:
         return filtered[-limit:]
     
     async def get_error_statistics(self) -> Dict[str, Any]:
-        """Get error statistics"""
         async with self._lock:
             total_errors = len(self.error_log)
             
@@ -302,18 +263,15 @@ class GlobalErrorHandler:
             by_category = {}
             
             for error in self.error_log:
-                # By system
                 if error.system not in by_system:
                     by_system[error.system] = 0
                 by_system[error.system] += 1
                 
-                # By severity
                 severity_key = error.severity.value
                 if severity_key not in by_severity:
                     by_severity[severity_key] = 0
                 by_severity[severity_key] += 1
                 
-                # By category
                 category_key = error.category.value
                 if category_key not in by_category:
                     by_category[category_key] = 0
@@ -327,26 +285,21 @@ class GlobalErrorHandler:
             }
 
 
-# Global error handler instance
 global_error_handler = GlobalErrorHandler()
 
 
-# Decorator for automatic error handling
 def handle_errors(
     system: str,
     user_id_param: str = "user_id",
     auto_retry: bool = False,
     max_retries: int = 3
 ):
-    """Decorator for automatic error handling in async functions"""
     def decorator(func):
         async def wrapper(*args, **kwargs):
-            # Extract user_id if available
             user_id = None
             if user_id_param in kwargs:
                 user_id = kwargs[user_id_param]
             else:
-                # Try to extract from args (Message or CallbackQuery)
                 for arg in args:
                     if hasattr(arg, 'from_user') and hasattr(arg.from_user, 'id'):
                         user_id = arg.from_user.id
@@ -355,10 +308,8 @@ def handle_errors(
             try:
                 return await func(*args, **kwargs)
             except (ContinuePropagation, StopPropagation, SessionPasswordNeeded):
-                # Re-raise Pyrogram control flow and authentication exceptions immediately
                 raise
             except Exception as e:
-                # Handle error
                 system_error = await global_error_handler.handle_error(
                     error=e,
                     system=system,
@@ -367,11 +318,9 @@ def handle_errors(
                     auto_retry=auto_retry
                 )
                 
-                # Re-raise if not recoverable
                 if not system_error.recoverable:
                     raise
                 
-                # Return error info for recoverable errors
                 return {
                     "success": False,
                     "error": system_error.to_dict()
@@ -381,9 +330,7 @@ def handle_errors(
     return decorator
 
 
-# Context manager for error handling
 class ErrorContext:
-    """Context manager for error handling within a block"""
     
     def __init__(self, system: str, user_id: Optional[int] = None):
         self.system = system
@@ -395,7 +342,6 @@ class ErrorContext:
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if exc_type is not None:
-            # Re-raise Pyrogram control flow and authentication exceptions immediately
             if exc_type in (ContinuePropagation, StopPropagation, SessionPasswordNeeded):
                 return False
             
@@ -405,22 +351,18 @@ class ErrorContext:
                 user_id=self.user_id
             )
             self.errors.append(error)
-            # Don't suppress exceptions
             return False
 
 
-# Utility functions
 async def safe_execute(
     operation: Callable,
     system: str,
     user_id: Optional[int] = None,
     fallback_value: Any = None
 ) -> Any:
-    """Safely execute an operation with error handling"""
     try:
         return await operation()
     except (ContinuePropagation, StopPropagation, SessionPasswordNeeded):
-        # Re-raise Pyrogram control flow and authentication exceptions immediately
         raise
     except Exception as e:
         await global_error_handler.handle_error(
@@ -432,7 +374,6 @@ async def safe_execute(
 
 
 async def log_system_event(system: str, user_id: int, event_type: str, details: str):
-    """Log a system event"""
     try:
         from database_adapter import GlobalErrorLogger
         await GlobalErrorLogger.log_system_event(system, user_id, event_type, details)

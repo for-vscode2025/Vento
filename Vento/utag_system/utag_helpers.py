@@ -1,6 +1,3 @@
-"""
-Shared UTag helpers — speed, notifications, auto-delete, progress throttling.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -26,7 +23,6 @@ LEGACY_SPEED_MAP = {"slow": 5.0, "normal": 2.5, "fast": 1.0}
 
 
 def get_utag_speed_seconds(settings: dict) -> float:
-    """Resolve tag delay in seconds from user settings (supports legacy presets)."""
     if "utag_speed_seconds" in settings:
         val = float(settings["utag_speed_seconds"])
     else:
@@ -39,7 +35,6 @@ def get_utag_speed_seconds(settings: dict) -> float:
 
 
 def format_speed_label(seconds: float) -> str:
-    # 1 decimal for normal values (0.8 -> "0.8s"), 2 decimals only when needed (0.05 -> "0.05s")
     if abs(seconds * 10 - round(seconds * 10)) < 1e-9:
         return f"⏱️ {seconds:.1f}s"
     return f"⏱️ {seconds:.2f}s"
@@ -66,7 +61,6 @@ async def edit_and_auto_delete(
     text: str,
     delete_timer: int,
 ) -> None:
-    """Edit a control message and schedule auto-delete without blocking the caller."""
     try:
         await client.edit_message_text(chat_id, message_id, text)
         if delete_timer > 0:
@@ -111,7 +105,6 @@ async def send_completion_notification(
 
 
 class ProgressThrottler:
-    """Throttle queue/UI progress updates when tagging speed is high (<0.8s)."""
 
     def __init__(self, speed_seconds: float):
         self.high_speed = speed_seconds < 0.8

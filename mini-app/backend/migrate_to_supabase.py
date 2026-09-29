@@ -1,21 +1,9 @@
-"""
-SQLite → Supabase (PostgreSQL) migratsiya skripti.
-Hozirgi bot_database.db dagi barcha ma'lumotlarni Supabase ga ko'chiradi.
-
-Ishlatish:
-  python migrate_to_supabase.py
-
-Zaruriy o'zgaruvchilar (.env yoki qo'lda):
-  DATABASE_URL=postgresql://...   (Supabase connection string)
-  SQLITE_PATH=../../Vento/data/database/bot_database.db
-"""
 import asyncio
 import asyncpg
 import sqlite3
 import os
 import sys
 
-# .env dan o'qish
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -27,7 +15,6 @@ SQLITE_PATH = os.getenv("SQLITE_PATH", os.path.join(
     os.path.dirname(__file__), "..", "..", "Vento", "data", "database", "bot_database.db"
 ))
 
-# Ko'chirilishi kerak bo'lgan jadvallar va ularning ustunlari
 TABLES = {
     "users": ["user_id", "expiry_date", "warned", "username", "first_name", "is_active"],
     "scraped_groups": ["group_id", "group_title", "date_scraped", "owner_id"],
@@ -62,7 +49,6 @@ TABLES = {
 
 
 def read_sqlite(table: str, columns: list) -> list:
-    """SQLite jadvaldan barcha qatorlarni o'qish."""
     sqlite_path = os.path.normpath(SQLITE_PATH)
     if not os.path.exists(sqlite_path):
         print(f"  ⚠️  SQLite fayl topilmadi: {sqlite_path}")
@@ -72,14 +58,12 @@ def read_sqlite(table: str, columns: list) -> list:
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
-    # Jadval mavjudligini tekshirish
     cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,))
     if not cursor.fetchone():
         print(f"  ⚠️  Jadval topilmadi: {table}")
         conn.close()
         return []
 
-    # Mavjud ustunlarni aniqlash
     cursor.execute(f"PRAGMA table_info({table})")
     existing_cols = {info[1] for info in cursor.fetchall()}
     valid_cols = [c for c in columns if c in existing_cols]
@@ -97,12 +81,10 @@ def read_sqlite(table: str, columns: list) -> list:
 
 
 async def insert_to_pg(pool, table: str, columns: list, rows: list):
-    """PostgreSQL ga ma'lumotlarni yozish."""
     if not rows:
         print(f"  ⏭️  {table}: ma'lumot yo'q, o'tkazildi")
         return
 
-    # Faqat mavjud ustunlarni ishlatish
     valid_cols = [c for c in columns if c in rows[0]]
     if not valid_cols:
         return
@@ -110,7 +92,6 @@ async def insert_to_pg(pool, table: str, columns: list, rows: list):
     cols_str = ", ".join(valid_cols)
     placeholders = ", ".join(f"${i+1}" for i in range(len(valid_cols)))
 
-    # ON CONFLICT DO NOTHING — takroriy yozuvlarni o'tkazib yuborish
     query = f"INSERT INTO {table} ({cols_str}) VALUES ({placeholders}) ON CONFLICT DO NOTHING"
 
     inserted = 0
@@ -134,7 +115,6 @@ async def insert_to_pg(pool, table: str, columns: list, rows: list):
 
 
 async def run_schema(pool):
-    """schema.sql ni ishga tushirish."""
     schema_path = os.path.join(os.path.dirname(__file__), "schema.sql")
     if not os.path.exists(schema_path):
         print("❌ schema.sql topilmadi!")
@@ -149,7 +129,6 @@ async def run_schema(pool):
 
 
 async def migrate():
-    """Asosiy migratsiya funksiyasi."""
     if not DATABASE_URL:
         print("❌ DATABASE_URL o'rnatilmagan!")
         print("   .env faylga DATABASE_URL=postgresql://... qo'shing")
@@ -161,14 +140,12 @@ async def migrate():
 
     pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5, ssl="require", statement_cache_size=0)
 
-    # 1. Schema yaratish
     print("=" * 50)
     print("1️⃣  Schema yaratilmoqda...")
     if not await run_schema(pool):
         await pool.close()
         sys.exit(1)
 
-    # 2. Ma'lumotlarni ko'chirish
     print()
     print("=" * 50)
     print("2️⃣  Ma'lumotlar ko'chirilmoqda...")

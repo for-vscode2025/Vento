@@ -1,6 +1,3 @@
-"""
-Bio analyzer - rule-based and scikit-learn TF-IDF ML analysis for Telegram bios
-"""
 import logging
 import os
 import re
@@ -14,12 +11,10 @@ logger = logging.getLogger(__name__)
 
 
 class BioAnalyzer:
-    """Analyzer for detecting gender signals from bio text using rules and scikit-learn ML model."""
     
     def __init__(self, config: ProfileAnalyzerConfig):
         self.config = config
         
-        # Default keywords that may indicate female profiles
         self.default_keywords = [
             "girl", "lady", "woman", "female", "queen", "princess",
             "miss", "mrs", "sister", "daughter", "mom", "mother",
@@ -27,28 +22,24 @@ class BioAnalyzer:
             "qiz", "ayol", "onam", "singlim", "opam"
         ]
         
-        # Load additional keywords from name database if available
         database_keywords = self._load_database_keywords()
         self.default_keywords.extend(database_keywords)
         
-        # Keywords from config or defaults
         self.keywords = config.bio_keywords or self.default_keywords
         
-        # Common patterns in female bios
         self.patterns = config.bio_patterns or [
-            r"age\s*[:=]\s*\d{2}",           # age: 18-99
-            r"born\s*\d{4}",                 # born 199X-200X
-            r"\d{2}\s*years?\s*old",        # 18 years old
-            r"👸|👩|💁|💃",                    # female emojis
-            r"she\/her",                     # pronouns
-            r"her\/hers"                     # pronouns
+            r"age\s*[:=]\s*\d{2}",
+            r"born\s*\d{4}",
+            r"\d{2}\s*years?\s*old",
+            r"👸|👩|💁|💃",
+            r"she\/her",
+            r"her\/hers"
         ]
         
         self._ml_model = None
         self._ml_tried = False
 
     def _get_ml_model(self):
-        """Lazy initialization of TextGenderModel for bio classification."""
         if self._ml_model is None and not self._ml_tried:
             self._ml_tried = True
             try:
@@ -61,7 +52,6 @@ class BioAnalyzer:
         return self._ml_model
     
     def _load_database_keywords(self):
-        """Load additional keywords from name database."""
         try:
             data_dir = Path(__file__).parent / "data"
             data_file = data_dir / "uzbek_names.json"
@@ -76,7 +66,6 @@ class BioAnalyzer:
             return []
     
     def normalize_bio(self, bio: Optional[str]) -> Optional[str]:
-        """Normalize bio text for analysis with improved Unicode handling."""
         if not bio:
             return None
         
@@ -106,7 +95,6 @@ class BioAnalyzer:
         return bio_normalized
     
     def analyze(self, bio: Optional[str]) -> AnalyzerResult:
-        """Analyze bio text and return gender signal."""
         normalized_bio = self.normalize_bio(bio)
         
         if not normalized_bio:
@@ -116,7 +104,6 @@ class BioAnalyzer:
                 details={"reason": "empty_or_invalid_bio"}
             )
         
-        # 1. Check for keyword matches
         for keyword in self.keywords:
             if keyword.lower() in normalized_bio:
                 return AnalyzerResult(
@@ -129,7 +116,6 @@ class BioAnalyzer:
                     }
                 )
         
-        # 2. Check for pattern matches
         for pattern in self.patterns:
             if re.search(pattern, normalized_bio, re.IGNORECASE):
                 return AnalyzerResult(
@@ -142,7 +128,6 @@ class BioAnalyzer:
                     }
                 )
         
-        # 3. ML model analysis (TF-IDF + Logistic Regression)
         try:
             ml_model = self._get_ml_model()
             if ml_model is not None:
@@ -161,7 +146,6 @@ class BioAnalyzer:
         except Exception as e:
             logger.debug(f"Bio ML model inference failed: {e}")
         
-        # No match found
         return AnalyzerResult(
             signal=0,
             analyzer_name="bio",

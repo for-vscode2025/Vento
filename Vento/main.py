@@ -18,11 +18,7 @@ if sys.platform != "win32":
 
 from pyrogram import Client, idle
 from pyrogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats, MenuButtonWebApp, WebAppInfo
-# Install the pyrotgfork Session recovery supervision BEFORE any Client/Session is constructed
-# or started. This is a no-op on a second import and must run first so every Session (main bot +
-# userbots) in this process is protected against a silently dead receiver.
-import fork_recovery  # noqa: E402  (module applies its monkey-patch on import)
-# Install Vento diagnostic supervision for the Telegram update path
+import fork_recovery  # noqa: E402
 import vento_supervision  # noqa: E402
 from config import API_ID, API_HASH, BOT_TOKEN, BASE_DIR, SESSIONS_DIR, bot_client
 import config
@@ -35,6 +31,12 @@ from login_system import login_service
 from service_initializer import initialize_services
 from refresh_sessions import daily_session_refresh_task
 
+try:
+    from eco_mode import get_limits as _eco_lim, is_eco_sync as _eco_sync
+    _ECO_WORKERS = int(_eco_lim(_eco_sync()).get("workers", 4))
+except Exception:
+    _ECO_WORKERS = 4
+
 app = Client(
     "empire_bot_session",
     api_id=API_ID,
@@ -42,14 +44,13 @@ app = Client(
     bot_token=BOT_TOKEN,
     workdir=BASE_DIR,
     plugins=dict(root="plugins"),
-    workers=8,
+    workers=_ECO_WORKERS,
     device_model="iPhone",
     app_version="11.7.2",
     system_version="iOS 17.5.1"
 )
 
 async def subscription_checker():
-    """Vaqti-vaqti bilan obunalarni tekshirib turuvchi fon jarayoni (Background task)"""
     while True:
         try:
             now = int(time.time())
@@ -73,7 +74,6 @@ async def subscription_checker():
                     
                     await remove_user(user_id)
                     logger.info(f"Foydalanuvchi {user_id} obunasi tugadi va o'chirildi.")
-                    # Sessiya faylini o'chirmaymiz - Owner panelida akkaunt qaytarish uchun kerak
                 
                 elif 0 < expiry - now <= 86400 and not warned:
                     try:
@@ -89,16 +89,9 @@ async def subscription_checker():
         except Exception as e:
             logger.error(f"Subscription checker xatosi: {e}")
         
-        await asyncio.sleep(3600)  # Har 1 soatda tekshiradi
+        await asyncio.sleep(3600)
 
 async def register_bot_commands():
-    """Register the bot's slash-command list with Telegram (BotFather 'Command list').
-
-    Without this call Telegram has nothing to show when a user types '/' in a chat,
-    which is why Vento showed no command menu while other bots did. Registering the
-    commands also means clients autocomplete them, and (in groups) slash commands are
-    always delivered to the bot regardless of privacy mode.
-    """
     default_commands = [
         BotCommand("start", "Botni ishga tushirish / menyuni ochish"),
         BotCommand("giveaway", "Konkurs yaratish va boshqarish"),
@@ -133,25 +126,19 @@ async def register_bot_commands():
         BotCommand("resume", "Pauzadagi jarayonni davom ettirish"),
     ]
     try:
-        # Clear any global default commands completely
         await app.delete_bot_commands()
-        
-        # Set for default scope (no /admin)
+
         await app.set_bot_commands(default_commands)
-        
-        # Set for groups explicitly (no /admin here)
+
         await app.set_bot_commands(default_commands, scope=BotCommandScopeAllGroupChats())
-        
-        # Set for private chats (has /admin)
+
         await app.set_bot_commands(private_commands, scope=BotCommandScopeAllPrivateChats())
         
         logger.info("Bot commands registered successfully (default, group & private scopes)")
     except Exception as e:
-        # Never block startup on a registration failure; log and continue.
         logger.warning("Bot command registration failed: %r", e)
 
-    # Set the "Menu" button to open Mini App instead of showing commands list.
-    # stdlib urllib: bot image does not install httpx (that package is only for mini-app).
+
     try:
         import json
         import urllib.request
@@ -185,10 +172,17 @@ async def register_bot_commands():
         logger.warning("Menu button setup failed: %r", e)
 
 
-
 async def main():
     logger.info("Ma'lumotlar bazasi tayyorlanmoqda...")
     await init_db()
+
+    try:
+        from eco_mode import is_eco_mode, get_limits
+        _eco = await is_eco_mode()
+        _lim = get_limits(_eco)
+        logger.info(f"ECO rejim: {'ON 🌱 (yengil)' if _eco else 'OFF 🚀 (full)'} | limits={_lim}")
+    except Exception as e:
+        logger.warning(f"ECO holat o'qilmadi: {e}")
     
     logger.info("Adminlar ro'yxati yuklanmoqda...")
     await config.load_admin_ids_from_db()
@@ -203,45 +197,34 @@ async def main():
     logger.info("Bot ishga tushmoqda...")
     config.bot_client = app
     
-    # Install Vento diagnostic supervision BEFORE starting the client
-    # so that dispatcher workers are created with instrumentation
     vento_supervision.install_vento_supervision(app)
     logger.info("Vento diagnostic supervision installed.")
     
     await app.start()
     
-    # Register the slash-command menu with Telegram so '/' shows the command list
     await register_bot_commands()
     
     logger.info("Bot tayyor! Smart plaginlar yuklandi.")
 
-    # Keep a reference to every fire-and-forget task AND attach a done-callback so that, if a
-    # background task dies with an exception (which otherwise silently becomes "Task exception was
-    # never retrieved" and permanently disables that subsystem while the event loop keeps running),
-    # the failure is logged instead of disappearing. The references also prevent the tasks from
-    # being garbage-collected mid-flight.
+
     await _spawn_guarded("Subscription Checker", subscription_checker())
     logger.info("Obuna tekshiruvchi (Subscription Checker) ishga tushdi.")
     
     await _spawn_guarded("UTAG Timer", utag_timer_background_task(app))
-    logger.info("UTAG Timer (avtomatik /game) ishga tushdi.")
+    logger.info("UTAG Timer ishga tushdi.")
     
     await queue_manager.start()
     logger.info("Queue manager ishga tushdi.")
-    
-    # Start login system cleanup task
+
     await _spawn_guarded("Login Cleanup", _login_cleanup_task())
     logger.info("Login system cleanup task ishga tushdi.")
 
-    # Har kuni barcha userbot sessiyalarini avtomatik yangilash (kuniga 1 marta)
     await _spawn_guarded("Daily Session Refresh", daily_session_refresh_task())
-    logger.info("Daily session refresh (har kuni 1 marta) ishga tushdi.")
+    logger.info("Daily session refresh ishga tushdi.")
     
     try:
         await idle()
     finally:
-        # Cleanly stop command timers and supervised background tasks before
-        # closing the Telegram client.
         await shutdown_timers()
 
         current = asyncio.current_task()
@@ -259,8 +242,6 @@ async def main():
         logger.info("Bot to'xtatildi.")
 
 
-# Strong references to every supervised background task so they are never garbage-collected and so
-# their completion is observable (a task exception is no longer silently swallowed).
 _background_tasks: set = set()
 
 
@@ -279,14 +260,6 @@ def _log_task_failure(future: asyncio.Task):
 
 
 async def _spawn_guarded(name: str, coroutine) -> asyncio.Task:
-    """Create a fire-and-forget task, but retain a reference and log any failure.
-
-    The framework and this bot spawn many tasks with ``asyncio.create_task(...)`` and never keep a
-    reference nor a done-callback, so when one raises it is reported only as *"Task exception was
-    never retrieved"* and the corresponding subsystem silently stops while the event loop keeps
-    running (exactly the "bot stopped responding but the timer still ticks" symptom). This helper
-    makes those failures visible and prevents silent task loss.
-    """
     task = asyncio.create_task(coroutine)
     _background_tasks.add(task)
     task.add_done_callback(_log_task_failure)
@@ -295,13 +268,12 @@ async def _spawn_guarded(name: str, coroutine) -> asyncio.Task:
 
 
 async def _login_cleanup_task():
-    """Cleanup expired login sessions"""
     while True:
         try:
             await login_service.state_manager.cleanup_expired_sessions()
         except Exception as e:
             logger.error(f"Login cleanup error: {e}")
-        await asyncio.sleep(300)  # Every 5 minutes
+        await asyncio.sleep(300)
 
 if __name__ == "__main__":
     loop = asyncio.get_event_loop()

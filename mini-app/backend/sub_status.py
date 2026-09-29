@@ -1,8 +1,3 @@
-"""Obuna holati — bot DB (users.expiry_date / free_users) asosida.
-
-To'lov qilingan-qilinmagani muhim emas: admin tasdiqlashi grant_subscription
-orqali expiry_date qo'yadi, qo'shimcha kunlar esa shu muddatni uzaytiradi.
-"""
 import time
 from typing import Any, Optional
 

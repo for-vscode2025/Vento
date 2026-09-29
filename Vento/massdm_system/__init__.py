@@ -1,6 +1,3 @@
-"""
-MassDM System - Refactored mass messaging system
-"""
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -20,12 +17,10 @@ from massdm_system.massdm_core import (
 from massdm_system.massdm_handlers import massdm_service, massdm_handlers
 
 __all__ = [
-    # Config
     'MassDMSettings',
     'MassDMConstants',
     'default_settings',
     
-    # Core
     'MassDMService',
     'MassDMError',
     'SessionError',
@@ -36,7 +31,6 @@ __all__ = [
     'MessageSender',
     'ProgressTracker',
     
-    # Handlers
     'massdm_service',
     'massdm_handlers',
 ]

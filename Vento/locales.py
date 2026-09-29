@@ -142,7 +142,6 @@ TRANSLATIONS = {
 DEFAULT_LANGUAGE = "uz"
 
 def get_text(key: str, language: str = None) -> str:
-    """Get translated text by key"""
     if language is None:
         language = DEFAULT_LANGUAGE
     
@@ -152,7 +151,6 @@ def get_text(key: str, language: str = None) -> str:
     return TRANSLATIONS.get(language, {}).get(key, key)
 
 def get_available_languages() -> dict:
-    """Get available languages"""
     return {
         "uz": "🇺🇿 O'zbek",
         "en": "🇬🇧 English",

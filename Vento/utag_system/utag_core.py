@@ -1,6 +1,3 @@
-"""
-UTAG Core - Business logic for tag commands and timers
-"""
 import asyncio
 import random
 import time
@@ -22,33 +19,23 @@ logger = logging.getLogger(__name__)
 
 
 class UtagError(Exception):
-    """Base UTAG error"""
     pass
 
 
 class ValidationError(UtagError):
-    """Validation error"""
     pass
 
 
 class RateLimitError(UtagError):
-    """Rate limit error"""
     pass
 
 
 class CommandValidator:
-    """Validates UTAG commands"""
     
     def __init__(self, settings: UtagSettings):
         self.settings = settings
     
     def validate_command(self, command: str) -> tuple[bool, str]:
-        """
-        Validate tag command
-        
-        Returns:
-            (is_valid, error_message)
-        """
         command = command.strip()
         
         if not command:
@@ -63,41 +50,31 @@ class CommandValidator:
         return True, ""
     
     def validate_timer_interval(self, interval: int) -> tuple[bool, str]:
-        """
-        Validate timer interval
-        
-        Returns:
-            (is_valid, error_message)
-        """
         if interval < 60:
             return False, "Interval kamida 60 sekund bo'lishi kerak"
         
-        if interval > 86400:  # 24 hours
+        if interval > 86400:
             return False, "Interval ko'pi bilan 24 soat bo'lishi mumkin"
         
         return True, ""
 
 
 class TagMessageSelector:
-    """Selects random tag messages"""
     
     def __init__(self, messages: Dict[int, str] = None):
         self.messages = messages or DEFAULT_TAG_MESSAGES
     
     def get_random_message(self) -> str:
-        """Get random tag message"""
         if not self.messages:
             return "Salom! 👋"
         
         return random.choice(list(self.messages.values()))
     
     def get_message_by_id(self, message_id: int) -> Optional[str]:
-        """Get specific message by ID"""
         return self.messages.get(message_id)
 
 
 class TagCommand:
-    """Represents a custom tag command"""
     
     def __init__(self, user_id: int, command: str, message: str, created_at: float = 0):
         self.user_id = user_id
@@ -106,7 +83,6 @@ class TagCommand:
         self.created_at = created_at if created_at > 0 else time.time()
     
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary"""
         return {
             "user_id": self.user_id,
             "command": self.command,
@@ -116,7 +92,6 @@ class TagCommand:
     
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'TagCommand':
-        """Create from dictionary"""
         return cls(
             data["user_id"],
             data["command"],
@@ -126,7 +101,6 @@ class TagCommand:
 
 
 class TimerTask:
-    """Represents a scheduled UTAG timer"""
     
     def __init__(self, user_id: int, chat_id: int, interval: int, message: str = None, repeat_count: int = 1, repeat_delay: int = 5):
         self.user_id = user_id
@@ -140,18 +114,15 @@ class TimerTask:
         self.created_at = time.time()
     
     def should_send(self) -> bool:
-        """Check if timer should send now"""
         if not self.is_active:
             return False
         
         return time.time() - self.last_sent >= self.interval
     
     def mark_sent(self):
-        """Mark timer as sent"""
         self.last_sent = time.time()
     
     def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary"""
         return {
             "user_id": self.user_id,
             "chat_id": self.chat_id,
@@ -166,7 +137,6 @@ class TimerTask:
     
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> 'TimerTask':
-        """Create from dictionary"""
         timer = cls(
             data["user_id"],
             data["chat_id"],
@@ -182,22 +152,18 @@ class TimerTask:
 
 
 class CommandManager:
-    """Manages custom tag commands"""
     
     def __init__(self, settings: UtagSettings):
         self.settings = settings
-        self.commands: Dict[int, Dict[str, TagCommand]] = {}  # user_id -> {command: TagCommand}
+        self.commands: Dict[int, Dict[str, TagCommand]] = {}
         self._lock = asyncio.Lock()
     
     async def add_command(self, user_id: int, command: str, message: str) -> bool:
-        """Add custom command"""
         async with self._lock:
-            # Check limit
             user_commands = self.commands.get(user_id, {})
             if len(user_commands) >= self.settings.max_custom_commands:
                 return False
             
-            # Save to database
             try:
                 from database_adapter import UtagDatabaseAdapter
                 db_success = await UtagDatabaseAdapter.save_custom_command(user_id, command, message)
@@ -208,7 +174,6 @@ class CommandManager:
                 logger.error(f"Error saving custom command to database: {e}")
                 return False
             
-            # Add command to memory cache
             if user_id not in self.commands:
                 self.commands[user_id] = {}
             
@@ -216,10 +181,8 @@ class CommandManager:
             return True
     
     async def remove_command(self, user_id: int, command: str) -> bool:
-        """Remove custom command"""
         async with self._lock:
             if user_id in self.commands and command in self.commands[user_id]:
-                # Delete from database
                 try:
                     from database_adapter import UtagDatabaseAdapter
                     db_success = await UtagDatabaseAdapter.delete_custom_command(user_id, command)
@@ -230,37 +193,31 @@ class CommandManager:
                     logger.error(f"Error deleting custom command from database: {e}")
                     return False
                 
-                # Delete from cache
                 del self.commands[user_id][command]
                 return True
             return False
     
     async def get_user_commands(self, user_id: int) -> List[TagCommand]:
-        """Get user's commands"""
         async with self._lock:
             return list(self.commands.get(user_id, {}).values())
     
     async def get_command(self, user_id: int, command: str) -> Optional[TagCommand]:
-        """Get specific command"""
         async with self._lock:
             return self.commands.get(user_id, {}).get(command)
     
     async def command_exists(self, user_id: int, command: str) -> bool:
-        """Check if command exists"""
         async with self._lock:
             return command in self.commands.get(user_id, {})
 
 
 class TimerManager:
-    """Manages UTAG timers"""
     
     def __init__(self, settings: UtagSettings):
         self.settings = settings
-        self.timers: Dict[int, List[TimerTask]] = {}  # user_id -> [TimerTask]
+        self.timers: Dict[int, List[TimerTask]] = {}
         self._lock = asyncio.Lock()
     
     async def add_timer(self, user_id: int, chat_id: int, interval: int, message: str = None) -> TimerTask:
-        """Add timer"""
         async with self._lock:
             timer = TimerTask(user_id, chat_id, interval, message)
             
@@ -269,7 +226,6 @@ class TimerManager:
             
             self.timers[user_id].append(timer)
             
-            # Save to database
             try:
                 from database_adapter import UtagDatabaseAdapter
                 await UtagDatabaseAdapter.save_timer(
@@ -282,7 +238,6 @@ class TimerManager:
             return timer
     
     async def remove_timer(self, user_id: int, chat_id: int) -> bool:
-        """Remove timer"""
         async with self._lock:
             if user_id in self.timers:
                 self.timers[user_id] = [
@@ -290,7 +245,6 @@ class TimerManager:
                     if t.chat_id != chat_id
                 ]
                 
-                # Remove from database
                 try:
                     from database_adapter import UtagDatabaseAdapter
                     await UtagDatabaseAdapter.delete_timer(user_id, chat_id)
@@ -301,12 +255,10 @@ class TimerManager:
             return False
     
     async def get_user_timers(self, user_id: int) -> List[TimerTask]:
-        """Get user's timers"""
         async with self._lock:
             return self.timers.get(user_id, []).copy()
     
     async def get_due_timers(self) -> List[TimerTask]:
-        """Get timers that should send now"""
         async with self._lock:
             due_timers = []
             for user_id, timers in self.timers.items():
@@ -316,7 +268,6 @@ class TimerManager:
             return due_timers
     
     async def load_timers_from_database(self):
-        """Load timers from database on startup"""
         try:
             from database_adapter import UtagDatabaseAdapter
             all_timers = await UtagDatabaseAdapter.get_all_active_timers()
@@ -329,7 +280,6 @@ class TimerManager:
                     if user_id not in self.timers:
                         self.timers[user_id] = []
                     
-                    # Check if timer already exists
                     existing = any(t.chat_id == chat_id for t in self.timers[user_id])
                     if not existing:
                         timer = TimerTask.from_dict(timer_data)
@@ -340,14 +290,12 @@ class TimerManager:
             logger.warning("Error loading timers from database: %s", e)
     
     async def update_timer_last_sent(self, user_id: int, chat_id: int):
-        """Update timer last sent timestamp in memory and database"""
         async with self._lock:
             if user_id in self.timers:
                 for timer in self.timers[user_id]:
                     if timer.chat_id == chat_id:
                         timer.mark_sent()
                         
-                        # Update in database
                         try:
                             from database_adapter import UtagDatabaseAdapter
                             await UtagDatabaseAdapter.update_timer_last_sent(
@@ -358,12 +306,10 @@ class TimerManager:
                         break
     
     async def mark_timer_sent(self, timer: TimerTask):
-        """Mark timer as sent"""
         await self.update_timer_last_sent(timer.user_id, timer.chat_id)
 
 
 class UtagService:
-    """Main UTAG service coordinating all components"""
     
     def __init__(self, settings: UtagSettings):
         self.settings = settings
@@ -371,18 +317,15 @@ class UtagService:
         self.message_selector = TagMessageSelector()
         self.command_manager = CommandManager(settings)
         self.timer_manager = TimerManager(settings)
-        self.active_tasks: Dict[int, Dict[str, Any]] = {}  # user_id -> task_info
+        self.active_tasks: Dict[int, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._initialized = False
-        self.user_commands: Dict[int, Dict[str, str]] = {}  # user_id -> {command_type: custom_command}
+        self.user_commands: Dict[int, Dict[str, str]] = {}
     
     async def initialize(self):
-        """Initialize service by loading data from database"""
         if not self._initialized:
-            # Load timers
             await self.timer_manager.load_timers_from_database()
             
-            # Load custom tag commands
             try:
                 from database_adapter import UtagDatabaseAdapter
                 all_cmds = await UtagDatabaseAdapter.get_all_custom_commands()
@@ -403,17 +346,13 @@ class UtagService:
             self._initialized = True
     
     async def get_user_command(self, user_id: int, command_type: str) -> str:
-        """Get user's custom command for a type"""
-        # Check memory cache
         if user_id in self.user_commands and command_type in self.user_commands[user_id]:
             return self.user_commands[user_id][command_type]
         
-        # Load from database
         try:
             from database_adapter import UtagDatabaseAdapter
             custom_cmd = await UtagDatabaseAdapter.get_user_command_preference(user_id, command_type)
             
-            # Cache in memory
             if user_id not in self.user_commands:
                 self.user_commands[user_id] = {}
             self.user_commands[user_id][command_type] = custom_cmd
@@ -421,16 +360,14 @@ class UtagService:
             return custom_cmd
         except Exception as e:
             logger.warning("Error getting user command preference: %s", e)
-            return command_type  # Fallback to default
+            return command_type
     
     async def set_user_command(self, user_id: int, command_type: str, custom_command: str) -> bool:
-        """Set user's custom command for a type"""
         try:
             from database_adapter import UtagDatabaseAdapter
             success = await UtagDatabaseAdapter.set_user_command_preference(user_id, command_type, custom_command)
             
             if success:
-                # Update memory cache
                 if user_id not in self.user_commands:
                     self.user_commands[user_id] = {}
                 self.user_commands[user_id][command_type] = custom_command
@@ -441,18 +378,14 @@ class UtagService:
             return False
     
     async def add_custom_command(self, user_id: int, command: str, message: str) -> tuple[bool, str]:
-        """Add custom command"""
-        # Validate command
         is_valid, error = self.validator.validate_command(command)
         if not is_valid:
             return False, error
         
-        # Check if command already exists
         exists = await self.command_manager.command_exists(user_id, command)
         if exists:
             return False, "Komanda allaqachon mavjud"
         
-        # Add command
         success = await self.command_manager.add_command(user_id, command, message)
         if success:
             return True, self.settings.messages["command_added"]
@@ -460,7 +393,6 @@ class UtagService:
             return False, self.settings.messages["error_limit"]
     
     async def remove_custom_command(self, user_id: int, command: str) -> tuple[bool, str]:
-        """Remove custom command"""
         success = await self.command_manager.remove_command(user_id, command)
         if success:
             return True, self.settings.messages["command_removed"]
@@ -468,29 +400,23 @@ class UtagService:
             return False, self.settings.messages["error_not_found"]
     
     async def get_user_commands(self, user_id: int) -> List[TagCommand]:
-        """Get user's commands"""
         return await self.command_manager.get_user_commands(user_id)
     
     async def execute_command(self, user_id: int, command: str) -> Optional[str]:
-        """Execute tag command and return message"""
         tag_command = await self.command_manager.get_command(user_id, command)
         if tag_command:
             return tag_command.message
         return None
     
     async def add_timer(self, user_id: int, chat_id: int, interval: int, message: str = None) -> tuple[bool, str]:
-        """Add timer"""
-        # Validate interval
         is_valid, error = self.validator.validate_timer_interval(interval)
         if not is_valid:
             return False, error
         
-        # Add timer
         await self.timer_manager.add_timer(user_id, chat_id, interval, message)
         return True, self.settings.messages["timer_set"]
     
     async def remove_timer(self, user_id: int, chat_id: int) -> tuple[bool, str]:
-        """Remove timer"""
         success = await self.timer_manager.remove_timer(user_id, chat_id)
         if success:
             return True, self.settings.messages["timer_removed"]
@@ -498,16 +424,9 @@ class UtagService:
             return False, self.settings.messages["error_not_found"]
     
     async def get_user_timers(self, user_id: int) -> List[TimerTask]:
-        """Get user's timers"""
         return await self.timer_manager.get_user_timers(user_id)
     
     async def process_due_timers(self, client: Client) -> List[tuple[TimerTask, bool]]:
-        """
-        Process due timers and send messages
-        
-        Returns:
-            List of (timer, success) tuples
-        """
         due_timers = await self.timer_manager.get_due_timers()
         results = []
         
@@ -533,17 +452,14 @@ class UtagService:
         return results
 
     async def get_active_tagging_count(self, user_id: int) -> int:
-        """Get active tagging tasks count for user"""
         async with self._lock:
             return sum(1 for k, v in self.active_tasks.items() if v["user_id"] == user_id)
 
     async def get_active_tagging_processes(self, user_id: int) -> list:
-        """Get active tagging tasks list for user"""
         async with self._lock:
             return [v for k, v in self.active_tasks.items() if v["user_id"] == user_id]
 
     async def stop_tagging(self, user_id: int, chat_id: int) -> bool:
-        """Stop tagging process"""
         process_key = f"{user_id}_{chat_id}"
         async with self._lock:
             if process_key in self.active_tasks:
@@ -553,7 +469,6 @@ class UtagService:
             return False
 
     async def stop_all_tagging(self, user_id: int) -> int:
-        """Stop all tagging processes for user"""
         async with self._lock:
             count = 0
             for k, v in self.active_tasks.items():
@@ -565,7 +480,6 @@ class UtagService:
             return count
 
     async def pause_tagging(self, user_id: int, chat_id: int) -> bool:
-        """Pause tagging process"""
         process_key = f"{user_id}_{chat_id}"
         async with self._lock:
             if process_key in self.active_tasks:
@@ -575,7 +489,6 @@ class UtagService:
             return False
 
     async def resume_tagging(self, user_id: int, chat_id: int) -> bool:
-        """Resume tagging process"""
         process_key = f"{user_id}_{chat_id}"
         async with self._lock:
             if process_key in self.active_tasks:
@@ -596,15 +509,12 @@ class UtagService:
         settings: dict,
         command: str
     ) -> tuple[bool, str]:
-        """Start background tagging process"""
         process_key = f"{user_id}_{chat_id}"
         
-        # 1. Prevent duplicate active tasks per user/group
         async with self._lock:
             if process_key in self.active_tasks:
                 return False, "Siz allaqachon bu guruhda utag ishlatyapsiz!"
             
-            # Check parallel limit
             active_count = sum(1 for k, v in self.active_tasks.items() if v["user_id"] == user_id)
             if active_count >= self.settings.max_parallel_utag:
                 return False, f"Maksimal parallel utag limiti ({self.settings.max_parallel_utag}) ga yetdingiz."
@@ -612,7 +522,6 @@ class UtagService:
             stop_flag = [False]
             pause_flag = [False]
             
-            # Create task representation
             self.active_tasks[process_key] = {
                 "user_id": user_id,
                 "chat_id": chat_id,
@@ -627,7 +536,6 @@ class UtagService:
                 "consecutive_failures": 0
             }
             
-                        # Start background tagging loop
             from task_supervisor import schedule_guarded
             task = schedule_guarded("UTAG Tagging Task", self._run_tagging_process(
                     user_id, chat_id, client, user_client, members, 
@@ -653,15 +561,12 @@ class UtagService:
         stop_flag: List[bool],
         pause_flag: List[bool]
     ):
-        """Background tagging execution loop"""
         process_key = f"{user_id}_{chat_id}"
         
-        # [STEP 1] Task started
         logger.info(f"[STEP 1] Task started: user_id={user_id}, chat_id={chat_id}, members_count={len(members)}, use_random={use_random_messages}")
         logger.info(f"[DEBUG UTAG] Task Execution Started: user_id={user_id}, chat_id={chat_id}, members_count={len(members)}, use_random={use_random_messages}")
         
         try:
-            # Integrate with queue_manager
             logger.info("[STEP 2] About to import queue_manager functions")
             from queue_manager import queue_manager, register_active_task, update_task_progress, unregister_active_task
             logger.info("[STEP 2a] queue_manager functions imported successfully")
@@ -681,7 +586,6 @@ class UtagService:
             )
             logger.info("[STEP 2d] register_active_task() completed")
             
-            # Speed delays settings
             logger.info("[STEP 3] About to parse settings")
             speed_seconds = get_utag_speed_seconds(settings)
             show_completion = settings.get("utag_completion_msg", True)
@@ -696,22 +600,18 @@ class UtagService:
             used_messages = []
             progress_throttler = ProgressThrottler(speed_seconds)
 
-            # [STEP 4] Check flags before loop
             logger.info(f"[STEP 4] Pre-loop flag check: stop_flag={stop_flag[0]}, pause_flag={pause_flag[0]}, process_key in active_tasks={process_key in self.active_tasks}")
             logger.info(f"[FLAG CHECK] stop_flag[0]={stop_flag[0]}, pause_flag[0]={pause_flag[0]}, process_key={process_key}, in_active_tasks={process_key in self.active_tasks}")
             
-            # [STEP 5] About to enter member loop
             logger.info(f"[STEP 5] About to enter member loop with {len(members)} members")
             logger.info(f"[LOOP START] Entering for loop with {len(members)} members")
             
             for idx, username in enumerate(members, 1):
-                # [STEP 6] First iteration check
                 logger.info(f"[STEP 6] Loop iteration {idx} starting")
                 if idx == 1:
                     logger.info(f"[STEP 6] First iteration: idx={idx}, username={username}")
                     logger.info(f"[DEBUG UTAG] First iteration started: idx={idx}, username={username}")
                 
-                # Check cancellation/stop flags
                 logger.info(f"[STEP 7] Iteration {idx}: Checking stop_flag={stop_flag[0]}, process_key in active_tasks={process_key in self.active_tasks}")
                 logger.info(f"[FLAG CHECK 2] stop_flag={stop_flag[0]}, process_key_exists={process_key in self.active_tasks}")
                 if stop_flag[0] or process_key not in self.active_tasks:
@@ -719,7 +619,6 @@ class UtagService:
                     logger.info(f"[BREAK 1] Stop flag or missing process_key: stop_flag={stop_flag[0]}, in_active_tasks={process_key in self.active_tasks}")
                     break
                 
-                # Check pause flag
                 logger.info(f"[STEP 8] Iteration {idx}: Checking pause_flag={pause_flag[0]}")
                 if pause_flag[0]:
                     logger.info(f"[DEBUG UTAG] Task is paused. Waiting for resume...")
@@ -735,7 +634,6 @@ class UtagService:
                     logger.info(f"[BREAK 3] Stop flag after pause: stop_flag={stop_flag[0]}, in_active_tasks={process_key in self.active_tasks}")
                     break
                 
-                # Get current stats
                 logger.info(f"[STEP 9] Iteration {idx}: Getting process stats")
                 async with self._lock:
                     process_info = self.active_tasks.get(process_key)
@@ -748,7 +646,6 @@ class UtagService:
                     last_message_id = process_info.get("last_message_id")
                 logger.info(f"[STEP 9a] Stats retrieved: consecutive_deletions={consecutive_deletions}, consecutive_failures={consecutive_failures}, last_message_id={last_message_id}")
                 
-                # Check if the previous message was deleted by admins (auto-stop guard)
                 logger.info(f"[STEP 10] Iteration {idx}: Checking auto-stop on delete")
                 if last_message_id and auto_stop_on_delete:
                     try:
@@ -772,7 +669,6 @@ class UtagService:
                     except Exception as e:
                         logger.error(f"[UTAG] Error checking deleted message: {e}")
                 
-                # Select tagging text
                 logger.info(f"[STEP 11] Iteration {idx}: Selecting message text")
                 if use_random_messages:
                     available = [k for k in DEFAULT_TAG_MESSAGES.keys() if k not in used_messages]
@@ -790,10 +686,8 @@ class UtagService:
                 
                 await ActionEngine.apply_dispatch_suppression(user_client, chat_id, settings, settings)
 
-                # Choose parse_mode: only use 'html' when tg-emoji is present, otherwise omit to avoid parsing issues
                 use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
                 
-                # Send the tag message
                 logger.info(f"[STEP 13] Iteration {idx}: About to send message")
                 logger.info(f"[DEBUG UTAG] [{idx}/{len(members)}] Sending tag message to {chat_id}: '{message_text}' (parse_mode={'html' if use_html_parse else 'None/omitted'})")
                 try:
@@ -810,7 +704,6 @@ class UtagService:
                             self.active_tasks[process_key]["consecutive_failures"] = 0
                             self.active_tasks[process_key]["last_message_id"] = sent_msg.id
                             
-                            # Sync progress to queue_manager
                             progress_pct = int((self.active_tasks[process_key]["tagged"] / len(members)) * 100)
                             if progress_throttler.should_update():
                                 logger.info(f"[STEP 15] Iteration {idx}: Updating queue_manager progress to {progress_pct}%")
@@ -857,16 +750,13 @@ class UtagService:
                         logger.info(f"[BREAK 7] 5 consecutive failures")
                         break
                 
-                # Apply delay between tagging messages
                 logger.info(f"[STEP 17] Iteration {idx}: Applying delay")
                 logger.info(f"[DEBUG UTAG] Sleeping for {speed_seconds:.2f}s before next tag.")
                 await asyncio.sleep(speed_seconds)
                 logger.info(f"[STEP 18] Iteration {idx}: Delay complete, continuing to next iteration")
             
-            # [STEP 19] Loop finished
             logger.info(f"[STEP 19] Member loop finished. Total iterations: {idx if 'idx' in locals() else 0}")
             
-            # Send completion notification in group chat
             logger.info(f"[STEP 20] Checking completion report: show_completion={show_completion}")
             if show_completion:
                 async with self._lock:
@@ -879,19 +769,15 @@ class UtagService:
                 logger.info(f"[STEP 21] Completion notification sent: tagged={tagged}")
                     
         except Exception as e:
-            # [UNCAUGHT EXCEPTION] Full traceback for any unhandled exception
             logger.exception(f"[UNCAUGHT EXCEPTION] Unhandled exception in _run_tagging_process: {e}")
             logger.info(f"[FATAL] Task terminated due to uncaught exception")
             import traceback
             logger.info(f"[FATAL TRACEBACK]\n{traceback.format_exc()}")
         finally:
-            # [STEP 22] Cleanup
             logger.info(f"[STEP 22] Entering finally block for cleanup")
-            # Cleanup active task completely
             async with self._lock:
                 self.active_tasks.pop(process_key, None)
             
-            # Unregister task from queue manager
             logger.info(f"[STEP 23] About to unregister from queue_manager")
             await unregister_active_task(user_id)
             logger.info(f"[STEP 24] Unregistered from queue_manager")

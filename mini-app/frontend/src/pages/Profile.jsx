@@ -42,7 +42,6 @@ export default function Profile({ user, onStartLogin }) {
         <h1>Profil</h1>
       </div>
 
-      {/* Avatar + name */}
       <div className="card" style={{ textAlign: 'center', padding: '28px 20px' }}>
         {user?.photo_url
           ? <img src={user.photo_url} alt="avatar" style={{ width: 80, height: 80, borderRadius: '50%', border: '3px solid var(--accent)', marginBottom: 12, objectFit: 'cover' }} />
@@ -64,7 +63,6 @@ export default function Profile({ user, onStartLogin }) {
         )}
       </div>
 
-      {/* Info */}
       <div className="card">
         <div className="list-item">
           <div className="item-left">
@@ -117,7 +115,6 @@ export default function Profile({ user, onStartLogin }) {
         )}
       </div>
 
-      {/* Sessiya holati */}
       <p className="section-title">Telegram Sessiya</p>
       <div className="card" style={{ marginBottom: 16 }}>
         {loadingSession ? (
@@ -170,7 +167,6 @@ export default function Profile({ user, onStartLogin }) {
         )}
       </div>
 
-      {/* Close button */}
       <button
         className="btn btn-ghost"
         onClick={() => tg?.close()}

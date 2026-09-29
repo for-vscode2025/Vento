@@ -1,37 +1,28 @@
-"""
-MassDM Configuration - System settings and constants
-"""
 from dataclasses import dataclass
 from typing import Dict, List
 
 
 @dataclass
 class MassDMSettings:
-    """MassDM system settings"""
     
-    # Rate limiting
     max_concurrent_massdm: int = 5
     max_massdm_per_user: int = 1
     default_delay: float = 5.0
     min_delay: float = 3.0
     max_delay: float = 10.0
     
-    # Auto-stop settings
-    floodwait_auto_stop_threshold: int = 300  # seconds
+    floodwait_auto_stop_threshold: int = 300
     consecutive_failures_auto_stop: int = 5
     daily_limit_warning: int = 35
-    auto_stop_on_high_risk: bool = True  # Enable auto-stop on SpamBot restriction
+    auto_stop_on_high_risk: bool = True
     
-    # SpamBot settings
-    spambot_check_interval: int = 10  # check every 10 messages
+    spambot_check_interval: int = 10
     spambot_check_milestones: List[int] = None
     spambot_timeout: float = 5.0
     
-    # Auto-delete settings
     auto_delete_enabled: bool = False
-    auto_delete_delay: int = 60  # seconds
+    auto_delete_delay: int = 60
     
-    # Messages
     messages: Dict[str, str] = None
     
     def __post_init__(self):
@@ -57,9 +48,7 @@ class MassDMSettings:
 
 
 class MassDMConstants:
-    """MassDM system constants"""
     
-    # States
     STATE_IDLE = "idle"
     STATE_SETUP_SELECT_GROUP = "setup_select_group"
     STATE_SETUP_ENTER_MESSAGE = "setup_enter_message"
@@ -69,7 +58,6 @@ class MassDMConstants:
     STATE_STOPPED = "stopped"
     STATE_COMPLETED = "completed"
     
-    # Callback data
     CALLBACK_MASSDM_START = "massdm_start"
     CALLBACK_MASSDM_STOP = "massdm_stop"
     CALLBACK_MASSDM_PAUSE = "massdm_pause"
@@ -78,7 +66,6 @@ class MassDMConstants:
     CALLBACK_MASSDM_CONFIRM = "massdm_confirm"
     CALLBACK_MASSDM_CANCEL = "massdm_cancel"
     
-    # Buttons
     BUTTON_START = "🚀 Boshlash"
     BUTTON_STOP = "⏸️ To'xtatish"
     BUTTON_PAUSE = "⏸️ Pauza"
@@ -87,7 +74,6 @@ class MassDMConstants:
     BUTTON_CONFIRM = "✅ Tasdiqlash"
     BUTTON_BACK = "🔙 Orqaga"
     
-    # Error types
     ERROR_BLOCKED = "🚫 Blok"
     ERROR_DEACTIVATED = "💀 O'chirilgan"
     ERROR_NOT_FOUND = "❓ Topilmadi"
@@ -100,10 +86,8 @@ class MassDMConstants:
     ERROR_UNKNOWN = "⚠️ Noma'lum"
 
 
-# SpamBot keywords
 SPAMBOT_UNLOCK_KEYWORDS = ["qush", "bird", "erkin", "free", "premium", "unlimited", "no limits"]
 SPAMBOT_RESTRICTION_KEYWORDS = ["limited", "cheklov", "restricted", "spam", "blocked", "ban"]
 
 
-# Default settings instance
 default_settings = MassDMSettings()

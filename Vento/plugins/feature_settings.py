@@ -1,16 +1,3 @@
-"""
-Funksiyalar menyusi (faqat adminlar uchun ko'rinadi va ishlaydi):
-- "⚙️ Funksiyalar" tugmasi → boshqaruv paneli (ruxsatnoma kerak).
-- /gfeat → global (hamma uchun) yoq/o'chir.
-- /feat <user_id> → bitta foydalanuvchi uchun yoq/o'chir.
-- /featmgr → owner: adminlarga boshqarish ruxsatnomasini berish/olish.
-
-Qoidalar:
-- Boshqarish uchun "feature management" ruxsatnomasi kerak (owner'da doim bor).
-- Admin o'zining funksiyalarini o'zgartira olmaydi — uni owner boshqaradi.
-- Funksiyalardan foydalanishda faqat OWNER (SUPER_ADMIN_ID) cheklovlardan
-  mustasno; adminlar va userlar flaglarga bo'ysunadi.
-"""
 
 import logging
 
@@ -81,11 +68,8 @@ def _user_panel_keyboard(target_uid: int, flags: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-# ------------------------- "⚙️ Funksiyalar" tugmasi (faqat admin) -------------------------
-
 @Client.on_message(filters.private & filters.text, group=-7)
 async def features_menu_command(client: Client, message: Message):
-    """'⚙️ Funksiyalar' tugmasi — faqat adminlar uchun."""
     if not message.from_user or (message.text or "").strip() != FEATURES_BTN:
         raise ContinuePropagation
 
@@ -102,11 +86,7 @@ async def features_menu_command(client: Client, message: Message):
     raise StopPropagation
 
 
-
-# ------------------------- Boshqarish ruxsatnoma tekshiruvi -------------------------
-
 async def _check_manager(cq_or_msg) -> bool:
-    """Boshqarish ruxsatnomasini tekshiradi. Ruxsat bo'lmasa 'ruxsat yo'q' javobi beradi."""
     uid = cq_or_msg.from_user.id
     if await can_manage_features(uid):
         return True
@@ -118,11 +98,8 @@ async def _check_manager(cq_or_msg) -> bool:
 
 
 def _self_edit_denied(actor_id: int, target_id: int) -> bool:
-    """Admin o'zining funksiyalarini o'zgartira olmaydi (owner mustasno)."""
     return actor_id == target_id and not is_owner(actor_id)
 
-
-# ------------------------- Admin: global UI -------------------------
 
 _GFEAT_USAGE_TEXT = (
     "ℹ️ **Foydalanish:** `/gfeat <funksiya> <on|off>`\n\n"
@@ -152,7 +129,6 @@ def _status_list_text(flags: dict, title: str) -> str:
 
 @Client.on_message(filters.private & filters.command(["gfeat", "globalfeatures"]))
 async def global_features_command(client: Client, message: Message):
-    """/gfeat <funksiya> <on|off> — funksiyani hamma uchun yoq/o'chir (ruxsatnoma kerak)."""
     if not is_admin(message.from_user.id):
         return
     if not await _check_manager(message):
@@ -214,7 +190,6 @@ async def global_feature_refresh_callback(client: Client, cq: CallbackQuery):
     await cq.message.edit_text(_GLOBAL_MENU_TEXT, reply_markup=_global_keyboard(flags))
     await cq.answer("🔄 Yangilandi")
 
-# ------------------------- Admin: bitta user uchun -------------------------
 
 _USER_PANEL_TEXT = (
     "👤 **Foydalanuvchi funksiyalari** (admin)\n\n"
@@ -237,7 +212,6 @@ def _user_panel_keyboard(target_uid: int, flags: dict) -> InlineKeyboardMarkup:
 
 @Client.on_message(filters.private & filters.command("feat"))
 async def user_feature_command(client: Client, message: Message):
-    """/feat <funksiya> <user_id> <on|off> — bitta user uchun yoq/o'chir (ruxsatnoma kerak)."""
     if not is_admin(message.from_user.id):
         return
     if not await _check_manager(message):
@@ -318,11 +292,9 @@ async def user_feature_toggle_callback(client: Client, cq: CallbackQuery):
     else:
         await cq.answer("⚠️ Saqlashda xatolik, qayta urinib ko'ring", show_alert=True)
 
-# ------------------------- Owner: boshqarish ruxsatnomalari -------------------------
 
 @Client.on_message(filters.private & filters.command("featmgr"))
 async def feature_manager_command(client: Client, message: Message):
-    """/featmgr <admin_id> on|off — faqat owner: adminlarga boshqarish ruxsatnomasi."""
     if not is_owner(message.from_user.id):
         await message.reply_text("⛔️ Bu buyruq faqat **owner** uchun.")
         return
@@ -365,5 +337,4 @@ async def feature_manager_command(client: Client, message: Message):
     else:
         await message.reply_text("⚠️ Saqlashda xatolik, qayta urinib ko'ring.")
 
-# gate_feature shu yerdan ham eksport qilinadi (qulaylik uchun)
 __all__ = ["gate_feature", "FEATURES_BTN", "NO_PERMISSION_TEXT"]
