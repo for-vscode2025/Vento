@@ -751,8 +751,11 @@ class UtagService:
                         break
                 
                 logger.info(f"[STEP 17] Iteration {idx}: Applying delay")
-                logger.info(f"[DEBUG UTAG] Sleeping for {speed_seconds:.2f}s before next tag.")
-                await asyncio.sleep(speed_seconds)
+                # Add random jitter to avoid spam detection
+                random_delay = random.uniform(0.1, 0.3)
+                total_delay = speed_seconds + random_delay
+                logger.info(f"[DEBUG UTAG] Sleeping for {total_delay:.2f}s (base={speed_seconds:.2f}s + jitter={random_delay:.2f}s) before next tag.")
+                await asyncio.sleep(total_delay)
                 logger.info(f"[STEP 18] Iteration {idx}: Delay complete, continuing to next iteration")
             
             logger.info(f"[STEP 19] Member loop finished. Total iterations: {idx if 'idx' in locals() else 0}")
