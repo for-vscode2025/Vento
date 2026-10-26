@@ -222,12 +222,13 @@ async def grant_subscription(user_id: int, days: int = 30) -> int:
     new_expiry = base + days * 86400
 
     _user_status_cache.pop(user_id, None)
+    now = int(time.time())
     async with get_db_connection() as db:
         await db.execute(
-            "INSERT INTO users (user_id, expiry_date, warned, username, first_name, is_active) "
-            "VALUES ($1, $2, 0, NULL, NULL, 1) "
-            "ON CONFLICT(user_id) DO UPDATE SET expiry_date = $3, warned = 0, is_active = 1",
-            (user_id, new_expiry, new_expiry)
+            "INSERT INTO users (user_id, expiry_date, joined_date, warned, username, first_name, is_active) "
+            "VALUES ($1, $2, $3, 0, NULL, NULL, 1) "
+            "ON CONFLICT(user_id) DO UPDATE SET expiry_date = $4, warned = 0, is_active = 1",
+            (user_id, new_expiry, now, new_expiry)
         )
         await db.commit()
 
@@ -518,12 +519,13 @@ async def claim_pending_payment(payment_id: str, new_status: str, granted_expiry
 
 async def add_or_update_user(user_id, expiry_date, username=None, first_name=None):
     _user_status_cache.pop(user_id, None)
+    now = int(time.time())
     async with get_db_connection() as db:
         await db.execute('''
-            INSERT INTO users (user_id, expiry_date, warned, username, first_name, is_active)
-            VALUES ($1, $2, 0, $3, $4, 1)
-            ON CONFLICT(user_id) DO UPDATE SET expiry_date = $5, warned = 0, username = $6, first_name = $7, is_active = 1
-        ''', (user_id, expiry_date, username, first_name, expiry_date, username, first_name))
+            INSERT INTO users (user_id, expiry_date, joined_date, warned, username, first_name, is_active)
+            VALUES ($1, $2, $3, 0, $4, $5, 1)
+            ON CONFLICT(user_id) DO UPDATE SET expiry_date = $6, warned = 0, username = $7, first_name = $8, is_active = 1
+        ''', (user_id, expiry_date, now, username, first_name, expiry_date, username, first_name))
         try:
             await db.execute("DELETE FROM pending_approvals WHERE user_id = $1", (user_id,))
         except Exception:
