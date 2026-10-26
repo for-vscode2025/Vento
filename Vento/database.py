@@ -1512,6 +1512,16 @@ async def init_database_tables():
             )
         ''')
         
+        # Add missing columns to existing tables
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS expiry_date BIGINT")
+        except Exception:
+            pass
+        try:
+            await db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS warned INTEGER DEFAULT 0")
+        except Exception:
+            pass
+        
         await db.commit()
     
     _db_tables_initialized = True
