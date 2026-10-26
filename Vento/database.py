@@ -1309,9 +1309,12 @@ async def init_database_tables():
                 last_seen BIGINT NOT NULL,
                 language TEXT DEFAULT 'uz',
                 expiry_date BIGINT,
-                warned INTEGER DEFAULT 0
+                warned INTEGER DEFAULT 0,
+                is_active INTEGER DEFAULT 1
             )
         ''')
+        # Backfill is_active column for existing databases that lack it
+        await db.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active INTEGER DEFAULT 1')
         
         await db.execute('''
             CREATE TABLE IF NOT EXISTS free_users (
@@ -1381,7 +1384,102 @@ async def init_database_tables():
                 phone TEXT
             )
         ''')
-        
+
+        # Admin loglari
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS admin_logs (
+                id SERIAL PRIMARY KEY,
+                admin_id BIGINT NOT NULL,
+                action TEXT NOT NULL,
+                target_id BIGINT,
+                details TEXT,
+                timestamp BIGINT NOT NULL
+            )
+        ''')
+
+        # Foydalanuvchi harakatlari
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_actions (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                action TEXT NOT NULL,
+                timestamp BIGINT NOT NULL
+            )
+        ''')
+
+        # To'lovlar
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS payments (
+                payment_id TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                amount INTEGER NOT NULL,
+                currency TEXT NOT NULL,
+                invoice_payload TEXT,
+                status TEXT NOT NULL DEFAULT 'paid',
+                grant_status TEXT NOT NULL DEFAULT 'pending',
+                granted_expiry BIGINT DEFAULT 0,
+                created_at BIGINT DEFAULT 0,
+                granted_at BIGINT DEFAULT 0
+            )
+        ''')
+
+        # Adminlar
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS admins (
+                admin_id BIGINT PRIMARY KEY,
+                joined_date BIGINT NOT NULL,
+                admin_date BIGINT NOT NULL,
+                can_add_admin INTEGER DEFAULT 1,
+                can_ban INTEGER DEFAULT 1,
+                can_clear_db INTEGER DEFAULT 1,
+                can_broadcast INTEGER DEFAULT 1,
+                can_manage_users INTEGER DEFAULT 1,
+                can_manage_scraper INTEGER DEFAULT 1,
+                can_use_owner_ux INTEGER DEFAULT 1,
+                can_manage_xp INTEGER DEFAULT 1
+            )
+        ''')
+
+        # Yangilanishlar
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS updates (
+                id SERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at BIGINT NOT NULL,
+                created_by BIGINT NOT NULL
+            )
+        ''')
+
+        # O'qilgan yangilanishlar
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS read_updates (
+                user_id BIGINT NOT NULL,
+                update_id INTEGER NOT NULL,
+                PRIMARY KEY (user_id, update_id)
+            )
+        ''')
+
+        # Foydalanuvchi sozlamalari
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id BIGINT PRIMARY KEY,
+                disable_update_notifications INTEGER DEFAULT 0,
+                utag_atag_cmd TEXT DEFAULT 'atag',
+                utag_stop_cmd TEXT DEFAULT 'stop',
+                utag_pause_cmd TEXT DEFAULT 'pause',
+                utag_resume_cmd TEXT DEFAULT 'resume'
+            )
+        ''')
+
+        # Foydalanuvchi limitleri
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_limits (
+                user_id BIGINT PRIMARY KEY,
+                last_nakrutka_time BIGINT DEFAULT 0
+            )
+        ''')
+
         # Feature flags
         await db.execute('''
             CREATE TABLE IF NOT EXISTS user_feature_flags (
