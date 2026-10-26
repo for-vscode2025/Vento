@@ -5,7 +5,7 @@ from pyrogram.types import (
 )
 from database import get_user_subscription, is_free_user, register_known_user, get_unread_updates_count, get_update_notification_pref, get_known_user
 import os
-from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, SESSIONS_DIR, user_states, login_data, is_admin, MINI_APP_URL
+from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, SESSIONS_DIR, user_states, login_data, is_admin, MINI_APP_URL, OWNER_ID
 from rate_limiter import check_rate_limit
 from login_system import login_service, LoginState
 import logging
@@ -672,7 +672,7 @@ async def contact_direct_callback(client: Client, cq: CallbackQuery):
     user = await get_known_user(uid)
     lang = user.get("language", "uz") if user else "uz"
     
-    owner_id = 8513957498
+    owner_id = OWNER_ID
     
     try:
         owner = await client.get_users(owner_id)

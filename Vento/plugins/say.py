@@ -15,8 +15,6 @@ async def say_admin_filter(client: Client, _, message: Message):
 
     if message.sender_chat and message.sender_chat.id == message.chat.id:
         return True
-    if message.from_user and message.from_user.id == 1087968824:
-        return True
 
     if not message.from_user:
         return False
