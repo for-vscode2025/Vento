@@ -62,8 +62,15 @@ _cleanup_task = None
 _user_locks = {}
 
 try:
-    from eco_mode import get_mode, get_limits_by_mode
-    _mode = get_mode()
+    from eco_mode import get_limits_by_mode
+
+    try:
+        asyncio.get_running_loop()
+        _mode = "default"
+    except RuntimeError:
+        from eco_mode import get_mode
+        _mode = asyncio.run(get_mode())
+
     _ECO_LIMITS = get_limits_by_mode(_mode)
 except Exception:
     _ECO_LIMITS = {"session_idle_ttl": 600.0}
@@ -500,7 +507,7 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
 
     try:
         from eco_mode import get_mode, get_limits_by_mode
-        _mode = get_mode()
+        _mode = await get_mode()
         # Session cheklovi yo'q
         _max_sess = 9999
     except Exception:

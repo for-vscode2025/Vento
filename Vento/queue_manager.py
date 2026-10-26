@@ -144,6 +144,27 @@ class QueueItem:
             return self.priority > other.priority
         return self.timestamp < other.timestamp
 
+def _load_eco_mode() -> str:
+    """Synchronously resolve the eco mode for non-async contexts.
+
+    ``eco_mode.get_mode()`` is a coroutine, but ``__init__`` constructors cannot
+    be ``async def``. When no event loop is running (e.g. module import time) we
+    run the coroutine on a throwaway loop so the real mode is honored; when a
+    loop is already running we must not block, so we fall back to ``"default"``.
+    Async call sites should ``await get_mode()`` instead.
+    """
+    try:
+        from eco_mode import get_mode
+
+        try:
+            asyncio.get_running_loop()
+            return "default"
+        except RuntimeError:
+            return asyncio.run(get_mode())
+    except Exception:
+        return "default"
+
+
 class LoadMonitor:
     def __init__(self):
         self.cpu_usage = 0.0
@@ -151,8 +172,8 @@ class LoadMonitor:
         self.active_processes = 0
         self.last_update = 0
         try:
-            from eco_mode import get_mode, get_limits_by_mode
-            _mode = get_mode()
+            from eco_mode import get_limits_by_mode
+            _mode = _load_eco_mode()
             self.update_interval = float(get_limits_by_mode(_mode).get("load_update_interval", 15.0))
         except Exception:
             self.update_interval = 15
@@ -227,8 +248,8 @@ class QueueManager:
         self.completed: List[Dict] = []
         self.load_monitor = LoadMonitor()
         try:
-            from eco_mode import get_mode, get_limits_by_mode
-            _mode = get_mode()
+            from eco_mode import get_limits_by_mode
+            _mode = _load_eco_mode()
             self.max_concurrent = int(get_limits_by_mode(_mode).get("queue_max_concurrent", 1))
         except Exception:
             self.max_concurrent = 1
