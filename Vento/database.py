@@ -1581,6 +1581,7 @@ async def init_database_tables():
             "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS total_messages INTEGER DEFAULT 0",
             "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS last_msg_date TIMESTAMP",
             "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS last_week_number INTEGER",
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS last_active_time TIMESTAMP",
         ):
             try:
                 await db.execute(col_sql)
