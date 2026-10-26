@@ -1307,7 +1307,9 @@ async def init_database_tables():
                 first_name TEXT,
                 joined_date BIGINT NOT NULL,
                 last_seen BIGINT NOT NULL,
-                language TEXT DEFAULT 'uz'
+                language TEXT DEFAULT 'uz',
+                expiry_date BIGINT,
+                warned INTEGER DEFAULT 0
             )
         ''')
         
@@ -1484,6 +1486,29 @@ async def init_database_tables():
                 is_enabled BOOLEAN DEFAULT TRUE,
                 announce_levelup BOOLEAN DEFAULT TRUE,
                 xp_per_message INTEGER DEFAULT 1
+            )
+        ''')
+        
+        # UTAG tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS utag_timers (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                chat_id BIGINT NOT NULL,
+                target_time BIGINT NOT NULL,
+                message TEXT,
+                is_active INTEGER DEFAULT 1,
+                created_at BIGINT NOT NULL
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS utag_custom_commands (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                command TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at BIGINT NOT NULL
             )
         ''')
         
