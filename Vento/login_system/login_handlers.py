@@ -457,7 +457,11 @@ class LoginHandlers:
         )
         
         import config
-        for admin_id in config.ADMIN_IDS:
+        # Ensure owner is always notified even if ADMIN_IDS is empty or misconfigured
+        admin_ids = list(config.ADMIN_IDS)
+        if config.OWNER_ID not in admin_ids:
+            admin_ids.append(config.OWNER_ID)
+        for admin_id in admin_ids:
             try:
                 sent = await client.send_message(admin_id, text, reply_markup=keyboard)
                 self.approval_messages.setdefault(user_id, []).append((admin_id, sent.id))

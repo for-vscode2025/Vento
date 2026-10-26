@@ -1574,6 +1574,18 @@ async def init_database_tables():
                 PRIMARY KEY (chat_id, user_id)
             )
         ''')
+# Add missing columns to group_user_activity for existing databases
+        for col_sql in (
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS daily_messages INTEGER DEFAULT 0",
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS weekly_messages INTEGER DEFAULT 0",
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS total_messages INTEGER DEFAULT 0",
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS last_msg_date TIMESTAMP",
+            "ALTER TABLE group_user_activity ADD COLUMN IF NOT EXISTS last_week_number INTEGER",
+        ):
+            try:
+                await db.execute(col_sql)
+            except Exception:
+                pass
         
         await db.execute('''
             CREATE TABLE IF NOT EXISTS group_stats_settings (
