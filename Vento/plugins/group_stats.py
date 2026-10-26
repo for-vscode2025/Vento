@@ -1,6 +1,6 @@
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, date
 import logging
 import time
 from typing import Tuple, List, Dict, Any
@@ -43,7 +43,7 @@ async def _ensure_stats_tables():
                         daily_messages INT DEFAULT 0,
                         weekly_messages INT DEFAULT 0,
                         total_messages INT DEFAULT 0,
-                        last_msg_date TEXT,
+                        last_msg_date TIMESTAMP,
                         last_week_number INT,
                         last_active_time BIGINT,
                         PRIMARY KEY (chat_id, user_id)
@@ -135,12 +135,9 @@ async def is_group_admin(client: Client, chat_id: int, user_id: int) -> bool:
         return False
 
 
-def get_current_date_and_week() -> Tuple[str, int]:
+def get_current_date_and_week() -> Tuple[date, int]:
     now = datetime.now()
-    date_str = now.strftime("%Y-%m-%d")
-    year, week_num, _ = now.isocalendar()
-    week_id = year * 100 + week_num
-    return date_str, week_id
+    return now.date(), now.isocalendar()[1]
 
 
 @Client.on_message(filters.group & ~filters.service, group=12)

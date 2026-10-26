@@ -321,7 +321,22 @@ async def start_handler(client: Client, message: Message):
             return
 
         logger.info("[START_TRACE] STEP27: About to call _has_access")
-        if not await _has_access(uid):
+        # Check admin/owner status first with refreshed ADMIN_IDS
+        from config import is_admin, is_owner
+        is_user_admin = is_admin(uid)
+        is_user_owner = is_owner(uid)
+        
+        # If user is admin or owner, grant access (skip the "not verified" message)
+        if is_user_admin or is_user_owner:
+            logger.info("[START_TRACE] STEP28: User %s is admin/owner, granting access", uid)
+            kb = await get_main_keyboard(uid)
+            await message.reply_text(
+                f"👋 Salom, **{name}**!\\n\\n"
+                f"Xush kelibsiz! Admin-panel dostupli.",
+                reply_markup=kb
+            )
+            return
+        else:
             logger.info("[START_TRACE] STEP28: User doesn't have access")
             kb = await get_main_keyboard(uid)
             await message.reply_text(
