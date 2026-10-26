@@ -1337,7 +1337,11 @@ async def init_database_tables():
                 language TEXT DEFAULT 'uz'
             )
         ''')
-        
+                # Backfill violation_count column for existing databases that lack it
+        try:
+            await db.execute("ALTER TABLE banned_users ADD COLUMN IF NOT EXISTS violation_count INTEGER DEFAULT 0")
+        except Exception:
+            pass
         # Scraper tables
         await db.execute('''
             CREATE TABLE IF NOT EXISTS scraped_groups (
@@ -1543,7 +1547,21 @@ async def init_database_tables():
                 status TEXT DEFAULT 'active'
             )
         ''')
-        
+                # Backfill challenge columns for existing databases that lack them
+        for col_sql in (
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS challenge_type TEXT DEFAULT 'generic'",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS target_count INTEGER DEFAULT 0",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS current_count INTEGER DEFAULT 0",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS start_time BIGINT",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS end_time BIGINT DEFAULT 0",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS is_completed BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE group_challenges ADD COLUMN IF NOT EXISTS created_by BIGINT",
+        ):
+            try:
+                await db.execute(col_sql)
+            except Exception:
+                pass
         # Group stats
         await db.execute('''
             CREATE TABLE IF NOT EXISTS group_user_activity (
@@ -1565,7 +1583,16 @@ async def init_database_tables():
                 update_interval INTEGER DEFAULT 300
             )
         ''')
-        
+                # Backfill group stats settings columns for existing databases that lack them
+        for col_sql in (
+            "ALTER TABLE group_stats_settings ADD COLUMN IF NOT EXISTS ignore_admins BOOLEAN DEFAULT TRUE",
+            "ALTER TABLE group_stats_settings ADD COLUMN IF NOT EXISTS top_limit INTEGER DEFAULT 20",
+            "ALTER TABLE group_stats_settings ADD COLUMN IF NOT EXISTS min_msg_len INTEGER DEFAULT 1",
+        ):
+            try:
+                await db.execute(col_sql)
+            except Exception:
+                pass
         # Group XP
         await db.execute('''
             CREATE TABLE IF NOT EXISTS group_user_xp (
