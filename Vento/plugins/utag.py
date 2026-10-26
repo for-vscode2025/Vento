@@ -980,6 +980,25 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
                 except Exception:
                     pass
                 break
+            except Exception as e:
+                error_str = str(e).upper()
+                # Bot block/delete holatini tekshirish
+                if any(kw in error_str for kw in ["PEER_ID_INVALID", "BOT_BLOCKED", "BOT_KICKED", "USER_DEACTIVATED", "USER_BANNED"]):
+                    logger.warning(
+                        f"[UTAG] Bot blocked/deleted or user deactivated in group {chat_id}: {e}"
+                    )
+                    try:
+                        await client.send_message(
+                            user_id,
+                            "❌ **Bot ushbu guruhda block qilingan yoki o'chirib yuborilgan!**\n\n"
+                            "Telegram guruhidan bot chiqarib yuborilgan yoki bot block qilingan.\n\n"
+                            "🔧 **Yechim:**\n"
+                            "1. Botni guruhga qayta qo'shing\n"
+                            "2. Botga admin huquqini bering"
+                        )
+                    except Exception:
+                        pass
+                    break
             except KeyError as e:
                 logger.error(
                     f"[UTAG] Peer not resolved during send | "

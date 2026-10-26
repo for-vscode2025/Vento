@@ -751,8 +751,9 @@ class UtagService:
                         break
                 
                 logger.info(f"[STEP 17] Iteration {idx}: Applying delay")
-                # Add random jitter to avoid spam detection
-                random_delay = random.uniform(0.1, 0.3)
+                # Add random variation to make tagging less predictable (±20% of base speed)
+                variation = speed_seconds * 0.2
+                random_delay = random.uniform(0, variation)
                 total_delay = speed_seconds + random_delay
                 logger.info(f"[DEBUG UTAG] Sleeping for {total_delay:.2f}s (base={speed_seconds:.2f}s + jitter={random_delay:.2f}s) before next tag.")
                 await asyncio.sleep(total_delay)

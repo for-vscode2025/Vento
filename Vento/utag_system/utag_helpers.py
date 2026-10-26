@@ -10,12 +10,12 @@ from pyrogram.errors import FloodWait
 
 logger = logging.getLogger(__name__)
 
-UTAG_SPEED_MIN = 0.5
+UTAG_SPEED_MIN = 0.01
 UTAG_SPEED_MAX = 5.0
 UTAG_SPEED_DEFAULT = 0.8
 
 SPEED_WARNING = (
-    "⚠️ 0.5s dan past tezlik akkauntingiz Telegram tomonidan "
+    "⚠️ 0.01s-0.5s oralig'idagi yuqori tezlik akkauntingiz Telegram tomonidan "
     "spam/flood limitiga tushish xavfini oshiradi. Barcha mas'uliyat foydalanuvchi zimmasida!"
 )
 
@@ -41,7 +41,7 @@ def format_speed_label(seconds: float) -> str:
 
 
 def is_high_speed_risk(seconds: float) -> bool:
-    return seconds < 0.5
+    return seconds <= 0.5
 
 
 async def auto_delete_message(client: Client, chat_id: int, message_id: int, delete_timer: int) -> None:

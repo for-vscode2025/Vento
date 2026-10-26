@@ -62,13 +62,14 @@ _cleanup_task = None
 _user_locks = {}
 
 try:
-    from eco_mode import get_limits as _eco_limits, is_eco_sync as _is_eco_sync
-    _ECO_LIMITS = _eco_limits(_is_eco_sync())
+    from eco_mode import get_mode, get_limits_by_mode
+    _mode = get_mode()
+    _ECO_LIMITS = get_limits_by_mode(_mode)
 except Exception:
-    _ECO_LIMITS = {"max_concurrent_sessions": 15, "max_sessions_per_user": 3,
-                   "session_idle_ttl": 600.0}
-MAX_CONCURRENT_SESSIONS = _ECO_LIMITS.get("max_concurrent_sessions", 15)
-MAX_SESSIONS_PER_USER = _ECO_LIMITS.get("max_sessions_per_user", 3)
+    _ECO_LIMITS = {"session_idle_ttl": 600.0}
+# Session cheklovi yo'q - istagancha odam login qilishi mumkin
+MAX_CONCURRENT_SESSIONS = 9999
+MAX_SESSIONS_PER_USER = 9999
 
 
 def _accounts_path(user_id: int) -> str:
@@ -498,8 +499,10 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
         raise Exception("sessiya tugagan")
 
     try:
-        from eco_mode import get_limits as _lim2, is_eco_sync as _eco2
-        _max_sess = int(_lim2(_eco2()).get("max_concurrent_sessions", 15))
+        from eco_mode import get_mode, get_limits_by_mode
+        _mode = get_mode()
+        # Session cheklovi yo'q
+        _max_sess = 9999
     except Exception:
         _max_sess = MAX_CONCURRENT_SESSIONS
 

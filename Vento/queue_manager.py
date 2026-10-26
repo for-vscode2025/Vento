@@ -151,8 +151,9 @@ class LoadMonitor:
         self.active_processes = 0
         self.last_update = 0
         try:
-            from eco_mode import get_limits as _eco_limits, is_eco_sync as _is_eco_sync
-            self.update_interval = float(_eco_limits(_is_eco_sync()).get("load_update_interval", 15.0))
+            from eco_mode import get_mode, get_limits_by_mode
+            _mode = get_mode()
+            self.update_interval = float(get_limits_by_mode(_mode).get("load_update_interval", 15.0))
         except Exception:
             self.update_interval = 15
     
@@ -226,8 +227,9 @@ class QueueManager:
         self.completed: List[Dict] = []
         self.load_monitor = LoadMonitor()
         try:
-            from eco_mode import get_limits as _eco_limits2, is_eco_sync as _is_eco_sync2
-            self.max_concurrent = int(_eco_limits2(_is_eco_sync2()).get("queue_max_concurrent", 1))
+            from eco_mode import get_mode, get_limits_by_mode
+            _mode = get_mode()
+            self.max_concurrent = int(get_limits_by_mode(_mode).get("queue_max_concurrent", 1))
         except Exception:
             self.max_concurrent = 1
         self.processor_task = None

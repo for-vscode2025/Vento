@@ -8,27 +8,27 @@ logger = logging.getLogger(__name__)
 
 
 async def _collect_state():
-    from eco_mode import get_limits, is_eco_mode, heavy_enabled, HEAVY_MODULES
-    eco = await is_eco_mode()
-    limits = get_limits(eco)
+    from eco_mode import get_mode, get_limits_by_mode, heavy_enabled, HEAVY_MODULES, get_mode_description
+    mode = await get_mode()
+    limits = get_limits_by_mode(mode)
     heavy = {}
     for key in (HEAVY_MODULES or {}):
         try:
             heavy[key] = await heavy_enabled(key)
         except Exception:
             heavy[key] = True
-    return eco, limits, heavy
+    return mode, limits, heavy
 
 
-def _eco_text(eco, limits, heavy):
-    from eco_mode import HEAVY_MODULES
-    mode = "ECO (yengil)" if eco else "FULL (toliq)"
+def _eco_text(mode, limits, heavy):
+    from eco_mode import HEAVY_MODULES, get_mode_description
     lines = [
-        "ECO rejim - server yengillik paneli",
+        "⚙️ Performance Mode - server resurs boshqaruvi",
         "",
-        "Rejim: " + mode,
+        get_mode_description(mode),
         "workers: %s | DB: %s-%s" % (limits.get("workers"), limits.get("db_min"), limits.get("db_max")),
-        "sessiya: %s | queue: %s" % (limits.get("max_concurrent_sessions"), limits.get("queue_max_concurrent")),
+        "queue concurrent: %s" % (limits.get("queue_max_concurrent")),
+        "session TTL: %s sek" % (limits.get("session_idle_ttl")),
         "",
         "Ogir modullar:",
     ]
@@ -38,11 +38,15 @@ def _eco_text(eco, limits, heavy):
     return "\n".join(lines)
 
 
-def _eco_kb(eco, heavy):
+def _eco_kb(mode, heavy):
     from eco_mode import HEAVY_MODULES
-    rows = [[InlineKeyboardButton(
-        "Rejim: ECO - almashtirish" if eco else "Rejim: FULL - almashtirish",
-        callback_data="eco|toggle_mode")]]
+    mode_buttons = [
+        InlineKeyboardButton("⚙️ Default" if mode == "default" else "Default", callback_data="eco|set|default"),
+        InlineKeyboardButton("🌱 Eco Mode" if mode == "eco_mode" else "Eco Mode", callback_data="eco|set|eco_mode"),
+        InlineKeyboardButton("🚀 Max" if mode == "max" else "Max", callback_data="eco|set|max"),
+        InlineKeyboardButton("🔄 Auto" if mode == "auto" else "Auto", callback_data="eco|set|auto"),
+    ]
+    rows = [mode_buttons]
     for key, name in (HEAVY_MODULES or {}).items():
         on = heavy.get(key, True)
         rows.append([InlineKeyboardButton(
@@ -58,8 +62,8 @@ async def admin_eco_callback(client, cq):
     if not is_owner(cq.from_user.id):
         await cq.answer("Faqat owner uchun.", show_alert=True)
         return
-    eco, limits, heavy = await _collect_state()
-    await cq.message.edit_text(_eco_text(eco, limits, heavy), reply_markup=_eco_kb(eco, heavy))
+    mode, limits, heavy = await _collect_state()
+    await cq.message.edit_text(_eco_text(mode, limits, heavy), reply_markup=_eco_kb(mode, heavy))
     await cq.answer()
 
 
@@ -69,11 +73,11 @@ async def eco_toggle_callback(client, cq):
         await cq.answer("Faqat owner uchun.", show_alert=True)
         return
     parts = (cq.data or "").split("|")
-    from eco_mode import set_eco_mode, set_heavy_enabled, heavy_enabled
-    if len(parts) >= 2 and parts[1] == "toggle_mode":
-        eco, _, _ = await _collect_state()
-        ok = await set_eco_mode(not eco)
-        await cq.answer("ECO yoqildi" if not eco else "FULL yoqildi" if ok else "Saqlanmadi")
+    from eco_mode import set_mode, set_heavy_enabled, heavy_enabled
+    if len(parts) >= 3 and parts[1] == "set":
+        new_mode = parts[2]
+        ok = await set_mode(new_mode)
+        await cq.answer(f"Mode: {new_mode.upper()}" if ok else "Saqlanmadi")
     elif len(parts) == 3 and parts[1] == "heavy":
         cur = await heavy_enabled(parts[2])
         ok = await set_heavy_enabled(parts[2], not cur)
@@ -88,8 +92,8 @@ async def eco_toggle_callback(client, cq):
             msg = "Holat olinmadi"
         await cq.answer(msg, show_alert=True)
         return
-    eco, limits, heavy = await _collect_state()
-    await cq.message.edit_text(_eco_text(eco, limits, heavy), reply_markup=_eco_kb(eco, heavy))
+    mode, limits, heavy = await _collect_state()
+    await cq.message.edit_text(_eco_text(mode, limits, heavy), reply_markup=_eco_kb(mode, heavy))
 
 
 @Client.on_message(filters.command("eco") & filters.private & is_admin_filter)
@@ -100,15 +104,15 @@ async def eco_command(client, message):
     parts = (message.text or "").split()
     from eco_mode import HEAVY_MODULES
     if len(parts) == 1 or (len(parts) == 2 and parts[1] == "status"):
-        eco, limits, heavy = await _collect_state()
-        await message.reply_text(_eco_text(eco, limits, heavy), reply_markup=_eco_kb(eco, heavy))
+        mode, limits, heavy = await _collect_state()
+        await message.reply_text(_eco_text(mode, limits, heavy), reply_markup=_eco_kb(mode, heavy))
         return
-    if len(parts) == 2 and parts[1] in ("on", "off"):
-        from eco_mode import set_eco_mode
-        ok = await set_eco_mode(parts[1] == "on")
-        eco, limits, heavy = await _collect_state()
-        await message.reply_text(("ECO yoqildi" if parts[1] == "on" else "FULL yoqildi") if ok else "Saqlanmadi")
-        await message.reply_text(_eco_text(eco, limits, heavy), reply_markup=_eco_kb(eco, heavy))
+    if len(parts) == 2 and parts[1] in ("default", "eco_mode", "max", "auto"):
+        from eco_mode import set_mode
+        ok = await set_mode(parts[1])
+        mode, limits, heavy = await _collect_state()
+        await message.reply_text((f"Mode: {parts[1].upper()}") if ok else "Saqlanmadi")
+        await message.reply_text(_eco_text(mode, limits, heavy), reply_markup=_eco_kb(mode, heavy))
         return
     if len(parts) == 4 and parts[1] == "heavy" and parts[2] in (HEAVY_MODULES or {}) and parts[3] in ("on", "off"):
         from eco_mode import set_heavy_enabled
@@ -116,4 +120,4 @@ async def eco_command(client, message):
         await message.reply_text("%s -> %s (%s)" % (parts[2], parts[3], "ok" if ok else "xato"))
         return
     mods = ", ".join((HEAVY_MODULES or {}).keys())
-    await message.reply_text("/eco | /eco on|off | /eco status | /eco heavy <modul> on|off\nModullar: " + mods)
+    await message.reply_text("/eco | /eco default|eco_mode|max|auto | /eco status | /eco heavy <modul> on|off\nModullar: " + mods)
