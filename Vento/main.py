@@ -177,12 +177,16 @@ async def main():
     await init_db()
 
     try:
-        from eco_mode import is_eco_mode, get_limits
-        _eco = await is_eco_mode()
-        _lim = get_limits(_eco)
-        logger.info(f"ECO rejim: {'ON 🌱 (yengil)' if _eco else 'OFF 🚀 (full)'} | limits={_lim}")
+        from eco_mode import get_mode, get_limits_by_mode, get_mode_description
+        _mode = await get_mode()
+        _lim = get_limits_by_mode(_mode)
+        logger.info(f"Mode: {get_mode_description(_mode)} | limits={_lim}")
     except Exception as e:
-        logger.warning(f"ECO holat o'qilmadi: {e}")
+        logger.warning(f"Mode o'qilmadi: {e}")
+    
+    logger.info("Ma'lumotlar bazasi jadvallari tayyorlanmoqda...")
+    from database import init_database_tables
+    await init_database_tables()
     
     logger.info("Adminlar ro'yxati yuklanmoqda...")
     await config.load_admin_ids_from_db()
@@ -224,6 +228,30 @@ async def main():
     
     try:
         await idle()
+    except Exception as e:
+        error_str = str(e).upper()
+        # Bot sessiyasi uzilganda
+        if any(kw in error_str for kw in ["AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_EXPIRED", "SESSION_REVOKED", "AUTH_KEY_DUPLICATED"]):
+            logger.error(f"Bot sessiyasi uzildi: {e}")
+            try:
+                from database import get_all_users
+                users = await get_all_users()
+                for user in users:
+                    user_id = user["user_id"]
+                    try:
+                        await app.send_message(
+                            user_id,
+                            "❌ **Bot akkauntingizdan uzildi!**\n\n"
+                            "Telegram bot sessiyasi kutilmaganda tugagan yoki chiqarib yuborilgan.\n\n"
+                            "🔧 **Yechim:**\n"
+                            "Ishlatishda davom etish uchun qayta ulang - /start"
+                        )
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        else:
+            logger.exception(f"Bot kutilmagan xatolik bilan to'xtadi: {e}")
     finally:
         await shutdown_timers()
 

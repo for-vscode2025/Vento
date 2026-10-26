@@ -1278,6 +1278,219 @@ async def get_user_recent_actions(user_id: int, limit: int = 10):
 
 
 _admin_cols_ensured = False
+_db_tables_initialized = False
+
+
+async def init_database_tables():
+    """Initialize all core database tables if they don't exist."""
+    global _db_tables_initialized
+    if _db_tables_initialized:
+        return
+    
+    async with get_db_connection() as db:
+        # Core user tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS known_users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                joined_date BIGINT NOT NULL,
+                last_seen BIGINT NOT NULL,
+                language TEXT DEFAULT 'uz'
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                joined_date BIGINT NOT NULL,
+                last_seen BIGINT NOT NULL,
+                language TEXT DEFAULT 'uz'
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS free_users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                joined_date BIGINT NOT NULL,
+                last_seen BIGINT NOT NULL,
+                language TEXT DEFAULT 'uz'
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS banned_users (
+                user_id BIGINT PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                joined_date BIGINT NOT NULL,
+                last_seen BIGINT NOT NULL,
+                language TEXT DEFAULT 'uz'
+            )
+        ''')
+        
+        # Scraper tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS scraped_groups (
+                chat_id BIGINT PRIMARY KEY,
+                title TEXT,
+                owner_id BIGINT,
+                member_count INTEGER DEFAULT 0,
+                last_scraped BIGINT
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS scraped_members (
+                chat_id BIGINT,
+                user_id BIGINT,
+                username TEXT,
+                first_name TEXT,
+                last_seen BIGINT,
+                PRIMARY KEY (chat_id, user_id)
+            )
+        ''')
+        
+        # Referral tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS referrals (
+                user_id BIGINT PRIMARY KEY,
+                referrer_id BIGINT NOT NULL,
+                created_at BIGINT NOT NULL
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS referral_bonuses (
+                user_id BIGINT PRIMARY KEY,
+                pending_days INTEGER NOT NULL DEFAULT 0
+            )
+        ''')
+        
+        # Approval tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS pending_approvals (
+                user_id BIGINT PRIMARY KEY,
+                created_at BIGINT DEFAULT 0,
+                phone TEXT
+            )
+        ''')
+        
+        # Feature flags
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_feature_flags (
+                user_id BIGINT NOT NULL,
+                feature TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (user_id, feature)
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        ''')
+        
+        # Complaints
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS complaints (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                username TEXT,
+                message TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                created_at BIGINT NOT NULL,
+                reply TEXT
+            )
+        ''')
+        
+        # User activity stats
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_activity_stats (
+                user_id BIGINT PRIMARY KEY,
+                utag_count INTEGER DEFAULT 0,
+                scraper_count INTEGER DEFAULT 0,
+                massdm_count INTEGER DEFAULT 0,
+                utag_members_count INTEGER DEFAULT 0,
+                scraper_members_count INTEGER DEFAULT 0,
+                massdm_members_count INTEGER DEFAULT 0,
+                daily_utag_count INTEGER DEFAULT 0,
+                daily_scraper_count INTEGER DEFAULT 0,
+                daily_massdm_count INTEGER DEFAULT 0,
+                daily_utag_members INTEGER DEFAULT 0,
+                daily_scraper_members INTEGER DEFAULT 0,
+                daily_massdm_members INTEGER DEFAULT 0,
+                last_activity BIGINT,
+                last_daily_reset BIGINT
+            )
+        ''')
+        
+        # Group challenges
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS group_challenges (
+                id SERIAL PRIMARY KEY,
+                chat_id BIGINT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT,
+                start_date BIGINT,
+                end_date BIGINT,
+                status TEXT DEFAULT 'active'
+            )
+        ''')
+        
+        # Group stats
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS group_user_activity (
+                chat_id BIGINT,
+                user_id BIGINT,
+                first_name TEXT,
+                username TEXT,
+                message_count INTEGER DEFAULT 0,
+                last_active BIGINT,
+                PRIMARY KEY (chat_id, user_id)
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS group_stats_settings (
+                chat_id BIGINT PRIMARY KEY,
+                is_enabled BOOLEAN DEFAULT TRUE,
+                ignore_bots BOOLEAN DEFAULT TRUE,
+                update_interval INTEGER DEFAULT 300
+            )
+        ''')
+        
+        # Group XP
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS group_user_xp (
+                chat_id BIGINT,
+                user_id BIGINT,
+                xp BIGINT DEFAULT 0,
+                level INTEGER DEFAULT 0,
+                last_xp_gain BIGINT,
+                PRIMARY KEY (chat_id, user_id)
+            )
+        ''')
+        
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS group_xp_settings (
+                chat_id BIGINT PRIMARY KEY,
+                is_enabled BOOLEAN DEFAULT TRUE,
+                announce_levelup BOOLEAN DEFAULT TRUE,
+                xp_per_message INTEGER DEFAULT 1
+            )
+        ''')
+        
+        await db.commit()
+    
+    _db_tables_initialized = True
+    logger.info("Barcha asosiy jadvallar yaratildi yoki allaqachon mavjud")
 
 
 async def _ensure_admin_permission_columns():
@@ -1285,6 +1498,25 @@ async def _ensure_admin_permission_columns():
     if _admin_cols_ensured:
         return
     async with get_db_connection() as db:
+        # Create admins table if it doesn't exist
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS admins (
+                admin_id BIGINT PRIMARY KEY,
+                joined_date BIGINT NOT NULL,
+                admin_date BIGINT NOT NULL,
+                can_add_admin INTEGER DEFAULT 0,
+                can_ban INTEGER DEFAULT 0,
+                can_clear_db INTEGER DEFAULT 0,
+                can_broadcast INTEGER DEFAULT 0,
+                can_manage_users INTEGER DEFAULT 1,
+                can_manage_scraper INTEGER DEFAULT 1,
+                can_use_owner_ux INTEGER DEFAULT 1,
+                can_manage_xp INTEGER DEFAULT 1
+            )
+        ''')
+        await db.commit()
+        
+        # Add columns if they don't exist (for existing tables)
         for col in ("can_manage_scraper", "can_use_owner_ux", "can_manage_xp"):
             try:
                 await db.execute(f"ALTER TABLE admins ADD COLUMN IF NOT EXISTS {col} INTEGER DEFAULT 1")
