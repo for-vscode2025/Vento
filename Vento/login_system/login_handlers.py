@@ -771,6 +771,8 @@ class LoginHandlers:
 
         from pyrogram.types import LabeledPrice
         try:
+            # Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
+            await client.get_users(target_id)
             prices = [LabeledPrice("⭐️ Obuna sotib olish", 100)]
             payload = f"stars_payment_{target_id}"
             await client.send_invoice(

@@ -52,6 +52,8 @@ async def pay_stars_callback(client: Client, cq: CallbackQuery):
         return
     
     try:
+# Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
+        await client.get_users(uid)
         prices = [LabeledPrice("⭐️ Obuna sotib olish", 100)]
         payload = f"stars_payment_{uid}"
         
