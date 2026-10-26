@@ -1490,14 +1490,22 @@ async def init_database_tables():
         ''')
         
         # UTAG tables
+        # Drop and recreate utag_timers with correct schema
+        try:
+            await db.execute("DROP TABLE IF EXISTS utag_timers")
+        except Exception:
+            pass
         await db.execute('''
-            CREATE TABLE IF NOT EXISTS utag_timers (
+            CREATE TABLE utag_timers (
                 id SERIAL PRIMARY KEY,
                 user_id BIGINT NOT NULL,
                 chat_id BIGINT NOT NULL,
-                target_time BIGINT NOT NULL,
-                message TEXT,
+                message_text TEXT,
+                interval_minutes INTEGER,
+                repeat_count INTEGER DEFAULT 1,
+                repeat_delay INTEGER DEFAULT 0,
                 is_active INTEGER DEFAULT 1,
+                last_sent BIGINT,
                 created_at BIGINT NOT NULL
             )
         ''')
