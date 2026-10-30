@@ -144,7 +144,7 @@ async def state_cleaner(client: Client, message: Message):
         raise ContinuePropagation
     raise ContinuePropagation
 
-@Client.on_message(filters.command("start") & filters.private, group=0)
+@Client.on_message(filters.command("start") & filters.private, group=-20)
 async def start_handler(client: Client, message: Message):
     logger.info(f"[START_TRACE] Handler entered, text={message.text}")
     
