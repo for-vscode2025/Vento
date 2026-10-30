@@ -240,7 +240,7 @@ async def baza_open_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -301,7 +301,7 @@ async def baza_list_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -359,7 +359,7 @@ async def baza_add_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -393,7 +393,7 @@ async def baza_send_callback(client: Client, cq: CallbackQuery):
         await cq.answer("❌ Avval akkauntingizni ulang!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -422,7 +422,7 @@ async def baza_del_confirm_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -458,7 +458,7 @@ async def baza_del_do_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -531,7 +531,7 @@ async def baza_clear_select_callback(client: Client, cq: CallbackQuery):
     if not await _check_access(uid):
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -1306,7 +1306,7 @@ async def baza_adder_callback(client: Client, cq: CallbackQuery):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     if not await _check_group_access(uid, gid):
         await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
         return
@@ -1323,7 +1323,7 @@ async def baza_adder_callback(client: Client, cq: CallbackQuery):
         await cq.answer(f"⏳ Siz bugun nakrutkadan foydalangansiz!\nKeyingi urinish: {hours} soat, {mins} daqiqadan so'ng.", show_alert=True)
         return
 
-    gid = cq.matches[0].group(1)
+    gid = int(cq.matches[0].group(1))
     user_states[uid] = f"waiting_adder_target|{gid}"
 
     await cq.message.edit_text(
