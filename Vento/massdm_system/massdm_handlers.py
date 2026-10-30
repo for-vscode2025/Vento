@@ -357,7 +357,7 @@ class MassDMHandlers:
         
         await callback_query.message.edit_text(
             text,
-            parse_mode="html",
+            parse_mode=None,
             reply_markup=InlineKeyboardMarkup(buttons),
             disable_web_page_preview=True
         )
