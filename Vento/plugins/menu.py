@@ -146,6 +146,7 @@ async def state_cleaner(client: Client, message: Message):
 
 @Client.on_message(filters.command("start") & filters.private, group=0)
 async def start_handler(client: Client, message: Message):
+    logger.info(f"[START_TRACE] Handler entered, text={message.text}")
     logger.info("[START_TRACE] STEP1: Handler entered")
     logger.info(f"[DIAGNOSTIC] /start received from user {message.from_user.id if message.from_user else 'unknown'}")
 
@@ -362,7 +363,13 @@ async def start_handler(client: Client, message: Message):
     except Exception as e:
         logger.error(f"[START_HANDLER_ROOT_CAUSE] Exception in /start handler | uid={uid}")
         logger.exception(f"[START_HANDLER_ROOT_CAUSE] Full traceback:")
-        raise
+        try:
+            await message.reply_text(
+                "❌ /start bajarishda xatolik yuz berdi. "
+                "Iltimos, qaytadan urinib ko'ring yoki administrator bilan bog'laning."
+            )
+        except Exception:
+            pass
 
 
 async def _check_updates_notification(uid: int) -> str:
