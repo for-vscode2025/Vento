@@ -225,6 +225,19 @@ async def start_handler(client: Client, message: Message):
         if not is_db_active:
             logger.info("[START_TRACE] STEP6: User not authenticated, showing login screen")
             from database import users_row_exists
+            from config import is_admin, is_owner
+            
+            # Check if user is admin/owner before showing pending approval
+            if is_admin(uid) or is_owner(uid):
+                logger.info("[START_TRACE] STEP6a: User is admin/owner, granting access despite no DB record")
+                kb = await get_main_keyboard(uid)
+                await message.reply_text(
+                    f"👋 Salom, **{name}**!\\n\\n"
+                    f"Xush kelibsiz! Admin-panel dostupli.",
+                    reply_markup=kb
+                )
+                return
+            
             if _has_session(uid) and not await users_row_exists(uid):
                 logger.info("[START_TRACE] STEP6a: Pending approval, showing waiting message")
                 user_states.pop(uid, None)
@@ -235,8 +248,7 @@ async def start_handler(client: Client, message: Message):
                 await message.reply_text(
                     f"👋 Salom, **{name}**!\n\n"
                     "⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\n"
-                "Admin tasdiqlashini kuting yoki obuna sotib oling "
-                "(to'lov ham xavfsizlik tekshiruvidan o'tadi).",
+                "Admin tasdiqlashini kuting yoki obuna sotib oling ",
                 reply_markup=kb_inline
                 )
                 kb = await get_main_keyboard(uid)
@@ -362,8 +374,7 @@ async def start_handler(client: Client, message: Message):
             await message.reply_text(
                 f"👋 Salom, **{name}**!\n\n"
                 "⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\n"
-                "Admin tasdiqlashini kuting yoki obuna sotib oling "
-                "(to'lov ham xavfsizlik tekshiruvidan o'tadi).",
+                "Admin tasdiqlashini kuting yoki obuna sotib oling ",
                 reply_markup=kb
             )
             return
