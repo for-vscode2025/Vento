@@ -545,7 +545,11 @@ class LoginHandlers:
         admin_id = callback_query.from_user.id
         logger.info(f"[ADMIN_APPROVE] Starting approval: admin_id={admin_id}, target_id={target_id}")
 
-        if not await can_manage_users(admin_id):
+        # Check if admin is in ADMIN_IDS (owner always has permission)
+        import config
+        if admin_id in [config.SUPER_ADMIN_ID, config.OWNER_ID]:
+            logger.info(f"[ADMIN_APPROVE] Owner/SUPER_ADMIN bypassing permission check: admin_id={admin_id}")
+        elif not await can_manage_users(admin_id):
             logger.warning(f"[ADMIN_APPROVE] Permission denied for admin_id={admin_id}")
             await callback_query.answer("❌ Sizda foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
             return
@@ -622,7 +626,12 @@ class LoginHandlers:
 
     async def handle_admin_reject(self, client: Client, callback_query: CallbackQuery, target_id: int):
         admin_id = callback_query.from_user.id
-        if not await can_manage_users(admin_id):
+        
+        # Check if admin is in ADMIN_IDS (owner always has permission)
+        import config
+        if admin_id in [config.SUPER_ADMIN_ID, config.OWNER_ID]:
+            logger.info(f"[ADMIN_REJECT] Owner/SUPER_ADMIN bypassing permission check: admin_id={admin_id}")
+        elif not await can_manage_users(admin_id):
             await callback_query.answer("❌ Sizda foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
             return
 
@@ -765,7 +774,12 @@ class LoginHandlers:
 
     async def handle_admin_invoice(self, client: Client, callback_query: CallbackQuery, target_id: int):
         admin_id = callback_query.from_user.id
-        if not await can_manage_users(admin_id):
+        
+        # Check if admin is in ADMIN_IDS (owner always has permission)
+        import config
+        if admin_id in [config.SUPER_ADMIN_ID, config.OWNER_ID]:
+            logger.info(f"[ADMIN_INVOICE] Owner/SUPER_ADMIN bypassing permission check: admin_id={admin_id}")
+        elif not await can_manage_users(admin_id):
             await callback_query.answer("❌ Sizda bu amalni bajarish uchun Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
             return
 
