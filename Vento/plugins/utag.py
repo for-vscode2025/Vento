@@ -519,6 +519,69 @@ async def custom_utag_command_handler(client: Client, message: Message):
         logger.info("[UTAG_DEBUG] stop: RETURN - stop processed")
         raise ContinuePropagation
     
+    if cmd == "speed":
+        logger.info(f"[UTAG_DEBUG] speed branch entered cmd={cmd!r}")
+        if owner_override:
+            process_key = f"{eff_target_id}_{chat_id}"
+            process = active_utag_processes.get(process_key)
+            if not process:
+                logger.info("[UTAG_DEBUG] speed: RETURN - no active process for override target (silent)")
+                raise ContinuePropagation
+        else:
+            process_key = f"{user_id}_{chat_id}"
+            process = active_utag_processes.get(process_key)
+            if not process:
+                logger.info("[UTAG_DEBUG] speed: RETURN - no active process")
+                await message.reply_text("⚠️ Hozircha hech qanday jarayon ishlamayapti.")
+                raise ContinuePropagation
+        
+        if process["user_id"] != user_id and not await can_use_owner_ux(user_id):
+            logger.info(f"[UTAG_DEBUG] speed: RETURN - process belongs to different user process_user={process['user_id']}")
+            await message.reply_text("❌ Bu jarayonni faqat boshlagan foydalanuvchi boshqara oladi.")
+            raise ContinuePropagation
+        
+        # Parse speed value
+        if len(parts) < 2:
+            await message.reply_text(f"❌ Tezlik qiymatini kiriting!\nMasalan: `.speed 0.4`\nOraliq: {UTAG_SPEED_MIN}s — {UTAG_SPEED_MAX}s")
+            raise ContinuePropagation
+        
+        raw_speed = parts[1].strip().replace(",", ".")
+        try:
+            speed = round(float(raw_speed), 2)
+        except ValueError:
+            await message.reply_text(f"❌ Noto'g'ri format! {UTAG_SPEED_MIN}s — {UTAG_SPEED_MAX}s orasida raqam yuboring.")
+            raise ContinuePropagation
+        
+        if speed < UTAG_SPEED_MIN or speed > UTAG_SPEED_MAX:
+            await message.reply_text(f"❌ Tezlik {UTAG_SPEED_MIN}s dan {UTAG_SPEED_MAX}s gacha bo'lishi kerak!")
+            raise ContinuePropagation
+        
+        p_owner = process.get("user_id", eff_target_id if owner_override else user_id)
+        
+        # Update user_settings
+        if p_owner not in user_settings:
+            user_settings[p_owner] = {}
+        user_settings[p_owner]["utag_speed_seconds"] = speed
+        
+        # Update active process speed in real-time
+        process["speed_seconds"] = speed
+        
+        warning = f"\n\n{SPEED_WARNING}" if is_high_speed_risk(speed) else ""
+        p_settings = user_settings.get(p_owner, {})
+        delete_timer = p_settings.get("utag_delete_timer", 2)
+        
+        try:
+            _uc = await get_user_client(p_owner)
+            await edit_and_auto_delete(_uc, chat_id, message.id, f"🚀 Tezlik o'zgartirildi: {format_speed_label(speed)}{warning}", delete_timer)
+        except Exception:
+            logger.exception("[UTAG_DEBUG] speed: exception while editing/deleting message")
+            try:
+                await message.delete()
+            except:
+                pass
+        logger.info(f"[UTAG_DEBUG] speed: speed updated to {speed}s for user {p_owner}")
+        raise ContinuePropagation
+    
     if cmd in (pause_cmd, resume_cmd):
         logger.info(f"[UTAG_DEBUG] pause/resume branch entered cmd={cmd!r}")
         if owner_override:
@@ -1031,7 +1094,9 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
                     )
                     break
 
-            await asyncio.sleep(speed_seconds)
+            # Read speed from process dict to support real-time speed changes
+            current_speed = process.get("speed_seconds", UTAG_SPEED_DEFAULT)
+            await asyncio.sleep(current_speed)
 
         tagged_count = process.get("tagged", 0)
         
