@@ -274,10 +274,18 @@ def _enable_official_lang_pack():
 
         async def _send_with_lang_pack(self, data, *args, **kwargs):
             try:
-                # Skip patch for bot clients to avoid FloodWait on bot authorization
+                # Skip patch for bot clients and bot authorization to avoid FloodWait
                 client = getattr(self, "client", None)
+                
+                # Check if this is a bot client
                 if client and getattr(client, "bot_token", None):
                     return await _orig_send(self, data, *args, **kwargs)
+                
+                # Check if this is bot authorization (ImportBotAuthorization)
+                if hasattr(data, "query") and hasattr(data.query, "__class__"):
+                    class_name = data.query.__class__.__name__
+                    if "ImportBotAuthorization" in class_name:
+                        return await _orig_send(self, data, *args, **kwargs)
                 
                 if isinstance(data, InvokeWithLayer) and isinstance(data.query, _InitConn):
                     own = getattr(client, "lang_pack", "")
