@@ -628,7 +628,21 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "📣 Yangiliklar":
+        if txt == "� Owner Panel":
+            if uid != SUPER_ADMIN_ID:
+                await message.reply_text("❌ Bu bo'lim faqat Owner uchun.")
+                return
+            await message.reply_text(
+                "👑 **Owner Panel**",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor")],
+                    [InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco")],
+                    [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")]
+                ])
+            )
+            return
+
+        if txt == "�📣 Yangiliklar":
             if not sess:
                 await message.reply_text(
                     "❌ Avval akkauntingizni ulashingiz kerak.",
@@ -682,7 +696,20 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "🌐 Til":
+        if txt == "� Konkurs":
+            from plugins.giveaway import handle_giveaway_menu
+            await handle_giveaway_menu(client, message)
+            return
+
+        if txt == "📊 Darajamni ko'rish":
+            if not sess:
+                await message.reply_text("❌ Avval akkauntingizni ulang.")
+                return
+            from profile_scoring_settings import handle_profile_scoring_menu
+            await handle_profile_scoring_menu(client, message)
+            return
+
+        if txt == "�� Til":
             from plugins.language import language_command
             await language_command(client, message)
             return
