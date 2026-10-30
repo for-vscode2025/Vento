@@ -98,41 +98,41 @@ def _profile_scoring_text(config) -> str:
     return text
 
 
-@Client.on_message(filters.private & filters.text, group=-8)
-async def profile_scoring_menu_command(client: Client, message: Message):
-    if not message.from_user or (message.text or "").strip() != PROFILE_SCORING_BTN:
-        from pyrogram import ContinuePropagation
-        raise ContinuePropagation
-    
+async def show_profile_scoring_menu(client: Client, message: Message):
     if not await can_manage_scraper(message.from_user.id):
         await message.reply_text("⛔️ Sizda scraper sozlamalarini boshqarish huquqi yo'q")
-        from pyrogram import StopPropagation
-        raise StopPropagation
+        return
     
     if not PROFILE_ANALYZER_AVAILABLE:
         await message.reply_text("⚠️ Profile analyzer system not installed")
-        from pyrogram import StopPropagation
-        raise StopPropagation
+        return
     
     if not await _eco_scoring_allowed():
         await message.reply_text(
             "🌱 **ECO rejim:** Profile Scoring admin tomonidan o'chirilgan."
         )
-        from pyrogram import StopPropagation as _SP2
-        raise _SP2
+        return
 
     try:
         from profile_analyzer import ProfileAnalyzerConfig as _PAC
     except ImportError:
         await message.reply_text("⚠️ Profile analyzer system not installed")
-        from pyrogram import StopPropagation as _SP3
-        raise _SP3
+        return
 
     config = _PAC.load()
     await message.reply_text(
         _profile_scoring_text(config),
         reply_markup=_profile_scoring_keyboard(config)
     )
+
+
+@Client.on_message(filters.private & filters.text, group=-8)
+async def profile_scoring_menu_command(client: Client, message: Message):
+    if not message.from_user or (message.text or "").strip() != PROFILE_SCORING_BTN:
+        from pyrogram import ContinuePropagation
+        raise ContinuePropagation
+    
+    await show_profile_scoring_menu(client, message)
     from pyrogram import StopPropagation
     raise StopPropagation
 

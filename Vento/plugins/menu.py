@@ -705,8 +705,8 @@ async def menu_button_handler(client: Client, message: Message):
             if not sess:
                 await message.reply_text("❌ Avval akkauntingizni ulang.")
                 return
-            from profile_scoring_settings import profile_scoring_menu_command
-            await profile_scoring_menu_command(client, message)
+            from profile_scoring_settings import show_profile_scoring_menu
+            await show_profile_scoring_menu(client, message)
             return
 
         if txt == "�� Til":

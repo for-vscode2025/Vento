@@ -546,7 +546,7 @@ def _wizard_skip(client: Client, message: Message, draft: dict):
     _send_wizard_step(client, message.from_user.id, draft)
 
 
-@Client.on_message(filters.private & (filters.command("giveaway") | filters.regex("^🎁 Konkurs$")))
+@Client.on_message(filters.private & filters.command("giveaway"))
 async def giveaway_private_cmd(client: Client, message: Message):
     uid = message.from_user.id
     can, reason = await _can_manage_giveaway(uid)
