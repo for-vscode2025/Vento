@@ -2555,7 +2555,7 @@ async def admin_promo_create_message_handler(client: Client, message: Message):
             pass
 
 
-@Client.on_callback_query(filters.regex("^admin_promo_toggle_(\d+)$") & is_admin_callback_filter)
+@Client.on_callback_query(filters.regex(r"^admin_promo_toggle_(\d+)$") & is_admin_callback_filter)
 async def admin_promo_toggle_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
@@ -2577,7 +2577,7 @@ async def admin_promo_toggle_callback(client: Client, cq: CallbackQuery):
     await admin_promo_codes_callback(client, cq)
 
 
-@Client.on_callback_query(filters.regex("^admin_promo_delete_(\d+)$") & is_admin_callback_filter)
+@Client.on_callback_query(filters.regex(r"^admin_promo_delete_(\d+)$") & is_admin_callback_filter)
 async def admin_promo_delete_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_users(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
