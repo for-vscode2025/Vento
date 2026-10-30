@@ -799,7 +799,7 @@ async def baza_cancel_confirm_no_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-@Client.on_message(filters.private & filters.text, group=-2)
+@Client.on_message(filters.private & filters.text & ~filters.command("start"), group=-2)
 async def baza_state_handler(client: Client, message: Message):
     uid = message.from_user.id
     state = user_states.get(uid)
