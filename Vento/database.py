@@ -1689,6 +1689,25 @@ async def init_database_tables():
             )
         ''')
         
+        # MassDM settings table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS massdm_settings (
+                user_id BIGINT PRIMARY KEY,
+                auto_stop_on_high_risk INTEGER DEFAULT 1
+            )
+        ''')
+        
+        # MassDM progress table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS massdm_progress (
+                user_id BIGINT NOT NULL,
+                group_id BIGINT NOT NULL,
+                last_index INTEGER DEFAULT 0,
+                updated_at BIGINT NOT NULL,
+                PRIMARY KEY (user_id, group_id)
+            )
+        ''')
+        
         # Add missing columns to existing tables
         try:
             await db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS expiry_date BIGINT")
