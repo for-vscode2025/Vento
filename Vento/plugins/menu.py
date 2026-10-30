@@ -228,15 +228,17 @@ async def start_handler(client: Client, message: Message):
             from database import users_row_exists
             from config import is_admin, is_owner
             
+            # Get user's language preference
+            user = await get_known_user(uid)
+            lang = user.get("language", "uz") if user else "uz"
+            logger.info(f"[START_TRACE] STEP6a: User language={lang}")
+            
             # Check if user is admin/owner before showing pending approval
             if is_admin(uid) or is_owner(uid):
                 logger.info("[START_TRACE] STEP6a: User is admin/owner, granting access despite no DB record")
                 kb = await get_main_keyboard(uid)
-                await message.reply_text(
-                    f"👋 Salom, **{name}**!\n\n"
-                    f"Xush kelibsiz! Admin panelga kirish huquqi mavjud.",
-                    reply_markup=kb
-                )
+                welcome_text = get_text("start_admin", lang).format(name=name)
+                await message.reply_text(welcome_text, reply_markup=kb)
                 return
             
             if _has_session(uid) and not await users_row_exists(uid):
@@ -246,14 +248,10 @@ async def start_handler(client: Client, message: Message):
                 kb_inline = InlineKeyboardMarkup([
                     [InlineKeyboardButton(LoginConstants.BUTTON_CHECK_APPROVAL, callback_data="check_login_approval")]
                 ])
-                await message.reply_text(
-                    f"👋 Salom, **{name}**!\n\n"
-                    "⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\n"
-                "Admin tasdiqlashini kuting yoki obuna sotib oling ",
-                reply_markup=kb_inline
-                )
+                pending_text = get_text("start_pending", lang).format(name=name)
+                await message.reply_text(pending_text, reply_markup=kb_inline)
                 kb = await get_main_keyboard(uid)
-                await message.reply_text("🏠 **Bosh menyu**", reply_markup=kb)
+                await message.reply_text(get_text("back", lang), reply_markup=kb)
                 return
             user_states.pop(uid, None)
             
@@ -285,14 +283,12 @@ async def start_handler(client: Client, message: Message):
             logger.info("[START_TRACE] STEP12: login_service.start_login done")
             
             logger.info("[START_TRACE] STEP13: About to send login message")
+            login_text = get_text("login_welcome", lang).format(name=name)
+            cancel_text = get_text("cancel", lang)
             await message.reply_text(
-                f"👋 Salom, **{name}**!\n\n"
-                "**Vento Bot**ga xush kelibsiz.\n\n"
-                "Botdan foydalanish uchun avval Telegram akkauntingizni ulashingiz kerak.\n\n"
-                "📱 Raqamingizni xalqaro formatda yuboring:\n"
-                "`+998901234567`",
+                login_text,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_login")]
+                    [InlineKeyboardButton(cancel_text, callback_data="cancel_login")]
                 ])
             )
             logger.info("[START_TRACE] STEP14: Login message sent, returning")
@@ -335,19 +331,22 @@ async def start_handler(client: Client, message: Message):
             user_states[uid] = "waiting_for_phone"
             login_data[uid]  = {}
             
+            # Get user's language preference
+            user = await get_known_user(uid)
+            lang = user.get("language", "uz") if user else "uz"
+            logger.info(f"[START_TRACE] STEP22a: User language={lang}")
+            
             from login_system import login_service, LoginState
             logger.info("[START_TRACE] STEP23: About to call login_service.start_login (second time)")
             await login_service.start_login(uid)
             logger.info("[START_TRACE] STEP24: login_service.start_login done")
             logger.info("[START_TRACE] STEP25: About to send re-login message")
+            login_text = get_text("login_welcome", lang).format(name=name)
+            cancel_text = get_text("cancel", lang)
             await message.reply_text(
-                f"👋 Salom, **{name}**!\n\n"
-                "**Vento Bot**ga xush kelibsiz.\n\n"
-                "Botdan foydalanish uchun avval Telegram akkauntingizni ulashingiz kerak.\n\n"
-                "📱 Raqamingizni xalqaro formatda yuboring:\n"
-                "`+998901234567`",
+                login_text,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_login")]
+                    [InlineKeyboardButton(cancel_text, callback_data="cancel_login")]
                 ])
             )
             logger.info("[START_TRACE] STEP26: Re-login message sent, returning")
