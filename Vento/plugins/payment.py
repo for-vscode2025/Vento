@@ -9,8 +9,10 @@ from pyrogram.types import (
     WebAppInfo
 )
 from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, MINI_APP_URL
+from database import get_promo_code, use_promo_code
 import logging
 from datetime import datetime
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +33,9 @@ async def payment_callback(client: Client, cq: CallbackQuery):
         "Botdan to'liq foydalanish uchun **1 oylik obuna** xarid qiling.\n\n"
         "💰 Narx: **100 Telegram Stars (XTR)**\n\n"
         "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
-        "Muammo bo'lsa, admin bilan bog'laning.",
+        "Muammo bo'lsa, admin bilan bog'lanish.",
         reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
             [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
             [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
             [InlineKeyboardButton("💬 Admin bilan bog'lanish", url=f"https://t.me/{admin_link.replace('@', '')}")],
@@ -40,6 +43,104 @@ async def payment_callback(client: Client, cq: CallbackQuery):
         ])
     )
     await cq.answer()
+
+
+# Promo code input state
+promo_input_states = {}
+
+
+@Client.on_callback_query(filters.regex("^payment_promo_input$"))
+async def payment_promo_input_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    promo_input_states[uid] = True
+    
+    await cq.message.edit_text(
+        "🎟️ **Promokodni kiriting**\n\n"
+        "Promokodingizni quyiga yozing:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^payment_promo_cancel$"))
+async def payment_promo_cancel_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    promo_input_states.pop(uid, None)
+    await payment_callback(client, cq)
+
+
+@Client.on_message(filters.private & filters.text)
+async def payment_promo_input_handler(client: Client, message: Message):
+    uid = message.from_user.id
+    if uid not in promo_input_states:
+        return
+    
+    promo_code = message.text.strip().upper()
+    promo_input_states.pop(uid, None)
+    
+    promo = await get_promo_code(promo_code)
+    
+    if not promo:
+        await message.reply_text(
+            "❌ **Promokod topilmadi!**\n\n"
+            "Kodni tekshirib, qaytadan urinib ko'ring.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+            ])
+        )
+        return
+    
+    if not promo["is_active"]:
+        await message.reply_text(
+            "❌ **Promokod faol emas!**\n\n"
+            "Bu promokod o'chirilgan yoki bloklangan.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+            ])
+        )
+        return
+    
+    if promo["used_count"] >= promo["max_uses"]:
+        await message.reply_text(
+            "❌ **Promokod tugab qolgan!**\n\n"
+            "Bu promokod allaqachon maksimal ishlatish soniga yetgan.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+            ])
+        )
+        return
+    
+    if time.time() > promo["expires_at"]:
+        await message.reply_text(
+            "❌ **Promokod muddati tugagan!**\n\n"
+            "Bu promokodning amal qilish muddati tugagan.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+            ])
+        )
+        return
+    
+    # Apply discount
+    discount_percent = promo["discount_percent"]
+    original_price = 100
+    discounted_price = int(original_price * (1 - discount_percent / 100))
+    
+    # Store promo code in session for payment
+    promo_input_states[uid] = {"code": promo_code, "discount": discount_percent, "price": discounted_price}
+    
+    await message.reply_text(
+        f"✅ **Promokod qabul qilindi!**\n\n"
+        f"Chegirma: {discount_percent}%\n"
+        f"Asl narx: {original_price} Stars\n"
+        f"Chegirmali narx: {discounted_price} Stars\n\n"
+        f"To'lovni davom ettirish uchun quyidagi tugmani bosing.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("⭐️ To'lash", callback_data=f"pay_stars_promo_{uid}_{promo['id']}")],
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
+        ])
+    )
 
 
 @Client.on_callback_query(filters.regex(r"^pay_stars_(\d+)$"))
@@ -52,7 +153,7 @@ async def pay_stars_callback(client: Client, cq: CallbackQuery):
         return
     
     try:
-# Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
+        # Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
         await client.get_users(uid)
         prices = [LabeledPrice("⭐️ Obuna sotib olish", 100)]
         payload = f"stars_payment_{uid}"
@@ -61,6 +162,44 @@ async def pay_stars_callback(client: Client, cq: CallbackQuery):
             chat_id=uid,
             title="⭐️ Obuna sotib olish",
             description="Vento botidan 30 kun to'liq foydalanish uchun Stars orqali to'lov qiling.",
+            payload=payload,
+            currency="XTR",
+            prices=prices
+        )
+        await cq.answer("To'lov fakturasi yuborildi!")
+    except Exception as e:
+        logger.error(f"Fakturani yuborishda xatolik user_id={uid}: {e}")
+        await cq.answer(f"❌ Xatolik: {e}", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex(r"^pay_stars_promo_(\d+)_(\d+)$"))
+async def pay_stars_promo_callback(client: Client, cq: CallbackQuery):
+    uid = int(cq.matches[0].group(1))
+    promo_id = int(cq.matches[0].group(2))
+    caller_id = cq.from_user.id
+    
+    if caller_id != uid:
+        await cq.answer("⛔️ Ruxsat yo'q!", show_alert=True)
+        return
+    
+    # Get promo info from state
+    if uid not in promo_input_states or not isinstance(promo_input_states[uid], dict):
+        await cq.answer("❌ Promokod ma'lumotlari topilmadi. Qaytadan urinib ko'ring.", show_alert=True)
+        return
+    
+    promo_state = promo_input_states[uid]
+    discounted_price = promo_state["price"]
+    
+    try:
+        # Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
+        await client.get_users(uid)
+        prices = [LabeledPrice("⭐️ Obuna sotib olish (Chegirmali)", discounted_price)]
+        payload = f"stars_payment_promo_{uid}_{promo_id}"
+        
+        await client.send_invoice(
+            chat_id=uid,
+            title="⭐️ Obuna sotib olish (Chegirmali)",
+            description=f"Vento botidan 30 kun to'liq foydalanish uchun Stars orqali to'lov qiling. Chegirma: {promo_state['discount']}%",
             payload=payload,
             currency="XTR",
             prices=prices
@@ -80,6 +219,38 @@ async def pre_checkout_handler(client: Client, pcq: PreCheckoutQuery):
             return
             
         parts = payload.split("_")
+        
+        # Handle promo code payments: stars_payment_promo_{uid}_{promo_id}
+        if len(parts) == 4 and parts[1] == "promo":
+            try:
+                payload_uid = int(parts[2])
+                promo_id = int(parts[3])
+            except ValueError:
+                await pcq.answer(ok=False, error_message="Xato ma'lumot.")
+                return
+            
+            if pcq.from_user.id != payload_uid:
+                await pcq.answer(ok=False, error_message="Foydalanuvchi mos kelmadi.")
+                return
+            
+            if pcq.currency != "XTR":
+                await pcq.answer(ok=False, error_message="Noto'g'ri valyuta.")
+                return
+            
+            # Validate promo code and expected price
+            if payload_uid in promo_input_states and isinstance(promo_input_states[payload_uid], dict):
+                expected_price = promo_input_states[payload_uid]["price"]
+                if pcq.total_amount != expected_price:
+                    await pcq.answer(ok=False, error_message="Noto'g'ri to'lov miqdori.")
+                    return
+            else:
+                await pcq.answer(ok=False, error_message="Promokod ma'lumotlari topilmadi.")
+                return
+            
+            await pcq.answer(ok=True)
+            return
+        
+        # Regular payment: stars_payment_{uid}
         if len(parts) != 3:
             await pcq.answer(ok=False, error_message="Xato to'lov formati.")
             return
@@ -121,27 +292,49 @@ async def successful_payment_handler(client: Client, message: Message):
     if sp.currency != "XTR":
         logger.warning(f"Payment validation failed for user {user_id}: currency is {sp.currency}, expected XTR")
         return
-        
-    if sp.total_amount != 100:
-        logger.warning(f"Payment validation failed for user {user_id}: amount is {sp.total_amount}, expected 100")
-        return
-        
+    
     payload = sp.invoice_payload
     if not payload or not payload.startswith("stars_payment_"):
         logger.warning(f"Payment validation failed for user {user_id}: invalid payload {payload}")
         return
-        
+    
     parts = payload.split("_")
-    if len(parts) != 3:
-        logger.warning(f"Payment validation failed for user {user_id}: invalid payload format {payload}")
-        return
+    
+    # Handle promo code payments
+    promo_id = None
+    if len(parts) == 4 and parts[1] == "promo":
+        try:
+            payload_uid = int(parts[2])
+            promo_id = int(parts[3])
+        except ValueError:
+            logger.warning(f"Payment validation failed for user {user_id}: invalid payload format {payload}")
+            return
         
-    try:
-        payload_uid = int(parts[2])
-    except ValueError:
-        logger.warning(f"Payment validation failed for user {user_id}: invalid user ID in payload {payload}")
-        return
+        # Validate price from promo state
+        if user_id in promo_input_states and isinstance(promo_input_states[user_id], dict):
+            expected_price = promo_input_states[user_id]["price"]
+            if sp.total_amount != expected_price:
+                logger.warning(f"Payment validation failed for user {user_id}: amount mismatch")
+                return
+        else:
+            logger.warning(f"Payment validation failed for user {user_id}: promo state not found")
+            return
+    else:
+        # Regular payment validation
+        if len(parts) != 3:
+            logger.warning(f"Payment validation failed for user {user_id}: invalid payload format {payload}")
+            return
         
+        try:
+            payload_uid = int(parts[2])
+        except ValueError:
+            logger.warning(f"Payment validation failed for user {user_id}: invalid user ID in payload {payload}")
+            return
+        
+        if sp.total_amount != 100:
+            logger.warning(f"Payment validation failed for user {user_id}: amount is {sp.total_amount}, expected 100")
+            return
+    
     if payload_uid != user_id:
         logger.warning(f"Payment validation failed for user {user_id}: user ID {user_id} does not match payload user ID {payload_uid}")
         return
@@ -150,6 +343,16 @@ async def successful_payment_handler(client: Client, message: Message):
     if not charge_id:
         logger.warning(f"Payment validation failed for user {user_id}: charge_id is missing")
         return
+    
+    # Record promo code usage if applicable
+    if promo_id:
+        try:
+            await use_promo_code(promo_id, user_id)
+            logger.info(f"Promo code {promo_id} used by user {user_id}")
+            # Clear promo state
+            promo_input_states.pop(user_id, None)
+        except Exception as e:
+            logger.error(f"Failed to record promo code usage: {e}")
         
     from database import (
         record_payment,

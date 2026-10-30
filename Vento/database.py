@@ -1660,6 +1660,33 @@ async def init_database_tables():
             )
         ''')
         
+        # Promo codes table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS promo_codes (
+                id SERIAL PRIMARY KEY,
+                code TEXT NOT NULL UNIQUE,
+                discount_percent INTEGER NOT NULL,
+                description TEXT,
+                max_uses INTEGER NOT NULL,
+                used_count INTEGER DEFAULT 0,
+                expires_at BIGINT NOT NULL,
+                created_at BIGINT NOT NULL,
+                created_by BIGINT NOT NULL,
+                is_active INTEGER DEFAULT 1
+            )
+        ''')
+        
+        # Promo code usage tracking
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS promo_code_usage (
+                id SERIAL PRIMARY KEY,
+                promo_code_id INTEGER NOT NULL,
+                user_id BIGINT NOT NULL,
+                used_at BIGINT NOT NULL,
+                FOREIGN KEY (promo_code_id) REFERENCES promo_codes(id)
+            )
+        ''')
+        
         # Add missing columns to existing tables
         try:
             await db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS expiry_date BIGINT")
@@ -2595,3 +2622,88 @@ async def get_all_custom_commands():
                 "message": r[2],
                 "created_at": r[3]
             } for r in rows]
+
+# Promo code functions
+async def create_promo_code(code: str, discount_percent: int, description: str, max_uses: int, expires_at: int, created_by: int):
+    created_at = int(time.time())
+    async with get_db_connection() as db:
+        await db.execute('''
+            INSERT INTO promo_codes (code, discount_percent, description, max_uses, expires_at, created_at, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (code, discount_percent, description, max_uses, expires_at, created_at, created_by))
+        await db.commit()
+
+async def get_promo_code(code: str):
+    async with get_db_connection() as db:
+        async with db.execute('''
+            SELECT id, code, discount_percent, description, max_uses, used_count, expires_at, created_at, created_by, is_active
+            FROM promo_codes WHERE code = ?
+        ''', (code,)) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0],
+                "code": row[1],
+                "discount_percent": row[2],
+                "description": row[3],
+                "max_uses": row[4],
+                "used_count": row[5],
+                "expires_at": row[6],
+                "created_at": row[7],
+                "created_by": row[8],
+                "is_active": bool(row[9])
+            }
+
+async def get_all_promo_codes():
+    async with get_db_connection() as db:
+        async with db.execute('''
+            SELECT id, code, discount_percent, description, max_uses, used_count, expires_at, created_at, created_by, is_active
+            FROM promo_codes ORDER BY created_at DESC
+        ''') as cursor:
+            rows = await cursor.fetchall()
+            return [{
+                "id": r[0],
+                "code": r[1],
+                "discount_percent": r[2],
+                "description": r[3],
+                "max_uses": r[4],
+                "used_count": r[5],
+                "expires_at": r[6],
+                "created_at": r[7],
+                "created_by": r[8],
+                "is_active": bool(r[9])
+            } for r in rows]
+
+async def use_promo_code(promo_code_id: int, user_id: int):
+    used_at = int(time.time())
+    async with get_db_connection() as db:
+        # Record usage
+        await db.execute('''
+            INSERT INTO promo_code_usage (promo_code_id, user_id, used_at)
+            VALUES (?, ?, ?)
+        ''', (promo_code_id, user_id, used_at))
+        # Increment used_count
+        await db.execute('''
+            UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?
+        ''', (promo_code_id,))
+        await db.commit()
+
+async def delete_promo_code(promo_code_id: int):
+    async with get_db_connection() as db:
+        await db.execute("DELETE FROM promo_codes WHERE id = ?", (promo_code_id,))
+        await db.execute("DELETE FROM promo_code_usage WHERE promo_code_id = ?", (promo_code_id,))
+        await db.commit()
+
+async def toggle_promo_code_active(promo_code_id: int, is_active: bool):
+    async with get_db_connection() as db:
+        await db.execute("UPDATE promo_codes SET is_active = ? WHERE id = ?", (1 if is_active else 0, promo_code_id))
+        await db.commit()
+
+async def get_promo_code_usage_count(promo_code_id: int):
+    async with get_db_connection() as db:
+        async with db.execute('''
+            SELECT COUNT(*) FROM promo_code_usage WHERE promo_code_id = ?
+        ''', (promo_code_id,)) as cursor:
+            row = await cursor.fetchone()
+            return row[0] if row else 0

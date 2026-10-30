@@ -17,7 +17,8 @@ from database import (
     get_all_registered_user_ids, get_all_admins, get_admin_info,
     add_admin, remove_admin, update_admin_permission, log_admin_action,
     get_all_complaints, get_complaint_by_id, mark_complaint_read, reply_to_complaint, get_complaint_count, get_pending_complaints, get_complaints_by_status,
-    get_most_active_users, get_activity_by_period
+    get_most_active_users, get_activity_by_period,
+    create_promo_code, get_all_promo_codes, delete_promo_code, toggle_promo_code_active, get_promo_code_usage_count
 )
 import time
 import asyncio
@@ -78,6 +79,7 @@ async def admin_command_handler(client: Client, message: Message):
         [InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates")],
         [InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages")],
         [InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints")],
+        [InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes")],
         [InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0")],
         [InlineKeyboardButton("📊 Eng faol foydalanuvchilar", callback_data="admin_active_users_daily")],
     ]
@@ -136,6 +138,7 @@ async def admin_panel_callback(client: Client, cq: CallbackQuery):
         [InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates")],
         [InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages")],
         [InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints")],
+        [InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes")],
         [InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0")],
         [InlineKeyboardButton("📊 Eng faol foydalanuvchilar", callback_data="admin_active_users_daily")],
     ]
@@ -2355,6 +2358,233 @@ async def admin_ref_toggle_callback(client: Client, cq: CallbackQuery):
     except Exception:
         pass
 
-    await cq.answer("✅ Taklif tizimi yoqildi" if not enabled else "🔴 Taklif tizimi o'chirildi")
-    cq.data = "admin_referrals"
-    await admin_referrals_callback(client, cq)
+
+# Promo codes section
+@Client.on_callback_query(filters.regex("^admin_promo_codes$") & is_admin_callback_filter)
+async def admin_promo_codes_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    promo_codes = await get_all_promo_codes()
+    
+    if not promo_codes:
+        text = "🎟️ **Promokodlar**\n\nHozircha promokodlar yo'q."
+        keyboard = [
+            [InlineKeyboardButton("➕ Yangi promokod", callback_data="admin_promo_create")],
+            [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")],
+        ]
+    else:
+        lines = ["🎟️ **Promokodlar**\n\n"]
+        keyboard = []
+        for promo in promo_codes[:10]:
+            status = "✅" if promo["is_active"] else "❌"
+            expires_str = datetime.fromtimestamp(promo["expires_at"]).strftime("%d.%m.%Y %H:%M")
+            lines.append(f"{status} `{promo['code']}` — {promo['discount_percent']}% chegirma\n"
+                        f"   Ishlatildi: {promo['used_count']}/{promo['max_uses']} • Muddati: {expires_str}")
+            
+            # Add management buttons for each promo
+            action_text = "🔴 O'chirish" if promo["is_active"] else "🟢 Faollashtirish"
+            keyboard.append([
+                InlineKeyboardButton(action_text, callback_data=f"admin_promo_toggle_{promo['id']}"),
+                InlineKeyboardButton("🗑️ O'chirish", callback_data=f"admin_promo_delete_{promo['id']}")
+            ])
+        
+        if len(promo_codes) > 10:
+            lines.append(f"\n... va yana {len(promo_codes) - 10} ta promokod")
+        
+        text = "\n".join(lines)
+        keyboard.append([InlineKeyboardButton("➕ Yangi promokod", callback_data="admin_promo_create")])
+        keyboard.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    
+    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+    await cq.answer()
+
+
+# Promo code creation state
+promo_creation_states = {}
+
+
+@Client.on_callback_query(filters.regex("^admin_promo_create$") & is_admin_callback_filter)
+async def admin_promo_create_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    user_id = cq.from_user.id
+    promo_creation_states[user_id] = {"step": "code"}
+    
+    await cq.message.edit_text(
+        "🎟️ **Yangi promokod yaratish**\n\n"
+        "Promokodni kiriting (masalan: NEWYEAR50):",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_promo_codes")]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^admin_promo_cancel$") & is_admin_callback_filter)
+async def admin_promo_cancel_callback(client: Client, cq: CallbackQuery):
+    user_id = cq.from_user.id
+    promo_creation_states.pop(user_id, None)
+    await admin_promo_codes_callback(client, cq)
+
+
+@Client.on_message(filters.private & filters.text & is_admin_filter)
+async def admin_promo_create_message_handler(client: Client, message: Message):
+    user_id = message.from_user.id
+    if user_id not in promo_creation_states:
+        return
+    
+    state = promo_creation_states[user_id]
+    text = message.text.strip()
+    
+    if state["step"] == "code":
+        if len(text) < 3 or len(text) > 20:
+            await message.reply_text("❌ Promokod 3-20 belgidan iborat bo'lishi kerak!")
+            return
+        
+        state["code"] = text.upper()
+        state["step"] = "discount"
+        promo_creation_states[user_id] = state
+        
+        await message.reply_text(
+            f"🎟️ **Yangi promokod yaratish**\n\n"
+            f"Promokod: `{state['code']}`\n\n"
+            f"Chegirma foizini kiriting (1-99):",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_promo_cancel")]])
+        )
+    
+    elif state["step"] == "discount":
+        try:
+            discount = int(text)
+            if discount < 1 or discount > 99:
+                await message.reply_text("❌ Chegirma 1-99% orasida bo'lishi kerak!")
+                return
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format! Faqat raqam kiriting.")
+            return
+        
+        state["discount"] = discount
+        state["step"] = "max_uses"
+        promo_creation_states[user_id] = state
+        
+        await message.reply_text(
+            f"🎟️ **Yangi promokod yaratish**\n\n"
+            f"Promokod: `{state['code']}`\n"
+            f"Chegirma: {state['discount']}%\n\n"
+            f"Maksimal ishlatish sonini kiriting:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_promo_cancel")]])
+        )
+    
+    elif state["step"] == "max_uses":
+        try:
+            max_uses = int(text)
+            if max_uses < 1:
+                await message.reply_text("❌ Kamida 1 bo'lishi kerak!")
+                return
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format! Faqat raqam kiriting.")
+            return
+        
+        state["max_uses"] = max_uses
+        state["step"] = "description"
+        promo_creation_states[user_id] = state
+        
+        await message.reply_text(
+            f"🎟️ **Yangi promokod yaratish**\n\n"
+            f"Promokod: `{state['code']}`\n"
+            f"Chegirma: {state['discount']}%\n"
+            f"Maksimal ishlatish: {state['max_uses']}\n\n"
+            f"Izohni kiriting (ixtiyoriy):",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_promo_cancel")]])
+        )
+    
+    elif state["step"] == "description":
+        state["description"] = text if text else ""
+        state["step"] = "expires_days"
+        promo_creation_states[user_id] = state
+        
+        desc_text = state['description'] if state['description'] else "Yo'q"
+        await message.reply_text(
+            f"🎟️ **Yangi promokod yaratish**\n\n"
+            f"Promokod: `{state['code']}`\n"
+            f"Chegirma: {state['discount']}%\n"
+            f"Maksimal ishlatish: {state['max_uses']}\n"
+            f"Izoh: {desc_text}\n\n"
+            f"Qancha kun amal qilishini kiriting:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_promo_cancel")]])
+        )
+    
+    elif state["step"] == "expires_days":
+        try:
+            days = int(text)
+            if days < 1:
+                await message.reply_text("❌ Kamida 1 kun bo'lishi kerak!")
+                return
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format! Faqat raqam kiriting.")
+            return
+        
+        expires_at = int(time.time()) + (days * 86400)
+        
+        await create_promo_code(
+            state["code"],
+            state["discount"],
+            state["description"],
+            state["max_uses"],
+            expires_at,
+            user_id
+        )
+        
+        promo_creation_states.pop(user_id, None)
+        
+        desc_final = state['description'] if state['description'] else "Yo'q"
+        await message.reply_text(
+            f"✅ **Promokod yaratildi!**\n\n"
+            f"Kod: `{state['code']}`\n"
+            f"Chegirma: {state['discount']}%\n"
+            f"Maksimal ishlatish: {state['max_uses']}\n"
+            f"Izoh: {desc_final}\n"
+            f"Amal qilish muddati: {days} kun"
+        )
+        
+        try:
+            from database import log_admin_action
+            await log_admin_action(user_id, "promo_create", None, f"code={state['code']} discount={state['discount']}%")
+        except Exception:
+            pass
+
+
+@Client.on_callback_query(filters.regex("^admin_promo_toggle_(\d+)$") & is_admin_callback_filter)
+async def admin_promo_toggle_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    promo_id = int(cq.matches[0].group(1))
+    promo_codes = await get_all_promo_codes()
+    promo = next((p for p in promo_codes if p["id"] == promo_id), None)
+    
+    if not promo:
+        await cq.answer("❌ Promokod topilmadi!", show_alert=True)
+        return
+    
+    new_status = not promo["is_active"]
+    await toggle_promo_code_active(promo_id, new_status)
+    
+    status_text = "faollashtirildi" if new_status else "o'chirildi"
+    await cq.answer(f"✅ Promokod {status_text}")
+    await admin_promo_codes_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^admin_promo_delete_(\d+)$") & is_admin_callback_filter)
+async def admin_promo_delete_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    promo_id = int(cq.matches[0].group(1))
+    await delete_promo_code(promo_id)
+    
+    await cq.answer("✅ Promokod o'chirildi")
+    await admin_promo_codes_callback(client, cq)
