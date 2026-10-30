@@ -225,10 +225,10 @@ async def grant_subscription(user_id: int, days: int = 30) -> int:
     now = int(time.time())
     async with get_db_connection() as db:
         await db.execute(
-            "INSERT INTO users (user_id, expiry_date, joined_date, warned, username, first_name, is_active) "
-            "VALUES ($1, $2, $3, 0, NULL, NULL, 1) "
-            "ON CONFLICT(user_id) DO UPDATE SET expiry_date = $4, warned = 0, is_active = 1",
-            (user_id, new_expiry, now, new_expiry)
+            "INSERT INTO users (user_id, expiry_date, joined_date, last_seen, warned, username, first_name, is_active) "
+            "VALUES ($1, $2, $3, $4, 0, NULL, NULL, 1) "
+            "ON CONFLICT(user_id) DO UPDATE SET expiry_date = $5, warned = 0, is_active = 1",
+            (user_id, new_expiry, now, now, new_expiry)
         )
         await db.commit()
 
@@ -522,10 +522,10 @@ async def add_or_update_user(user_id, expiry_date, username=None, first_name=Non
     now = int(time.time())
     async with get_db_connection() as db:
         await db.execute('''
-            INSERT INTO users (user_id, expiry_date, joined_date, warned, username, first_name, is_active)
-            VALUES ($1, $2, $3, 0, $4, $5, 1)
-            ON CONFLICT(user_id) DO UPDATE SET expiry_date = $6, warned = 0, username = $7, first_name = $8, is_active = 1
-        ''', (user_id, expiry_date, now, username, first_name, expiry_date, username, first_name))
+            INSERT INTO users (user_id, expiry_date, joined_date, last_seen, warned, username, first_name, is_active)
+            VALUES ($1, $2, $3, $4, 0, $5, $6, 1)
+            ON CONFLICT(user_id) DO UPDATE SET expiry_date = $7, warned = 0, username = $8, first_name = $9, is_active = 1
+        ''', (user_id, expiry_date, now, now, username, first_name, expiry_date, username, first_name))
         try:
             await db.execute("DELETE FROM pending_approvals WHERE user_id = $1", (user_id,))
         except Exception:
