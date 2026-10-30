@@ -61,11 +61,9 @@ async def get_main_keyboard(uid: int) -> ReplyKeyboardMarkup:
                 profile_scoring_available = False
             
             if profile_scoring_available:
-                rows.append([KeyboardButton("🌐 Til"), KeyboardButton("⚙️ Funksiyalar"), KeyboardButton(PROFILE_SCORING_BTN)])
+                rows.append([KeyboardButton("⚙️ Funksiyalar"), KeyboardButton(PROFILE_SCORING_BTN)])
             else:
-                rows.append([KeyboardButton("🌐 Til"), KeyboardButton("⚙️ Funksiyalar")])
-        else:
-            rows.append([KeyboardButton("🌐 Til")])
+                rows.append([KeyboardButton("⚙️ Funksiyalar")])
         if is_free and not has_paid_sub and not adm:
             sub_row = [KeyboardButton("⭐️ Obuna sotib olish")]
             if referral_on:
@@ -96,7 +94,6 @@ async def get_main_keyboard(uid: int) -> ReplyKeyboardMarkup:
             sub_row,
             [KeyboardButton("👤 Akkaunt")],
             [KeyboardButton("📣 Yangiliklar")],
-            [KeyboardButton("🌐 Til")],
         ]
     else:
         obuna_row = [KeyboardButton("⭐️ Obuna haqida")]
@@ -510,6 +507,14 @@ async def menu_button_handler(client: Client, message: Message):
                     [InlineKeyboardButton("❌ Bekor qilish", callback_data="cancel_login")]
                 ])
             )
+            return
+
+        if txt == "🌐 Til":
+            if not adm:
+                await message.reply_text("⛔️ Bu bo'lim vaqtincha yopiq.")
+                return
+            from plugins.language import language_command
+            await language_command(client, message)
             return
 
         if txt == "👥 Takliflar":
