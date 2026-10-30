@@ -1353,10 +1353,13 @@ async def _battle_poll_loop(c: dict):
 
 @Client.on_message(filters.command("start") & filters.private, group=-2)
 async def giveaway_payload_start(client: Client, message: Message):
+    logger.info(f"[GIVEAWAY_START_TRACE] Handler entered, text={message.text}")
     parts = (message.text or "").split()
     if len(parts) < 2:
+        logger.info(f"[GIVEAWAY_START_TRACE] No payload, propagating")
         raise ContinuePropagation
     payload = parts[1]
+    logger.info(f"[GIVEAWAY_START_TRACE] Payload={payload}")
 
     if payload == "giveaway":
         await giveaway_private_cmd(client, message)
