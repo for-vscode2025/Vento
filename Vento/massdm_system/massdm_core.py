@@ -169,7 +169,7 @@ class MessageSender:
 
 class ProgressTracker:
     
-    def __init__(self, total: int, settings: MassDMSettings):
+    def __init__(self, total: int, settings: MassDMSettings, group_id: int = 0):
         self.total = total
         self.success = 0
         self.failed = 0
@@ -179,6 +179,7 @@ class ProgressTracker:
         self.start_time = time.time()
         self.last_update = time.time()
         self.settings = settings
+        self.group_id = group_id
         
         self.spambot_status = "unknown"
         self.spambot_checked = False
@@ -234,7 +235,8 @@ class ProgressTracker:
             "errors": self.errors[-10:],
             "spambot_status": self.spambot_status,
             "spambot_checked": self.spambot_checked,
-            "auto_stop_reason": self.auto_stop_reason
+            "auto_stop_reason": self.auto_stop_reason,
+            "group_id": getattr(self, 'group_id', 0)
         }
 
 
@@ -256,7 +258,8 @@ class MassDMService:
         target_users: List[Dict[str, Any]],
         message: str,
         status_callback,
-        stop_flag: Dict[str, bool]
+        stop_flag: Dict[str, bool],
+        group_id: int = 0
     ) -> Dict[str, Any]:
         async with self._lock:
             if len(self.active_tasks) >= self.settings.max_concurrent_massdm:
@@ -272,7 +275,7 @@ class MassDMService:
             if init_status == "restricted":
                 raise SpamBotRestrictedError("SpamBot restriction detected during initialization")
         
-        tracker = ProgressTracker(len(target_users), self.settings)
+        tracker = ProgressTracker(len(target_users), self.settings, group_id)
         
         stop_key = f"{user_id}_{int(time.time())}"
         async with self._lock:

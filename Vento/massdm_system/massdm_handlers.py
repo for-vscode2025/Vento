@@ -210,6 +210,7 @@ class MassDMHandlers:
             message_text,
             status_callback,
             stop_flag,
+            group_id
         ))
         
         self.user_states[user_id] = MassDMConstants.STATE_RUNNING
