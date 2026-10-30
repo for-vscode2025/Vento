@@ -1355,15 +1355,16 @@ async def run_adder_task(bot_client: Client, message: Message, uid: int, gid: st
     from pyrogram.errors import FloodWait, PeerFlood
     from config import stop_flags
     from database import get_members_by_group
-    
+
+    gid = int(gid)
     stop_flags[f"adder_{uid}"] = False
-    
+
     try:
         user_client = await get_user_client(uid)
     except Exception as e:
         await message.reply_text(f"❌ Sessiya xatosi: {e}")
         return
-        
+
     members = await get_members_by_group(gid)
     if not members:
         await message.reply_text("❌ Baza bo'sh!")
