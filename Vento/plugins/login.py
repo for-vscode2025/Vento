@@ -22,6 +22,10 @@ async def login_phone_handler(client: Client, message: Message):
     if message.text and message.text.strip().startswith("/start"):
         raise ContinuePropagation
     
+    # Skip admins/owners - they don't need login
+    if config.is_admin(user_id) or config.is_owner(user_id):
+        raise ContinuePropagation
+    
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
     
@@ -70,6 +74,10 @@ async def login_code_handler(client: Client, message: Message):
     if message.text and message.text.strip().startswith("/start"):
         raise ContinuePropagation
     
+    # Skip admins/owners - they don't need login
+    if config.is_admin(user_id) or config.is_owner(user_id):
+        raise ContinuePropagation
+    
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
     
@@ -90,6 +98,10 @@ async def login_password_handler(client: Client, message: Message):
     
     # Skip /start command to let start_handler handle it
     if message.text and message.text.strip().startswith("/start"):
+        raise ContinuePropagation
+    
+    # Skip admins/owners - they don't need login
+    if config.is_admin(user_id) or config.is_owner(user_id):
         raise ContinuePropagation
     
     old_state = user_states.get(user_id)
