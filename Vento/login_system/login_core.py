@@ -274,8 +274,13 @@ def _enable_official_lang_pack():
 
         async def _send_with_lang_pack(self, data, *args, **kwargs):
             try:
+                # Skip patch for bot clients to avoid FloodWait on bot authorization
+                client = getattr(self, "client", None)
+                if client and getattr(client, "bot_token", None):
+                    return await _orig_send(self, data, *args, **kwargs)
+                
                 if isinstance(data, InvokeWithLayer) and isinstance(data.query, _InitConn):
-                    own = getattr(getattr(self, "client", None), "lang_pack", "")
+                    own = getattr(client, "lang_pack", "")
                     if own and not data.query.lang_pack:
                         data.query.lang_pack = own
             except Exception:
