@@ -113,7 +113,8 @@ _MENU_TEXTS = {
     "⭐️ Obuna", "⭐️ Obuna sotib olish", "⭐️ Obuna haqida",
     "👤 Akkaunt", "🛠 Admin Panel", "📱 Akkaunt ulash", "🔙 Bosh menyu",
     "📣 Yangiliklar", "📞 Bog'lanish", "💬 Chatlar", "🌐 Til",
-    "⚙️ Funksiyalar", "👥 Takliflar", "🎁 Konkurs",
+    "⚙️ Funksiyalar", "👥 Takliflar", "🎁 Konkurs", "📊 Darajamni ko'rish",
+    "👑 Owner Panel", "🔍 Guruh qidirish",
 }
 
 @Client.on_message(filters.private & filters.text, group=-10)
