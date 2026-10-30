@@ -14,10 +14,7 @@ UTAG_SPEED_MIN = 0.01
 UTAG_SPEED_MAX = 5.0
 UTAG_SPEED_DEFAULT = 0.8
 
-SPEED_WARNING = (
-    "⚠️ 0.01s-0.5s oralig'idagi yuqori tezlik akkauntingiz Telegram tomonidan "
-    "spam/flood limitiga tushish xavfini oshiradi. Barcha mas'uliyat foydalanuvchi zimmasida!"
-)
+SPEED_WARNING = "⚠️ Ehtiyot bo'ling! Yuqori tezlik!"
 
 LEGACY_SPEED_MAP = {"slow": 5.0, "normal": 2.5, "fast": 1.0}
 
