@@ -232,8 +232,8 @@ async def start_handler(client: Client, message: Message):
                 logger.info("[START_TRACE] STEP6a: User is admin/owner, granting access despite no DB record")
                 kb = await get_main_keyboard(uid)
                 await message.reply_text(
-                    f"👋 Salom, **{name}**!\\n\\n"
-                    f"Xush kelibsiz! Admin-panel dostupli.",
+                    f"👋 Salom, **{name}**!\n\n"
+                    f"Xush kelibsiz! Admin panelga kirish huquqi mavjud.",
                     reply_markup=kb
                 )
                 return
