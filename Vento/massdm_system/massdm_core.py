@@ -142,8 +142,18 @@ class MessageSender:
         
         try:
             await asyncio.sleep(delay)
-            sent_msg = await client.send_message(user_id, message, parse_mode=None)
-            return True, "", sent_msg.id
+            
+            # Send to bot itself first (using me() to get bot's ID)
+            me = await client.get_me()
+            temp_msg = await client.send_message(me.id, message, parse_mode=None)
+            
+            # Forward to target user
+            forwarded_msg = await client.forward_messages(user_id, me.id, temp_msg.id)
+            
+            # Delete the temporary message from bot
+            await client.delete_messages(me.id, temp_msg.id)
+            
+            return True, "", forwarded_msg.id
             
         except FloodWait as e:
             wait_time = e.value
@@ -152,8 +162,11 @@ class MessageSender:
             
             await asyncio.sleep(wait_time + 1)
             try:
-                sent_msg = await client.send_message(user_id, message, parse_mode=None)
-                return True, "", sent_msg.id
+                me = await client.get_me()
+                temp_msg = await client.send_message(me.id, message, parse_mode=None)
+                forwarded_msg = await client.forward_messages(user_id, me.id, temp_msg.id)
+                await client.delete_messages(me.id, temp_msg.id)
+                return True, "", forwarded_msg.id
             except Exception as e:
                 return False, self.error_classifier.classify(e), None
                 
