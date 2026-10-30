@@ -31,12 +31,17 @@ async def payment_callback(client: Client, cq: CallbackQuery):
     except:
         pass
 
-    # Build keyboard - only add admin URL button if we have a valid username
+    # Build keyboard - only add buttons with valid URLs
     keyboard_buttons = [
         [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
-        [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
-        [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
     ]
+    
+    # Add Mini App button only if MINI_APP_URL is valid
+    if MINI_APP_URL and MINI_APP_URL.startswith(("http://", "https://")):
+        keyboard_buttons.append([InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))])
+    
+    keyboard_buttons.append([InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")])
+    
     if admin_url:
         keyboard_buttons.append([InlineKeyboardButton("💬 Admin bilan bog'lanish", url=admin_url)])
     keyboard_buttons.append([InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")])
