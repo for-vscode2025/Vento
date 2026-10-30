@@ -123,9 +123,10 @@ async def state_cleaner(client: Client, message: Message):
     txt = (message.text or "").strip()
     uid = message.from_user.id
     current_state = user_states.get(uid)
-    logger.debug(f"[DIAG_STATE_CLEANER] User {uid}, text={txt[:30]}, state={current_state}")
+    logger.info(f"[STATE_CLEANER] User {uid}, text={txt[:30]}, state={current_state}")
     
     if txt.startswith("/") or txt in _MENU_TEXTS:
+        logger.info(f"[STATE_CLEANER] Command/menu detected, cleaning state and propagating")
         user_states.pop(uid, None)
         try:
             from login_system import login_service
