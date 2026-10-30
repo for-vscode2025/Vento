@@ -43,6 +43,8 @@ class ErrorClassifier:
         error_name = type(error).__name__
         error_msg = str(error).lower()
         
+        logger.info(f"[MassDM ErrorClassifier] error_name={error_name}, error_msg={error_msg}")
+        
         if any(kw in error_msg for kw in ["stars", "paid_media", "payment_required", "stellar"]) or \
            any(kw in error_name for kw in ["StarsFeeRequired", "PaidMediaRequired", "PaymentRequired"]):
             return MassDMConstants.ERROR_PAYMENT
@@ -80,6 +82,7 @@ class ErrorClassifier:
         if "bad request" in error_msg or "BadRequest" in error_name:
             return MassDMConstants.ERROR_FORBIDDEN
         
+        logger.warning(f"[MassDM ErrorClassifier] Unknown error: {error_name} - {error_msg}")
         return MassDMConstants.ERROR_UNKNOWN
 
 
