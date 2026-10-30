@@ -98,7 +98,7 @@ class MassDMHandlers:
     async def handle_group_selection(self, client: Client, callback_query: CallbackQuery, group_id: str):
         user_id = callback_query.from_user.id
         
-        self.user_data[user_id] = {"group_id": group_id}
+        self.user_data[user_id] = {"group_id": int(group_id)}
         
         self.user_states[user_id] = MassDMConstants.STATE_SETUP_ENTER_MESSAGE
         
