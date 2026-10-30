@@ -6,7 +6,9 @@ from typing import Dict, List, Optional, Tuple, Any
 from pyrogram import Client
 from pyrogram.errors import (
     FloodWait, UserDeactivated, UserIsBlocked, PeerIdInvalid, 
-    ChatWriteForbidden, UserPrivacyRestricted
+    ChatWriteForbidden, UserPrivacyRestricted, ChatAdminRequired,
+    InputUserDeactivated, PeerFlood, ChannelPrivate, UserPrivacyRestricted,
+    ChatRestricted, UserNotMutualContact, BadRequest
 )
 
 from massdm_system.massdm_config import MassDMSettings, MassDMConstants, SPAMBOT_UNLOCK_KEYWORDS, SPAMBOT_RESTRICTION_KEYWORDS
@@ -48,13 +50,13 @@ class ErrorClassifier:
         if "blocked" in error_msg or "UserIsBlocked" in error_name:
             return MassDMConstants.ERROR_BLOCKED
         
-        if "deactivated" in error_msg or "InputUserDeactivated" in error_name:
+        if "deactivated" in error_msg or "InputUserDeactivated" in error_name or "UserDeactivated" in error_name:
             return MassDMConstants.ERROR_DEACTIVATED
         
         if "privacy" in error_msg or "UserPrivacyRestricted" in error_name:
             return MassDMConstants.ERROR_PRIVACY
         
-        if "not found" in error_msg or "PeerIdInvalid" in error_name:
+        if "not found" in error_msg or "PeerIdInvalid" in error_name or "ChannelPrivate" in error_name:
             return MassDMConstants.ERROR_NOT_FOUND
         
         if "write_forbidden" in error_msg or "ChatWriteForbidden" in error_name:
@@ -63,10 +65,19 @@ class ErrorClassifier:
         if "premium" in error_msg or "DirectMessagePremiumRequired" in error_name:
             return MassDMConstants.ERROR_PREMIUM
         
-        if "FloodWait" in error_name:
+        if "FloodWait" in error_name or "PeerFlood" in error_name:
             return MassDMConstants.ERROR_FLOODWAIT
         
-        if "forbidden" in error_msg or "Forbidden" in error_name:
+        if "forbidden" in error_msg or "Forbidden" in error_name or "ChatRestricted" in error_name:
+            return MassDMConstants.ERROR_FORBIDDEN
+        
+        if "mutual" in error_msg or "UserNotMutualContact" in error_name:
+            return MassDMConstants.ERROR_PRIVACY
+        
+        if "admin" in error_msg or "ChatAdminRequired" in error_name:
+            return MassDMConstants.ERROR_FORBIDDEN
+        
+        if "bad request" in error_msg or "BadRequest" in error_name:
             return MassDMConstants.ERROR_FORBIDDEN
         
         return MassDMConstants.ERROR_UNKNOWN
