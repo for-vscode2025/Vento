@@ -545,10 +545,11 @@ async def menu_button_handler(client: Client, message: Message):
                 f"👥 Ulangan akkauntlar: **{len(accounts)}/{MAX_SESSIONS_PER_USER}**\n"
                 f"📋 {acc_lines}"
             )
-            buttons = [
-                [InlineKeyboardButton("📱 Mini App-ni ochish", web_app=WebAppInfo(url=MINI_APP_URL))],
-                [InlineKeyboardButton("⚙️ Action Sozlamalari", callback_data="action_status_menu_account")],
-            ]
+            buttons = []
+            # Add Mini App button only if MINI_APP_URL is valid
+            if MINI_APP_URL and MINI_APP_URL.startswith(("http://", "https://")):
+                buttons.append([InlineKeyboardButton("📱 Mini App-ni ochish", web_app=WebAppInfo(url=MINI_APP_URL))])
+            buttons.append([InlineKeyboardButton("⚙️ Action Sozlamalari", callback_data="action_status_menu_account")])
             if len(accounts) < MAX_SESSIONS_PER_USER:
                 buttons.append([InlineKeyboardButton("➕ Akkount qo'shish", callback_data="acc_add")])
             if len(accounts) >= 2:
@@ -706,8 +707,11 @@ async def menu_button_handler(client: Client, message: Message):
             if not sess:
                 await message.reply_text("❌ Avval akkauntingizni ulang.")
                 return
-            from profile_scoring_settings import show_profile_scoring_menu
-            await show_profile_scoring_menu(client, message)
+            try:
+                from profile_scoring_settings import show_profile_scoring_menu
+                await show_profile_scoring_menu(client, message)
+            except ImportError:
+                await message.reply_text("⚠️ Bu bo'lim vaqtincha yopiq.")
             return
 
         if txt == "�� Til":
