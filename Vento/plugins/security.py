@@ -15,7 +15,7 @@ suspicious_activities = defaultdict(list)
 VALID_CALLBACK_PATTERNS = [
     "menu_", "admin_", "baza_", "utag_", "scraper_", "massdm_", "login_",
     "stop_process", "show_laws", "adm_", "baza_confirm_", "baza_cancel_",
-    "scrape_", "pg:", "pay_", "cancel_login", "logout", "check_", "do_",
+    "scrape_", "pg:", "pay_", "payment_", "cancel_login", "logout", "check_", "do_",
     "approve_", "reject_", "user_", "stop_utag_", "contact_", "complaint_",
     "resend_code", "code_help", "close_help",
     "complaints_", "chat_", "group_search", "guide_", "owner_", "broadcast_retry",
