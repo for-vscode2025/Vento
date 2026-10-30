@@ -763,7 +763,7 @@ async def add_manual_members(chat_id, members):
 async def generate_unique_group_id():
     async with get_db_connection() as db:
         while True:
-            new_id = ''.join(random.choices(string.digits, k=10))
+            new_id = int(''.join(random.choices(string.digits, k=10)))
             async with db.execute("SELECT 1 FROM scraped_groups WHERE chat_id = ?", (new_id,)) as cursor:
                 if not await cursor.fetchone():
                     return new_id
