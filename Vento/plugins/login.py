@@ -1,6 +1,7 @@
 import logging
 from pyrogram import Client, filters, ContinuePropagation, StopPropagation
 from pyrogram.types import Message, CallbackQuery
+import config
 from config import user_states, is_admin
 from error_handler import handle_errors
 
@@ -23,7 +24,7 @@ async def login_phone_handler(client: Client, message: Message):
         raise ContinuePropagation
     
     # Skip admins/owners - they don't need login
-    if config.is_admin(user_id) or config.is_owner(user_id):
+    if is_admin(user_id) or config.is_owner(user_id):
         raise ContinuePropagation
     
     old_state = user_states.get(user_id)
@@ -75,7 +76,7 @@ async def login_code_handler(client: Client, message: Message):
         raise ContinuePropagation
     
     # Skip admins/owners - they don't need login
-    if config.is_admin(user_id) or config.is_owner(user_id):
+    if is_admin(user_id) or config.is_owner(user_id):
         raise ContinuePropagation
     
     old_state = user_states.get(user_id)
@@ -101,7 +102,7 @@ async def login_password_handler(client: Client, message: Message):
         raise ContinuePropagation
     
     # Skip admins/owners - they don't need login
-    if config.is_admin(user_id) or config.is_owner(user_id):
+    if is_admin(user_id) or config.is_owner(user_id):
         raise ContinuePropagation
     
     old_state = user_states.get(user_id)
