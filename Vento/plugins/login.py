@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 async def login_phone_handler(client: Client, message: Message):
     user_id = message.from_user.id
     
+    # Skip /start command to let start_handler handle it
+    if message.text and message.text.strip().startswith("/start"):
+        raise ContinuePropagation
+    
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
     
