@@ -142,7 +142,7 @@ class MessageSender:
         
         try:
             await asyncio.sleep(delay)
-            sent_msg = await client.send_message(user_id, message)
+            sent_msg = await client.send_message(user_id, message, parse_mode="HTML")
             return True, "", sent_msg.id
             
         except FloodWait as e:
@@ -152,7 +152,7 @@ class MessageSender:
             
             await asyncio.sleep(wait_time + 1)
             try:
-                sent_msg = await client.send_message(user_id, message)
+                sent_msg = await client.send_message(user_id, message, parse_mode="HTML")
                 return True, "", sent_msg.id
             except Exception as e:
                 return False, self.error_classifier.classify(e), None
