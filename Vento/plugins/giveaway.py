@@ -1351,13 +1351,13 @@ async def _battle_poll_loop(c: dict):
         _poll_tasks.pop(cid, None)
 
 
-@Client.on_message(filters.regex(r"^/start .+") & filters.private, group=-2)
+@Client.on_message(filters.command("start") & filters.private, group=-2)
 async def giveaway_payload_start(client: Client, message: Message):
     logger.info(f"[GIVEAWAY_START_TRACE] Handler entered, text={message.text}")
     parts = (message.text or "").split()
     if len(parts) < 2:
-        logger.info(f"[GIVEAWAY_START_TRACE] No payload, should not reach here")
-        raise ContinuePropagation
+        logger.info(f"[GIVEAWAY_START_TRACE] No payload, returning to let start_handler handle it")
+        return
     payload = parts[1]
     logger.info(f"[GIVEAWAY_START_TRACE] Payload={payload}")
 
