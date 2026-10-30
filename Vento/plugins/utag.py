@@ -869,7 +869,8 @@ async def custom_utag_command_handler(client: Client, message: Message):
         },
         "speed_seconds": speed_seconds,
         "status_msg": None,
-        "stop_key": stop_key
+        "stop_key": stop_key,
+        "start_time": time.time()
     }
     _register_process(eff_id, chat_id)
     
@@ -1100,6 +1101,10 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
 
         tagged_count = process.get("tagged", 0)
         
+        # Calculate elapsed time
+        start_time = process.get("start_time", time.time())
+        elapsed_time = time.time() - start_time
+        
         try:
             from database import record_utag_activity
             await record_utag_activity(user_id, tagged_count)
@@ -1107,7 +1112,7 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
             logger.error(f"Utag activity tracking xatosi: {e}")
         
         await send_completion_notification(
-            user_client, chat_id, tagged_count, delete_timer, show_completion
+            user_client, chat_id, tagged_count, delete_timer, show_completion, elapsed_time
         )
     finally:
         stop_flags.pop(stop_key, None)

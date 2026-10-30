@@ -77,10 +77,20 @@ async def send_completion_notification(
     tagged_count: int,
     delete_timer: int,
     show_completion: bool,
+    elapsed_time: float = 0.0,
 ) -> None:
     if not show_completion:
         return
-    text = f"VentoTag yakunlandi! Jami: {tagged_count} ta user tag qilindi"
+    if elapsed_time > 0:
+        minutes = int(elapsed_time // 60)
+        seconds = int(elapsed_time % 60)
+        if minutes > 0:
+            time_str = f"{minutes} daqiqa {seconds} soniya"
+        else:
+            time_str = f"{seconds} soniya"
+        text = f"VentoTag yakunlandi! Jami: {tagged_count} ta user tag qilindi. Ketgan vaqt: {time_str}"
+    else:
+        text = f"VentoTag yakunlandi! Jami: {tagged_count} ta user tag qilindi"
     try:
         msg = await client.send_message(chat_id, text)
         if delete_timer > 0:
