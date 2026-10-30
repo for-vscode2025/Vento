@@ -35,7 +35,6 @@ async def payment_callback(client: Client, cq: CallbackQuery):
         "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
         "Muammo bo'lsa, admin bilan bog'lanish.",
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
             [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
             [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
             [InlineKeyboardButton("💬 Admin bilan bog'lanish", url=f"https://t.me/{admin_link.replace('@', '')}")],
@@ -49,76 +48,38 @@ async def payment_callback(client: Client, cq: CallbackQuery):
 promo_input_states = {}
 
 
-@Client.on_callback_query(filters.regex("^payment_promo_input$"))
-async def payment_promo_input_callback(client: Client, cq: CallbackQuery):
-    uid = cq.from_user.id
-    promo_input_states[uid] = True
-    
-    await cq.message.edit_text(
-        "🎟️ **Promokodni kiriting**\n\n"
-        "Promokodingizni quyiga yozing:",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
-        ])
-    )
-    await cq.answer()
-
-
-@Client.on_callback_query(filters.regex("^payment_promo_cancel$"))
-async def payment_promo_cancel_callback(client: Client, cq: CallbackQuery):
-    uid = cq.from_user.id
-    promo_input_states.pop(uid, None)
-    await payment_callback(client, cq)
-
-
 @Client.on_message(filters.private & filters.text)
 async def payment_promo_input_handler(client: Client, message: Message):
     uid = message.from_user.id
-    if uid not in promo_input_states:
+    text = message.text.strip().upper()
+    
+    # Check if it looks like a promo code (3-20 characters, uppercase)
+    if len(text) < 3 or len(text) > 20:
         return
     
-    promo_code = message.text.strip().upper()
-    promo_input_states.pop(uid, None)
-    
-    promo = await get_promo_code(promo_code)
+    promo = await get_promo_code(text)
     
     if not promo:
-        await message.reply_text(
-            "❌ **Promokod topilmadi!**\n\n"
-            "Kodni tekshirib, qaytadan urinib ko'ring.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
-            ])
-        )
-        return
+        return  # Don't respond if not a valid promo code
     
     if not promo["is_active"]:
         await message.reply_text(
             "❌ **Promokod faol emas!**\n\n"
-            "Bu promokod o'chirilgan yoki bloklangan.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
-            ])
+            "Bu promokod o'chirilgan yoki bloklangan."
         )
         return
     
     if promo["used_count"] >= promo["max_uses"]:
         await message.reply_text(
             "❌ **Promokod tugab qolgan!**\n\n"
-            "Bu promokod allaqachon maksimal ishlatish soniga yetgan.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
-            ])
+            "Bu promokod allaqachon maksimal ishlatish soniga yetgan."
         )
         return
     
     if time.time() > promo["expires_at"]:
         await message.reply_text(
             "❌ **Promokod muddati tugagan!**\n\n"
-            "Bu promokodning amal qilish muddati tugagan.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")]
-            ])
+            "Bu promokodning amal qilish muddati tugagan."
         )
         return
     
@@ -128,7 +89,7 @@ async def payment_promo_input_handler(client: Client, message: Message):
     discounted_price = int(original_price * (1 - discount_percent / 100))
     
     # Store promo code in session for payment
-    promo_input_states[uid] = {"code": promo_code, "discount": discount_percent, "price": discounted_price}
+    promo_input_states[uid] = {"code": text, "discount": discount_percent, "price": discounted_price}
     
     await message.reply_text(
         f"✅ **Promokod qabul qilindi!**\n\n"
