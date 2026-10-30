@@ -642,7 +642,7 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "�📣 Yangiliklar":
+        if txt == "� Yangiliklar":
             if not sess:
                 await message.reply_text(
                     "❌ Avval akkauntingizni ulashingiz kerak.",
@@ -696,17 +696,17 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "� Konkurs":
-            from plugins.giveaway import handle_giveaway_menu
-            await handle_giveaway_menu(client, message)
+        if txt == "🎁 Konkurs":
+            from plugins.giveaway import giveaway_private_cmd
+            await giveaway_private_cmd(client, message)
             return
 
         if txt == "📊 Darajamni ko'rish":
             if not sess:
                 await message.reply_text("❌ Avval akkauntingizni ulang.")
                 return
-            from profile_scoring_settings import handle_profile_scoring_menu
-            await handle_profile_scoring_menu(client, message)
+            from profile_scoring_settings import profile_scoring_menu_command
+            await profile_scoring_menu_command(client, message)
             return
 
         if txt == "�� Til":
