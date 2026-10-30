@@ -575,46 +575,46 @@ async def mark_user_warned(user_id):
         await db.execute("UPDATE users SET warned = 1 WHERE user_id = $1", (user_id,))
         await db.commit()
 
-async def add_scraped_group(group_id, group_title, date_scraped, owner_id=0):
-    group_title = (group_title or "Baza").split("\n")[0].strip()[:60]
+async def add_scraped_group(chat_id, title, last_scraped, owner_id=0):
+    title = (title or "Baza").split("\n")[0].strip()[:60]
     async with get_db_connection() as db:
         await db.execute('''
-            INSERT INTO scraped_groups (group_id, group_title, date_scraped, owner_id)
+            INSERT INTO scraped_groups (chat_id, title, last_scraped, owner_id)
             VALUES (?, ?, ?, ?)
-            ON CONFLICT (group_id) DO UPDATE SET
-                group_title = EXCLUDED.group_title,
-                date_scraped = EXCLUDED.date_scraped,
+            ON CONFLICT (chat_id) DO UPDATE SET
+                title = EXCLUDED.title,
+                last_scraped = EXCLUDED.last_scraped,
                 owner_id = EXCLUDED.owner_id
-        ''', (group_id, group_title, date_scraped, owner_id))
+        ''', (chat_id, title, last_scraped, owner_id))
         await db.commit()
 
-async def add_scraped_member(user_id, username, first_name, group_id):
+async def add_scraped_member(user_id, username, first_name, chat_id):
     async with get_db_connection() as db:
         await db.execute('''
-            INSERT INTO scraped_members (user_id, username, first_name, group_id)
+            INSERT INTO scraped_members (chat_id, user_id, username, first_name)
             VALUES (?, ?, ?, ?)
-            ON CONFLICT (user_id, group_id) DO NOTHING
-        ''', (user_id, username, first_name, group_id))
+            ON CONFLICT (chat_id, user_id) DO NOTHING
+        ''', (chat_id, user_id, username, first_name))
         await db.commit()
 
 async def add_scraped_members_batch(members_batch):
     async with get_db_connection() as db:
         await db.executemany('''
-            INSERT INTO scraped_members (user_id, username, first_name, group_id)
+            INSERT INTO scraped_members (chat_id, user_id, username, first_name)
             VALUES (?, ?, ?, ?)
-            ON CONFLICT (user_id, group_id) DO NOTHING
+            ON CONFLICT (chat_id, user_id) DO NOTHING
         ''', members_batch)
         await db.commit()
 
-async def get_members_by_group(group_id):
+async def get_members_by_group(chat_id):
     async with get_db_connection() as db:
-        async with db.execute("SELECT user_id, username, first_name FROM scraped_members WHERE group_id = ?", (group_id,)) as cursor:
+        async with db.execute("SELECT user_id, username, first_name FROM scraped_members WHERE chat_id = ?", (chat_id,)) as cursor:
             rows = await cursor.fetchall()
             return [{"user_id": r[0], "username": r[1], "first_name": r[2]} for r in rows]
 
-async def stream_members_by_group(group_id, offset=0):
+async def stream_members_by_group(chat_id, offset=0):
     async with get_db_connection() as db:
-        async with db.execute("SELECT user_id, username, first_name FROM scraped_members WHERE group_id = ? LIMIT -1 OFFSET ?", (group_id, offset)) as cursor:
+        async with db.execute("SELECT user_id, username, first_name FROM scraped_members WHERE chat_id = ? LIMIT -1 OFFSET ?", (chat_id, offset)) as cursor:
             async for row in cursor:
                 yield {"user_id": row[0], "username": row[1], "first_name": row[2]}
 
@@ -622,13 +622,13 @@ async def get_all_scraped_groups(owner_id=None):
     async with get_db_connection() as db:
         if owner_id is not None:
             async with db.execute(
-                "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups WHERE owner_id = ?",
+                "SELECT chat_id, title, last_scraped, owner_id FROM scraped_groups WHERE owner_id = ?",
                 (owner_id,)
             ) as cursor:
                 rows = await cursor.fetchall()
         else:
             async with db.execute(
-                "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups"
+                "SELECT chat_id, title, last_scraped, owner_id FROM scraped_groups"
             ) as cursor:
                 rows = await cursor.fetchall()
         return [{"group_id": r[0], "group_title": r[1], "date_scraped": r[2], "owner_id": r[3]} for r in rows]
@@ -638,17 +638,17 @@ async def search_groups(query: str, limit: int = 20, owner_id: int = None):
         clean_q = query.strip()
         pattern = f"%{clean_q}%"
         if owner_id is not None:
-            sql = """SELECT group_id, group_title, date_scraped, owner_id 
-                     FROM scraped_groups 
-                     WHERE (group_id = ? OR group_id ILIKE ? OR group_title ILIKE ?) AND owner_id = ?
-                     ORDER BY date_scraped DESC 
+            sql = """SELECT chat_id, title, last_scraped, owner_id
+                     FROM scraped_groups
+                     WHERE (chat_id = ? OR CAST(chat_id AS TEXT) ILIKE ? OR title ILIKE ?) AND owner_id = ?
+                     ORDER BY last_scraped DESC
                      LIMIT ?"""
             params = (clean_q.upper(), pattern, pattern, owner_id, limit)
         else:
-            sql = """SELECT group_id, group_title, date_scraped, owner_id 
-                     FROM scraped_groups 
-                     WHERE group_id = ? OR group_id ILIKE ? OR group_title ILIKE ? OR CAST(owner_id AS TEXT) = ?
-                     ORDER BY date_scraped DESC 
+            sql = """SELECT chat_id, title, last_scraped, owner_id
+                     FROM scraped_groups
+                     WHERE chat_id = ? OR CAST(chat_id AS TEXT) ILIKE ? OR title ILIKE ? OR CAST(owner_id AS TEXT) = ?
+                     ORDER BY last_scraped DESC
                      LIMIT ?"""
             params = (clean_q.upper(), pattern, pattern, clean_q, limit)
             
@@ -656,11 +656,11 @@ async def search_groups(query: str, limit: int = 20, owner_id: int = None):
             rows = await cursor.fetchall()
             return [{"group_id": r[0], "group_title": r[1], "date_scraped": r[2], "owner_id": r[3]} for r in rows]
 
-async def get_group_member_count(group_id: str) -> int:
+async def get_group_member_count(chat_id: str) -> int:
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT COUNT(*) FROM scraped_members WHERE group_id = ?",
-            (group_id,)
+            "SELECT COUNT(*) FROM scraped_members WHERE chat_id = ?",
+            (chat_id,)
         ) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
@@ -679,15 +679,15 @@ async def get_user_info_from_scraped(user_id):
 async def get_all_scraped_groups_admin():
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups ORDER BY owner_id, date_scraped DESC"
+            "SELECT chat_id, title, last_scraped, owner_id FROM scraped_groups ORDER BY owner_id, last_scraped DESC"
         ) as cursor:
             rows = await cursor.fetchall()
         return [{"group_id": r[0], "group_title": r[1], "date_scraped": r[2], "owner_id": r[3]} for r in rows]
 
-async def delete_scraped_group(group_id):
+async def delete_scraped_group(chat_id):
     async with get_db_connection() as db:
-        await db.execute("DELETE FROM scraped_members WHERE group_id = ?", (group_id,))
-        await db.execute("DELETE FROM scraped_groups WHERE group_id = ?", (group_id,))
+        await db.execute("DELETE FROM scraped_members WHERE chat_id = ?", (chat_id,))
+        await db.execute("DELETE FROM scraped_groups WHERE chat_id = ?", (chat_id,))
         await db.commit()
 
 async def delete_all_scraped_groups():
@@ -731,32 +731,32 @@ async def remove_ban(user_id):
         await db.commit()
 
 
-async def get_group_info(group_id):
+async def get_group_info(chat_id):
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT group_id, group_title, date_scraped, owner_id FROM scraped_groups WHERE group_id = ?",
-            (group_id,)
+            "SELECT chat_id, title, last_scraped, owner_id FROM scraped_groups WHERE chat_id = ?",
+            (chat_id,)
         ) as cursor:
             row = await cursor.fetchone()
             if not row:
                 return None
             return {"group_id": row[0], "group_title": row[1], "date_scraped": row[2], "owner_id": row[3]}
 
-async def get_members_by_group_paginated(group_id, offset=0, limit=50):
+async def get_members_by_group_paginated(chat_id, offset=0, limit=50):
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT user_id, username, first_name FROM scraped_members WHERE group_id = ? LIMIT ? OFFSET ?",
-            (group_id, limit, offset)
+            "SELECT user_id, username, first_name FROM scraped_members WHERE chat_id = ? LIMIT ? OFFSET ?",
+            (chat_id, limit, offset)
         ) as cursor:
             rows = await cursor.fetchall()
             return [{"user_id": r[0], "username": r[1], "first_name": r[2]} for r in rows]
 
-async def add_manual_members(group_id, members):
+async def add_manual_members(chat_id, members):
     async with get_db_connection() as db:
         for m in members:
             await db.execute(
-                "INSERT INTO scraped_members (user_id, username, first_name, group_id) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, group_id) DO NOTHING",
-                (m.get("user_id"), m.get("username"), m.get("first_name", ""), group_id)
+                "INSERT INTO scraped_members (chat_id, user_id, username, first_name) VALUES (?, ?, ?, ?) ON CONFLICT (chat_id, user_id) DO NOTHING",
+                (chat_id, m.get("user_id"), m.get("username"), m.get("first_name", ""))
             )
         await db.commit()
 
@@ -764,7 +764,7 @@ async def generate_unique_group_id():
     async with get_db_connection() as db:
         while True:
             new_id = ''.join(random.choices(string.digits, k=10))
-            async with db.execute("SELECT 1 FROM scraped_groups WHERE group_id = ?", (new_id,)) as cursor:
+            async with db.execute("SELECT 1 FROM scraped_groups WHERE chat_id = ?", (new_id,)) as cursor:
                 if not await cursor.fetchone():
                     return new_id
 
@@ -772,21 +772,21 @@ async def get_group_id_by_title(group_title: str, owner_id: int = None):
     async with get_db_connection() as db:
         if owner_id is not None:
             async with db.execute(
-                "SELECT group_id FROM scraped_groups WHERE group_title = ? AND owner_id = ?",
+                "SELECT chat_id FROM scraped_groups WHERE title = ? AND owner_id = ?",
                 (group_title, owner_id)
             ) as cursor:
                 row = await cursor.fetchone()
         else:
             async with db.execute(
-                "SELECT group_id FROM scraped_groups WHERE group_title = ?",
+                "SELECT chat_id FROM scraped_groups WHERE title = ?",
                 (group_title,)
             ) as cursor:
                 row = await cursor.fetchone()
         return row[0] if row else None
 
-async def update_group_date(group_id: str, date_scraped: int):
+async def update_group_date(chat_id: str, last_scraped: int):
     async with get_db_connection() as db:
-        await db.execute("UPDATE scraped_groups SET date_scraped = ? WHERE group_id = ?", (date_scraped, group_id))
+        await db.execute("UPDATE scraped_groups SET last_scraped = ? WHERE chat_id = ?", (last_scraped, chat_id))
         await db.commit()
 
 async def clean_users_without_username():
