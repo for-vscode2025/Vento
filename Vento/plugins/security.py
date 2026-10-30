@@ -120,21 +120,29 @@ def secure_keyboard(keyboard):
 @Client.on_message(filters.all & filters.private, group=-1)
 async def banned_user_middleware(client: Client, message: Message):
     msg_text = message.text[:50] if message.text else ""
+    uid = message.from_user.id if message.from_user else "unknown"
+    
+    security_logger.info(f"[SECURITY_MW] Message from uid={uid}, text={msg_text}")
     
     if not message.from_user:
+        security_logger.info(f"[SECURITY_MW] No from_user, propagating")
         raise ContinuePropagation
 
     if config.is_admin(message.from_user.id) or config.is_owner(message.from_user.id):
+        security_logger.info(f"[SECURITY_MW] Admin/owner, propagating")
         raise ContinuePropagation
 
     count = await get_violation_count(message.from_user.id)
     if count > 0:
+        security_logger.info(f"[SECURITY_MW] User has violations={count}, stopping")
         raise StopPropagation
 
     if not check_rate_limit(message.from_user.id):
+        security_logger.info(f"[SECURITY_MW] Rate limit exceeded, stopping")
         await message.reply_text("⚠️ Juda ko'p so'rov! Iltimos, biroz kutib turing.")
         raise StopPropagation
     
+    security_logger.info(f"[SECURITY_MW] All checks passed, propagating")
     raise ContinuePropagation
 
 @Client.on_callback_query(group=-1)
