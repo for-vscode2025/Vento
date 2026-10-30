@@ -469,7 +469,7 @@ async def massdm_start_command(client: Client, message: Message):
     await massdm_handlers.handle_start_massdm(client, message)
 
 
-@Client.on_message(filters.private & filters.text)
+@Client.on_message(filters.private & filters.text, group=5)
 @handle_errors("massdm", "user_id", auto_retry=False)
 async def massdm_message_handler(client: Client, message: Message):
     await massdm_handlers.handle_message_input(client, message)
