@@ -1351,29 +1351,6 @@ async def _battle_poll_loop(c: dict):
         _poll_tasks.pop(cid, None)
 
 
-@Client.on_message(filters.command("start") & filters.private, group=-2)
-async def giveaway_payload_start(client: Client, message: Message):
-    logger.info(f"[GIVEAWAY_START_TRACE] Handler entered, text={message.text}")
-    parts = (message.text or "").split()
-    if len(parts) < 2:
-        logger.info(f"[GIVEAWAY_START_TRACE] No payload, returning to let start_handler handle it")
-        return
-    payload = parts[1]
-    logger.info(f"[GIVEAWAY_START_TRACE] Payload={payload}")
-
-    if payload == "giveaway":
-        await giveaway_private_cmd(client, message)
-        raise StopPropagation
-
-    if payload.startswith("vt_"):
-        try:
-            _, _cid, _seq = payload.split("_", 2)
-            await _process_vote(client, message, _cid, int(_seq))
-        except (ValueError, IndexError):
-            await message.reply_text("❌ Havola noto'g'ri.")
-        raise StopPropagation
-
-    raise ContinuePropagation
 
 
 async def _process_vote(client: Client, message: Message, contest_id, seq: int):

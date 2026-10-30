@@ -147,6 +147,24 @@ async def state_cleaner(client: Client, message: Message):
 @Client.on_message(filters.command("start") & filters.private, group=0)
 async def start_handler(client: Client, message: Message):
     logger.info(f"[START_TRACE] Handler entered, text={message.text}")
+    
+    # Handle giveaway payloads first
+    parts = (message.text or "").split()
+    if len(parts) >= 2:
+        payload = parts[1]
+        if payload == "giveaway":
+            from plugins.giveaway import giveaway_private_cmd
+            await giveaway_private_cmd(client, message)
+            return
+        if payload.startswith("vt_"):
+            from plugins.giveaway import _process_vote
+            try:
+                _, _cid, _seq = payload.split("_", 2)
+                await _process_vote(client, message, _cid, int(_seq))
+            except (ValueError, IndexError):
+                await message.reply_text("❌ Havola noto'g'ri.")
+            return
+    
     logger.info("[START_TRACE] STEP1: Handler entered")
     logger.info(f"[DIAGNOSTIC] /start received from user {message.from_user.id if message.from_user else 'unknown'}")
 
