@@ -628,7 +628,7 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "� Owner Panel":
+        if txt == "👑 Owner Panel":
             if uid != SUPER_ADMIN_ID:
                 await message.reply_text("❌ Bu bo'lim faqat Owner uchun.")
                 return
@@ -642,7 +642,7 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
-        if txt == "� Yangiliklar":
+        if txt == "📣 Yangiliklar":
             if not sess:
                 await message.reply_text(
                     "❌ Avval akkauntingizni ulashingiz kerak.",
