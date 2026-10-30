@@ -202,6 +202,23 @@ async def track_group_user_activity(client: Client, message: Message):
                     INSERT INTO group_user_activity 
                     (chat_id, user_id, first_name, username, daily_messages, weekly_messages, total_messages, last_msg_date, last_week_number, last_active_time)
                     VALUES (?, ?, ?, ?, 1, 1, 1, ?, ?, ?)
+                    ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                        first_name = excluded.first_name,
+                        username = excluded.username,
+                        daily_messages = CASE 
+                            WHEN group_user_activity.last_msg_date = excluded.last_msg_date 
+                            THEN group_user_activity.daily_messages + 1 
+                            ELSE 1 
+                        END,
+                        weekly_messages = CASE 
+                            WHEN group_user_activity.last_week_number = excluded.last_week_number 
+                            THEN group_user_activity.weekly_messages + 1 
+                            ELSE 1 
+                        END,
+                        total_messages = group_user_activity.total_messages + 1,
+                        last_msg_date = excluded.last_msg_date,
+                        last_week_number = excluded.last_week_number,
+                        last_active_time = excluded.last_active_time
                 """, (
                     chat_id, user_id, first_name, username, cur_date, cur_week, now_ts
                 ))

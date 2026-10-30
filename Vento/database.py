@@ -1590,11 +1590,7 @@ async def init_database_tables():
             except Exception:
                 pass
         
-        # Change last_active_time type from TIMESTAMP to BIGINT if it exists as TIMESTAMP
-        try:
-            await db.execute("ALTER TABLE group_user_activity ALTER COLUMN last_active_time TYPE BIGINT USING EXTRACT(EPOCH FROM last_active_time)::bigint")
-        except Exception:
-            pass
+        # last_active_time is already BIGINT, no migration needed
         
         await db.execute('''
             CREATE TABLE IF NOT EXISTS group_stats_settings (
