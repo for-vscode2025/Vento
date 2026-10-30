@@ -4,6 +4,7 @@ from pyrogram.types import (
     CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, WebAppInfo
 )
 from database import get_user_subscription, is_free_user, register_known_user, get_unread_updates_count, get_update_notification_pref, get_known_user
+from locales import get_text
 import os
 from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, SESSIONS_DIR, user_states, login_data, is_admin, MINI_APP_URL, OWNER_ID
 from rate_limiter import check_rate_limit
@@ -358,36 +359,31 @@ async def start_handler(client: Client, message: Message):
         is_user_admin = is_admin(uid)
         is_user_owner = is_owner(uid)
         
+        # Get user's language preference
+        user = await get_known_user(uid)
+        lang = user.get("language", "uz") if user else "uz"
+        logger.info(f"[START_TRACE] STEP27a: User language={lang}")
+        
         # If user is admin or owner, grant access (skip the "not verified" message)
         if is_user_admin or is_user_owner:
             logger.info("[START_TRACE] STEP28: User %s is admin/owner, granting access", uid)
             kb = await get_main_keyboard(uid)
-            await message.reply_text(
-                f"👋 Salom, **{name}**!\\n\\n"
-                f"Xush kelibsiz! Admin-panel dostupli.",
-                reply_markup=kb
-            )
+            welcome_text = get_text("start_admin", lang).format(name=name)
+            await message.reply_text(welcome_text, reply_markup=kb)
             return
         else:
             logger.info("[START_TRACE] STEP28: User doesn't have access")
             kb = await get_main_keyboard(uid)
-            await message.reply_text(
-                f"👋 Salom, **{name}**!\n\n"
-                "⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\n"
-                "Admin tasdiqlashini kuting yoki obuna sotib oling ",
-                reply_markup=kb
-            )
+            pending_text = get_text("start_pending", lang).format(name=name)
+            await message.reply_text(pending_text, reply_markup=kb)
             return
 
         logger.info("[START_TRACE] STEP29: About to call get_main_keyboard")
         kb = await get_main_keyboard(uid)
         logger.info("[START_TRACE] STEP30: get_main_keyboard done")
         logger.info("[START_TRACE] STEP31: About to send final welcome message")
-        await message.reply_text(
-            f"👋 Salom, **{name}**! 🎉\n\n"
-            "Quyidagi bo'limlardan birini tanlang:",
-            reply_markup=kb
-        )
+        welcome_text = get_text("start", lang).format(name=name)
+        await message.reply_text(welcome_text, reply_markup=kb)
         logger.info("[START_TRACE] STEP32: Final message sent, handler complete")
     except Exception as e:
         logger.error(f"[START_HANDLER_ROOT_CAUSE] Exception in /start handler | uid={uid}")

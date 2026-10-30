@@ -1,6 +1,8 @@
 TRANSLATIONS = {
     "uz": {
-        "start": "👋 Salom! Men sizga yordam beraman.",
+        "start": "👋 Salom, {name}! 🎉\n\nQuyidagi bo'limlardan birini tanlang:",
+        "start_admin": "👋 Salom, {name}!\n\nXush kelibsiz! Admin-panel dostupli.",
+        "start_pending": "👋 Salom, {name}!\n\n⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\nAdmin tasdiqlashini kuting yoki obuna sotib oling ",
         "language_set": "✅ Til o'zbek tiliga o'zgardi.",
         "language_select": "🌐 Tilni tanlang / Select language:",
         "language_confirm": "⚠️ Tilni {lang_name} ga o'zgartirishni tasdiqlaysizmi?",
@@ -46,7 +48,9 @@ TRANSLATIONS = {
         "unfree_format": "Format: `/unfree [user_id]`",
     },
     "en": {
-        "start": "👋 Hello! I'm here to help you.",
+        "start": "👋 Hello, {name}! 🎉\n\nSelect one of the sections below:",
+        "start_admin": "👋 Hello, {name}!\n\nWelcome! Admin panel access granted.",
+        "start_pending": "👋 Hello, {name}!\n\n⏳ **Your account is not yet verified.**\n\nWait for admin approval or purchase a subscription ",
         "language_set": "✅ Language changed to English.",
         "language_select": "🌐 Select language / Tilni tanlang:",
         "language_confirm": "⚠️ Are you sure you want to change language to {lang_name}?",
@@ -92,7 +96,9 @@ TRANSLATIONS = {
         "unfree_format": "Format: `/unfree [user_id]`",
     },
     "ru": {
-        "start": "👋 Привет! Я здесь, чтобы помочь вам.",
+        "start": "👋 Привет, {name}! 🎉\n\nВыберите один из разделов ниже:",
+        "start_admin": "👋 Привет, {name}!\n\nДобро пожаловать! Доступ к панели администратора предоставлен.",
+        "start_pending": "👋 Привет, {name}!\n\n⏳ **Ваш аккаунт еще не подтвержден.**\n\nЖдите подтверждения администратора или купите подписку ",
         "language_set": "✅ Язык изменен на русский.",
         "language_select": "🌐 Выберите язык / Tilni tanlang:",
         "language_confirm": "⚠️ Вы уверены, что хотите изменить язык на {lang_name}?",
