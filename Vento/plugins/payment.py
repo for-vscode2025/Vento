@@ -22,12 +22,24 @@ async def payment_callback(client: Client, cq: CallbackQuery):
     logger.info(f"[PAYMENT] menu_payment callback received from user {uid}")
 
     admin_link = "Admin"
+    admin_url = None
     try:
         info = await client.get_users(SUPER_ADMIN_ID)
         if info.username:
             admin_link = f"@{info.username}"
+            admin_url = f"https://t.me/{info.username}"
     except:
         pass
+
+    # Build keyboard - only add admin URL button if we have a valid username
+    keyboard_buttons = [
+        [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
+        [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
+        [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
+    ]
+    if admin_url:
+        keyboard_buttons.append([InlineKeyboardButton("💬 Admin bilan bog'lanish", url=admin_url)])
+    keyboard_buttons.append([InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")])
 
     try:
         await cq.message.edit_text(
@@ -36,13 +48,7 @@ async def payment_callback(client: Client, cq: CallbackQuery):
             "💰 Narx: **100 Telegram Stars (XTR)**\n\n"
             "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
             "Muammo bo'lsa, admin bilan bog'lanish.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
-                [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
-                [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
-                [InlineKeyboardButton("💬 Admin bilan bog'lanish", url=f"https://t.me/{admin_link.replace('@', '')}")],
-                [InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")],
-            ])
+            reply_markup=InlineKeyboardMarkup(keyboard_buttons)
         )
         await cq.answer()
         logger.info(f"[PAYMENT] menu_payment callback completed successfully for user {uid}")
