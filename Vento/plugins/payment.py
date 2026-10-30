@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 @Client.on_callback_query(filters.regex("^menu_payment$"))
 async def payment_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
+    logger.info(f"[PAYMENT] menu_payment callback received from user {uid}")
 
     admin_link = "Admin"
     try:
@@ -28,21 +29,26 @@ async def payment_callback(client: Client, cq: CallbackQuery):
     except:
         pass
 
-    await cq.message.edit_text(
-        "⭐️ **Obuna sotib olish**\n\n"
-        "Botdan to'liq foydalanish uchun **1 oylik obuna** xarid qiling.\n\n"
-        "💰 Narx: **100 Telegram Stars (XTR)**\n\n"
-        "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
-        "Muammo bo'lsa, admin bilan bog'lanish.",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
-            [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
-            [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
-            [InlineKeyboardButton("💬 Admin bilan bog'lanish", url=f"https://t.me/{admin_link.replace('@', '')}")],
-            [InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")],
-        ])
-    )
-    await cq.answer()
+    try:
+        await cq.message.edit_text(
+            "⭐️ **Obuna sotib olish**\n\n"
+            "Botdan to'liq foydalanish uchun **1 oylik obuna** xarid qiling.\n\n"
+            "💰 Narx: **100 Telegram Stars (XTR)**\n\n"
+            "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
+            "Muammo bo'lsa, admin bilan bog'lanish.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
+                [InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))],
+                [InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")],
+                [InlineKeyboardButton("💬 Admin bilan bog'lanish", url=f"https://t.me/{admin_link.replace('@', '')}")],
+                [InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")],
+            ])
+        )
+        await cq.answer()
+        logger.info(f"[PAYMENT] menu_payment callback completed successfully for user {uid}")
+    except Exception as e:
+        logger.error(f"[PAYMENT] menu_payment callback error for user {uid}: {e}")
+        await cq.answer("❌ Xatolik yuz berdi", show_alert=True)
 
 
 # Promo code input state
