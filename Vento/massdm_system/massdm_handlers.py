@@ -190,14 +190,14 @@ class MassDMHandlers:
                             [InlineKeyboardButton("❌ Xatolik sababini ko'rish", callback_data="massdm_errors_0")]
                         ])
                     
-                    await callback_query.message.edit_text(final_text, reply_markup=keyboard)
+                    await callback_query.message.edit_text(final_text, reply_markup=keyboard, parse_mode=None)
                 else:
                     progress_text = self.settings.messages["progress"].format(
                         success=stats["success"],
                         failed=stats["failed"],
                         progress=int(stats["progress"])
                     )
-                    await callback_query.message.edit_text(progress_text)
+                    await callback_query.message.edit_text(progress_text, parse_mode=None)
             except Exception:
                 pass
         
