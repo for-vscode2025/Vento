@@ -109,9 +109,11 @@ async def load_admin_ids_from_db():
     return ADMIN_IDS
 
 def is_admin(user_id: int) -> bool:
-    if user_id in ADMIN_IDS:
+    if user_id == SUPER_ADMIN_ID:
         return True
-    if user_id == SUPER_ADMIN_ID or user_id == SECOND_ADMIN_ID:
+    if SECOND_ADMIN_ID and user_id == SECOND_ADMIN_ID:
+        return True
+    if user_id in ADMIN_IDS:
         return True
     return user_id in DEBUG_ADMIN_IDS
 
