@@ -83,10 +83,10 @@ class ErrorClassifier:
             return MassDMConstants.ERROR_FORBIDDEN
         
         if "connection" in error_msg or "ConnectionError" in error_name:
-            return MassDMConstants.ERROR_FORBIDDEN
+            return MassDMConstants.ERROR_SESSION
         
         if "not started" in error_msg or "client has not been started" in error_msg:
-            return MassDMConstants.ERROR_FORBIDDEN
+            return MassDMConstants.ERROR_SESSION
         
         logger.warning(f"[MassDM ErrorClassifier] Unknown error: {error_name} - {error_msg}")
         return MassDMConstants.ERROR_UNKNOWN

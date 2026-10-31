@@ -83,6 +83,7 @@ class MassDMConstants:
     ERROR_FLOODWAIT = "⏳ Limit"
     ERROR_FORBIDDEN = "⛔ Taqiqlangan"
     ERROR_PAYMENT = "💰 To'lov talab"
+    ERROR_SESSION = "🔑 Sessiya xatosi"
     ERROR_UNKNOWN = "⚠️ Noma'lum"
 
 
