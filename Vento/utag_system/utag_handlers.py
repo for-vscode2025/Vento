@@ -1,6 +1,8 @@
 from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import Message, CallbackQuery
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.enums import MessageEntityType
+import html
 
 from utag_system.utag_config import UtagSettings, UtagConstants, default_settings
 from utag_system.utag_core import UtagService, UtagError, ValidationError
@@ -10,6 +12,51 @@ from error_handler import handle_errors
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _convert_entities_to_html(message: Message) -> str:
+    """
+    Convert message text with custom emoji entities to HTML format.
+    This preserves premium animated emojis by converting MessageEntity.custom_emoji
+    to <tg-emoji emoji-id="ID">emoji</tg-emoji> tags.
+    """
+    if not message.text:
+        return ""
+
+    text = message.text
+    entities = message.entities or []
+
+    if not entities:
+        return text
+
+    # Build HTML from entities
+    result = ""
+    last_offset = 0
+
+    for entity in sorted(entities, key=lambda e: e.offset):
+        # Add text before this entity
+        result += html.escape(text[last_offset:entity.offset])
+        
+        # Extract the entity text
+        entity_text = text[entity.offset:entity.offset + entity.length]
+        
+        # Handle custom emoji entities
+        if entity.type == MessageEntityType.CUSTOM_EMOJI:
+            emoji_id = getattr(entity, 'custom_emoji_id', None)
+            if emoji_id:
+                result += f'<tg-emoji emoji-id="{emoji_id}">{html.escape(entity_text)}</tg-emoji>'
+            else:
+                result += html.escape(entity_text)
+        else:
+            # For other entity types, just escape the text
+            result += html.escape(entity_text)
+        
+        last_offset = entity.offset + entity.length
+
+    # Add remaining text
+    result += html.escape(text[last_offset:])
+
+    return result
 
 
 class UtagHandlers:
@@ -117,7 +164,8 @@ class UtagHandlers:
                 raise ContinuePropagation
             
             command = self.user_data[user_id]["command"]
-            message_text = message.text
+            # Convert message with custom emoji entities to HTML format
+            message_text = _convert_entities_to_html(message)
             
             success, result = await self.utag_service.add_custom_command(user_id, command, message_text)
             if success:

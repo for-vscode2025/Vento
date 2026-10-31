@@ -3,10 +3,11 @@ import json
 import logging
 import os
 import time
+import html
 from datetime import datetime
 
 from pyrogram import Client, filters, StopPropagation, ContinuePropagation
-from pyrogram.enums import ChatMemberStatus, ParseMode
+from pyrogram.enums import ChatMemberStatus, ParseMode, MessageEntityType
 from pyrogram.types import (
     Message,
     CallbackQuery,
@@ -28,6 +29,51 @@ DEFAULT_TEMPLATE = (
     "ism: {name}\n"
     "Omad tilaymiz"
 )
+
+
+def _convert_entities_to_html(message: Message) -> str:
+    """
+    Convert message text with custom emoji entities to HTML format.
+    This preserves premium animated emojis by converting MessageEntity.custom_emoji
+    to <tg-emoji emoji-id="ID">emoji</tg-emoji> tags.
+    """
+    if not message.text:
+        return ""
+
+    text = message.text
+    entities = message.entities or []
+
+    if not entities:
+        return text
+
+    # Build HTML from entities
+    result = ""
+    last_offset = 0
+
+    for entity in sorted(entities, key=lambda e: e.offset):
+        # Add text before this entity
+        result += html.escape(text[last_offset:entity.offset])
+        
+        # Extract the entity text
+        entity_text = text[entity.offset:entity.offset + entity.length]
+        
+        # Handle custom emoji entities
+        if entity.type == MessageEntityType.CUSTOM_EMOJI:
+            emoji_id = getattr(entity, 'custom_emoji_id', None)
+            if emoji_id:
+                result += f'<tg-emoji emoji-id="{emoji_id}">{html.escape(entity_text)}</tg-emoji>'
+            else:
+                result += html.escape(entity_text)
+        else:
+            # For other entity types, just escape the text
+            result += html.escape(entity_text)
+        
+        last_offset = entity.offset + entity.length
+
+    # Add remaining text
+    result += html.escape(text[last_offset:])
+
+    return result
 
 _wizard = {}
 _contests = {}
@@ -954,7 +1000,8 @@ async def gw_add_text_handler(client: Client, message: Message):
         if not c:
             _PENDING_TMPL.pop(uid, None)
             raise ContinuePropagation
-        c["template"] = message.text
+        # Convert message with custom emoji entities to HTML format
+        c["template"] = _convert_entities_to_html(message)
         _save()
         _PENDING_TMPL.pop(uid, None)
         await message.reply_text(

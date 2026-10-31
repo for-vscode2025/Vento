@@ -1,8 +1,10 @@
 import logging
 import asyncio
+import html
 from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import Message, CallbackQuery
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.enums import MessageEntityType
 
 from massdm_system.massdm_config import MassDMSettings, MassDMConstants, default_settings
 from massdm_system.massdm_core import MassDMService, MassDMError, RateLimitError
@@ -12,6 +14,51 @@ from error_handler import handle_errors
 from session_manager import get_user_client
 
 logger = logging.getLogger(__name__)
+
+
+def _convert_entities_to_html(message: Message) -> str:
+    """
+    Convert message text with custom emoji entities to HTML format.
+    This preserves premium animated emojis by converting MessageEntity.custom_emoji
+    to <tg-emoji emoji-id="ID">emoji</tg-emoji> tags.
+    """
+    if not message.text:
+        return ""
+
+    text = message.text
+    entities = message.entities or []
+
+    if not entities:
+        return text
+
+    # Build HTML from entities
+    result = ""
+    last_offset = 0
+
+    for entity in sorted(entities, key=lambda e: e.offset):
+        # Add text before this entity
+        result += html.escape(text[last_offset:entity.offset])
+        
+        # Extract the entity text
+        entity_text = text[entity.offset:entity.offset + entity.length]
+        
+        # Handle custom emoji entities
+        if entity.type == MessageEntityType.CUSTOM_EMOJI:
+            emoji_id = getattr(entity, 'custom_emoji_id', None)
+            if emoji_id:
+                result += f'<tg-emoji emoji-id="{emoji_id}">{html.escape(entity_text)}</tg-emoji>'
+            else:
+                result += html.escape(entity_text)
+        else:
+            # For other entity types, just escape the text (we could add full HTML support later)
+            result += html.escape(entity_text)
+        
+        last_offset = entity.offset + entity.length
+
+    # Add remaining text
+    result += html.escape(text[last_offset:])
+
+    return result
 
 
 class MassDMHandlers:
@@ -113,26 +160,28 @@ class MassDMHandlers:
     
     async def handle_message_input(self, client: Client, message: Message):
         user_id = message.from_user.id
-        
+
         if self.user_states.get(user_id) != MassDMConstants.STATE_SETUP_ENTER_MESSAGE:
             raise ContinuePropagation
-        
-        self.user_data[user_id]["message"] = message.text
-        
+
+        # Convert message with custom emoji entities to HTML format
+        message_text = _convert_entities_to_html(message)
+        self.user_data[user_id]["message"] = message_text
+
         self.user_states[user_id] = MassDMConstants.STATE_SETUP_CONFIRM
-        
+
         group_id = self.user_data[user_id]["group_id"]
         message_text = self.user_data[user_id]["message"]
-        
+
         preview = f"📁 Baza: `{group_id}`\n\n✍️ Xabar:\n{message_text[:200]}..."
-        
+
         keyboard = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(MassDMConstants.BUTTON_CONFIRM, callback_data=MassDMConstants.CALLBACK_MASSDM_CONFIRM),
                 InlineKeyboardButton(MassDMConstants.BUTTON_CANCEL, callback_data=MassDMConstants.CALLBACK_MASSDM_CANCEL)
             ]
         ])
-        
+
         await message.reply_text(
             f"{self.settings.messages['confirm_start']}\n\n{preview}",
             reply_markup=keyboard
