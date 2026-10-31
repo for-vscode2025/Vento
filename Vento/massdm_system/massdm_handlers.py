@@ -141,28 +141,40 @@ class MassDMHandlers:
     @handle_errors("massdm", "user_id", auto_retry=False)
     async def handle_confirm_start(self, client: Client, callback_query: CallbackQuery):
         user_id = callback_query.from_user.id
-        
+
         group_id = self.user_data[user_id]["group_id"]
         message_text = self.user_data[user_id]["message"]
-        
+
         members = await get_members_by_group_paginated(group_id, 0, 1000)
         if not members:
             await callback_query.message.edit_text(self.settings.messages["no_members"])
             await callback_query.answer()
             return
-        
+
         from session_manager import get_user_client
         try:
             user_client = await get_user_client(user_id)
+            if not user_client or not user_client.is_connected:
+                raise Exception("User client not connected")
         except Exception as e:
-            logger.error(f"Failed to get user client: {e}")
-            await callback_query.message.edit_text(self.settings.messages["session_error"])
+            error_type = type(e).__name__
+            error_detail = f"{error_type}: {str(e)}"
+            logger.error(f"[MassDM] Failed to get user client: {error_detail}")
+            await callback_query.message.edit_text(
+                f"❌ **Sessiya xatosi**\n\n"
+                f"Xatolik turi: `{error_type}`\n"
+                f"Tafsilot: `{str(e)}`\n\n"
+                f"Iltimos, akkauntingizni qayta ulang va qaytadan urinib ko'ring.",
+                parse_mode=None
+            )
             await callback_query.answer()
             return
-        
+
         stop_flag = [False]
-        
+        execution_error = None
+
         async def status_callback(stats):
+            nonlocal execution_error
             try:
                 if stats.get("auto_stop_reason") or stats.get("progress") >= 100:
                     if stats.get("auto_stop_reason"):
@@ -183,13 +195,13 @@ class MassDMHandlers:
                             failed=stats["failed"],
                             total=stats["total"]
                         )
-                    
+
                     keyboard = None
                     if stats.get("failed", 0) > 0:
                         keyboard = InlineKeyboardMarkup([
                             [InlineKeyboardButton("❌ Xatolik sababini ko'rish", callback_data="massdm_errors_0")]
                         ])
-                    
+
                     await callback_query.message.edit_text(final_text, reply_markup=keyboard, parse_mode=None)
                 else:
                     progress_text = self.settings.messages["progress"].format(
@@ -198,34 +210,49 @@ class MassDMHandlers:
                         progress=int(stats["progress"])
                     )
                     await callback_query.message.edit_text(progress_text, parse_mode=None)
-            except Exception:
-                pass
-        
+            except Exception as e:
+                execution_error = f"StatusCallbackError: {type(e).__name__}: {str(e)}"
+                logger.error(f"[MassDM] Status callback error: {execution_error}")
+
         import asyncio
         from task_supervisor import schedule_guarded
-        task = schedule_guarded("MassDM Task", self.massdm_service.start_massdm(
-            user_id,
-            user_client,
-            members,
-            message_text,
-            status_callback,
-            stop_flag,
-            group_id
-        ))
-        
+
+        try:
+            task = schedule_guarded("MassDM Task", self.massdm_service.start_massdm(
+                user_id,
+                user_client,
+                members,
+                message_text,
+                status_callback,
+                stop_flag,
+                group_id
+            ))
+        except Exception as e:
+            error_type = type(e).__name__
+            error_detail = f"{error_type}: {str(e)}"
+            logger.error(f"[MassDM] Task start failed: {error_detail}")
+            await callback_query.message.edit_text(
+                f"❌ **MassDM boshlashda xatolik**\n\n"
+                f"Xatolik turi: `{error_type}`\n"
+                f"Tafsilot: `{str(e)}`",
+                parse_mode=None
+            )
+            await callback_query.answer()
+            return
+
         self.user_states[user_id] = MassDMConstants.STATE_RUNNING
-        
+
         keyboard = InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(MassDMConstants.BUTTON_STOP, callback_data=MassDMConstants.CALLBACK_MASSDM_STOP)
             ]
         ])
-        
+
         await callback_query.message.edit_text(
             "🚀 **MassDM boshlandi!**",
             reply_markup=keyboard
         )
-        
+
         await callback_query.answer()
     
     async def handle_stop(self, client: Client, callback_query: CallbackQuery):

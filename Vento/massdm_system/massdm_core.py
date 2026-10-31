@@ -151,48 +151,53 @@ class MessageSender:
         return await self.spambot_checker.double_start(client)
     
     async def send_message(
-        self, 
-        client: Client, 
-        user_id: int, 
+        self,
+        client: Client,
+        user_id: int,
         message: str,
         delay: Optional[float] = None
     ) -> Tuple[bool, str, Optional[int]]:
         if delay is None:
             delay = random.uniform(self.settings.min_delay, self.settings.max_delay)
-        
+
         try:
             await asyncio.sleep(delay)
-            
-            # Send message to bot (using bot client)
-            from main import app
-            bot_client = app
-            temp_msg = await bot_client.send_message("me", message, parse_mode=None)
-            
-            # Forward from bot to target user
-            forwarded_msg = await bot_client.forward_messages(user_id, "me", temp_msg.id)
-            
-            # Delete the temporary message from bot
-            await bot_client.delete_messages("me", temp_msg.id)
-            
-            return True, "", forwarded_msg.id
-            
+
+            # Use the active user client directly from memory (not bot client)
+            # This avoids session path mismatches on Railway volumes
+            if not client or not client.is_connected:
+                error_msg = f"SessionError: Client not connected (user_id={user_id})"
+                logger.error(f"[MassDM MessageSender] {error_msg}")
+                return False, error_msg, None
+
+            # Send message directly using user client
+            sent_msg = await client.send_message(user_id, message, parse_mode=None)
+
+            return True, "", sent_msg.id
+
         except FloodWait as e:
             wait_time = e.value
             if wait_time > self.settings.floodwait_auto_stop_threshold:
-                return False, f"FloodWait: {wait_time}s", None
-            
+                error_msg = f"FloodWait: {wait_time}s (threshold exceeded)"
+                logger.warning(f"[MassDM MessageSender] {error_msg}")
+                return False, error_msg, None
+
+            logger.info(f"[MassDM MessageSender] FloodWait {wait_time}s, waiting...")
             await asyncio.sleep(wait_time + 1)
             try:
-                from main import app
-                bot_client = app
-                temp_msg = await bot_client.send_message("me", message, parse_mode=None)
-                forwarded_msg = await bot_client.forward_messages(user_id, "me", temp_msg.id)
-                await bot_client.delete_messages("me", temp_msg.id)
-                return True, "", forwarded_msg.id
+                # Retry after FloodWait using the same client
+                sent_msg = await client.send_message(user_id, message, parse_mode=None)
+                return True, "", sent_msg.id
             except Exception as e:
+                error_type = type(e).__name__
+                error_detail = f"{error_type}: {str(e)}"
+                logger.error(f"[MassDM MessageSender] Retry failed: {error_detail}")
                 return False, self.error_classifier.classify(e), None
-                
+
         except Exception as e:
+            error_type = type(e).__name__
+            error_detail = f"{error_type}: {str(e)}"
+            logger.error(f"[MassDM MessageSender] Send failed: {error_detail}")
             return False, self.error_classifier.classify(e), None
     
     async def check_spambot_milestone(self, client: Client) -> str:
@@ -229,6 +234,7 @@ class ProgressTracker:
     def add_failure(self, user_display: str, error: str):
         self.failed += 1
         self.consecutive_failures += 1
+        # Store both display-friendly error and raw exception string
         self.errors.append((user_display, error))
         self.last_update = time.time()
     
