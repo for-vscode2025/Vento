@@ -165,6 +165,14 @@ async def logout_callback(client: Client, callback_query: CallbackQuery):
     except Exception as e:
         logger.error("CRITICAL: Failed to set user inactive in DB on logout: %s", e)
     
+    # Explicitly invalidate runtime cache on logout
+    try:
+        from database import _user_status_cache
+        _user_status_cache.pop(user_id, None)
+        logger.info(f"[LOGOUT] Explicitly invalidated runtime cache for user {user_id}")
+    except Exception as e:
+        logger.warning(f"[LOGOUT] Failed to invalidate runtime cache for user {user_id}: {e}")
+    
     user_states.pop(user_id, None)
     user_states[user_id] = LoginState.LOGGED_OUT.value
 

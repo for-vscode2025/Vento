@@ -290,6 +290,10 @@ class LoginHandlers:
                 from database import remove_pending_approval
                 await remove_pending_approval(user_id)
                 await LoginDatabaseAdapter.set_user_active_status(user_id, True)
+                # Explicitly invalidate runtime cache for admin auto-approval
+                from database import _user_status_cache
+                _user_status_cache.pop(user_id, None)
+                logger.info(f"[ADMIN_AUTO_APPROVE] Explicitly invalidated runtime cache for admin user {user_id}")
             except Exception as e:
                 logger.error(f"CRITICAL: Failed to set user active in DB on login for user {user_id}: {e}")
             await self.login_service.approve_login(user_id)
@@ -658,6 +662,14 @@ class LoginHandlers:
         from database import grant_subscription
         await grant_subscription(target_id, 30)
 
+        # Explicitly invalidate runtime cache to ensure fresh status on next check
+        try:
+            from database import _user_status_cache
+            _user_status_cache.pop(target_id, None)
+            logger.info(f"[ADMIN_APPROVE] Explicitly invalidated runtime cache for user {target_id}")
+        except Exception as e:
+            logger.warning(f"[ADMIN_APPROVE] Failed to invalidate runtime cache for user {target_id}: {e}")
+
         try:
             from database import remove_pending_approval
             await remove_pending_approval(target_id)
@@ -726,6 +738,14 @@ class LoginHandlers:
             "timestamp": decision_time,
         })
 
+        # Explicitly invalidate runtime cache to ensure fresh status on next check
+        try:
+            from database import _user_status_cache
+            _user_status_cache.pop(target_id, None)
+            logger.info(f"[ADMIN_REJECT] Explicitly invalidated runtime cache for user {target_id}")
+        except Exception as e:
+            logger.warning(f"[ADMIN_REJECT] Failed to invalidate runtime cache for user {target_id}: {e}")
+
         user_states.pop(target_id, None)
         await self._edit_approval_messages(client, target_id, final_text, reply_markup=None, callback_query=callback_query)
 
@@ -747,6 +767,14 @@ class LoginHandlers:
         user_id = callback_query.from_user.id
         from login_system import LoginState
         from database_adapter import LoginDatabaseAdapter
+        
+        # Explicitly invalidate runtime cache to ensure fresh status check
+        try:
+            from database import _user_status_cache
+            _user_status_cache.pop(user_id, None)
+            logger.info(f"[CHECK_APPROVAL] Explicitly invalidated runtime cache for user {user_id}")
+        except Exception as e:
+            logger.warning(f"[CHECK_APPROVAL] Failed to invalidate runtime cache for user {user_id}: {e}")
         
         session = await self.login_service.state_manager.get_session(user_id)
         
