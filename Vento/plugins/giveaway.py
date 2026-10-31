@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 
 from pyrogram import Client, filters, StopPropagation, ContinuePropagation
-from pyrogram.enums import ChatMemberStatus
+from pyrogram.enums import ChatMemberStatus, ParseMode
 from pyrogram.types import (
     Message,
     CallbackQuery,
@@ -365,7 +365,12 @@ def _send_wizard_step(client: Client, uid: int, draft: dict):
 
 async def _send_private(client: Client, uid: int, text: str, kb=None):
     try:
-        await client.send_message(uid, text, reply_markup=kb)
+        # Detect custom emojis and HTML entities for Premium emoji support
+        has_custom_emoji = "<tg-emoji" in text or "tg://emoji" in text
+        has_html_entities = any(tag in text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+        parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+        await client.send_message(uid, text, reply_markup=kb, parse_mode=parse_mode)
     except Exception as e:
         logger.warning("[GIVEAWAY] Shaxsiyga yuborilmadi %s: %s", uid, e)
 
@@ -387,7 +392,13 @@ async def _show_wizard_summary(client: Client, uid: int, draft: dict):
         [InlineKeyboardButton("✅ Tasdiqlash", callback_data="gw_wizard_confirm")],
         [InlineKeyboardButton("❌ Bekor qilish", callback_data="gw_wizard_cancel")],
     ])
-    await client.send_message(uid, text, reply_markup=kb)
+
+    # Detect custom emojis and HTML entities for Premium emoji support
+    has_custom_emoji = "<tg-emoji" in text or "tg://emoji" in text
+    has_html_entities = any(tag in text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+    parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+    await client.send_message(uid, text, reply_markup=kb, parse_mode=parse_mode)
 
 
 @Client.on_callback_query(filters.regex("^gw_wizard_cancel$"))
@@ -742,7 +753,13 @@ async def _post_battle_participant(uc, c: dict, seq: int, p: dict):
     )
     total = p.get("points", 0)
     text += f"\n\n📊 **Jami: {total} ball**"
-    msg = await uc.send_message(c["channel_id"], text)
+
+    # Detect custom emojis and HTML entities for Premium emoji support
+    has_custom_emoji = "<tg-emoji" in text or "tg://emoji" in text
+    has_html_entities = any(tag in text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+    parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+    msg = await uc.send_message(c["channel_id"], text, parse_mode=parse_mode)
     p["message_id"] = msg.id
     _save()
     return msg.id
@@ -782,7 +799,13 @@ async def _refresh_odd_list(uc, c: dict, bot_username: str = None):
             return c["list_message_id"]
         except Exception:
             pass
-    msg = await uc.send_message(c["channel_id"], text, reply_markup=kb)
+
+    # Detect custom emojis and HTML entities for Premium emoji support
+    has_custom_emoji = "<tg-emoji" in text or "tg://emoji" in text
+    has_html_entities = any(tag in text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+    parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+    msg = await uc.send_message(c["channel_id"], text, reply_markup=kb, parse_mode=parse_mode)
     c["list_message_id"] = msg.id
     _save()
     return msg.id
@@ -1208,7 +1231,12 @@ async def _send_split_messages(client: Client, chat_id, header: str, lines: list
         chunks.append(cur)
     for ch in chunks:
         try:
-            await client.send_message(chat_id, ch)
+            # Detect custom emojis and HTML entities for Premium emoji support
+            has_custom_emoji = "<tg-emoji" in ch or "tg://emoji" in ch
+            has_html_entities = any(tag in ch for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+            parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+            await client.send_message(chat_id, ch, parse_mode=parse_mode)
         except Exception as e:
             logger.warning("[GIVEAWAY] Natija yuborishda xatolik chat_id=%s: %s", chat_id, e)
 
@@ -1587,7 +1615,13 @@ async def _auto_end_monitor_loop():
                                 p_text = header + f"\n\n🏆 **G'olib:** {_participant_label(winner)}\n\n" + "\n".join(res_lines)
                             else:
                                 p_text = header + "\n\n🚫 G'olib aniqlanmadi.\n\n" + "\n".join(res_lines)
-                            await app_cli.send_message(c["creator_id"], p_text)
+
+                            # Detect custom emojis and HTML entities for Premium emoji support
+                            has_custom_emoji = "<tg-emoji" in p_text or "tg://emoji" in p_text
+                            has_html_entities = any(tag in p_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                            parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+                            await app_cli.send_message(c["creator_id"], p_text, parse_mode=parse_mode)
                             if c.get("channel_id"):
                                 from session_manager import get_user_client
                                 uc = await get_user_client(c["creator_id"])

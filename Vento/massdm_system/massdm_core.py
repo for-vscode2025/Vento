@@ -4,8 +4,9 @@ import time
 import logging
 from typing import Dict, List, Optional, Tuple, Any
 from pyrogram import Client
+from pyrogram.enums import ParseMode
 from pyrogram.errors import (
-    FloodWait, UserDeactivated, UserIsBlocked, PeerIdInvalid, 
+    FloodWait, UserDeactivated, UserIsBlocked, PeerIdInvalid,
     ChatWriteForbidden, UserPrivacyRestricted, ChatAdminRequired,
     InputUserDeactivated, PeerFlood, ChannelPrivate, UserPrivacyRestricted,
     ChatRestricted, UserNotMutualContact, BadRequest
@@ -170,8 +171,17 @@ class MessageSender:
                 logger.error(f"[MassDM MessageSender] {error_msg}")
                 return False, error_msg, None
 
-            # Send message directly using user client
-            sent_msg = await client.send_message(user_id, message, parse_mode=None)
+            # Detect if message contains custom emoji or HTML entities
+            # Use HTML parse mode to support Telegram Premium Custom Emojis (<tg-emoji>)
+            has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
+            has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+
+            parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+            logger.debug(f"[MassDM MessageSender] parse_mode={parse_mode}, custom_emoji={has_custom_emoji}")
+
+            # Send message with appropriate parse mode
+            sent_msg = await client.send_message(user_id, message, parse_mode=parse_mode)
 
             return True, "", sent_msg.id
 
@@ -186,7 +196,11 @@ class MessageSender:
             await asyncio.sleep(wait_time + 1)
             try:
                 # Retry after FloodWait using the same client
-                sent_msg = await client.send_message(user_id, message, parse_mode=None)
+                has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
+                has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                parse_mode = ParseMode.HTML if (has_custom_emoji or has_html_entities) else None
+
+                sent_msg = await client.send_message(user_id, message, parse_mode=parse_mode)
                 return True, "", sent_msg.id
             except Exception as e:
                 error_type = type(e).__name__

@@ -548,15 +548,25 @@ class UtagService:
         for timer in due_timers:
             try:
                 message = timer.message or self.message_selector.get_random_message()
-                
-                await client.send_message(timer.chat_id, message)
+
+                # Detect custom emojis and HTML entities for Premium emoji support
+                has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
+                has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                parse_mode = "html" if (has_custom_emoji or has_html_entities) else None
+
+                await client.send_message(timer.chat_id, message, parse_mode=parse_mode)
                 await self.timer_manager.mark_timer_sent(timer)
                 results.append((timer, True))
-                
+
             except FloodWait as e:
                 await asyncio.sleep(e.value + 1)
                 try:
-                    await client.send_message(timer.chat_id, timer.message or self.message_selector.get_random_message())
+                    message = timer.message or self.message_selector.get_random_message()
+                    has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
+                    has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                    parse_mode = "html" if (has_custom_emoji or has_html_entities) else None
+
+                    await client.send_message(timer.chat_id, message, parse_mode=parse_mode)
                     await self.timer_manager.mark_timer_sent(timer)
                     results.append((timer, True))
                 except:
@@ -697,9 +707,12 @@ class UtagService:
             message_text = f"@{username}"
         
         await ActionEngine.apply_dispatch_suppression(user_client, chat_id, settings, settings)
-        
-        use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
-        
+
+        # Detect custom emojis and HTML entities for Premium emoji support
+        has_custom_emoji = "<tg-emoji" in message_text or "tg://emoji" in message_text
+        has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+        use_html_parse = has_custom_emoji or has_html_entities
+
         try:
             if use_html_parse:
                 sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
@@ -722,6 +735,11 @@ class UtagService:
             logger.warning(f"[SINGLE TAG] FloodWait {e.value}s for {username}")
             await asyncio.sleep(e.value + 3)
             try:
+                # Re-evaluate parse mode on retry
+                has_custom_emoji = "<tg-emoji" in message_text or "tg://emoji" in message_text
+                has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                use_html_parse = has_custom_emoji or has_html_entities
+
                 if use_html_parse:
                     sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
                 else:
@@ -787,8 +805,11 @@ class UtagService:
             else:
                 message_text = f"@{username}"
             
-            use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
-            
+            # Detect custom emojis and HTML entities for Premium emoji support
+            has_custom_emoji = "<tg-emoji" in message_text or "tg://emoji" in message_text
+            has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+            use_html_parse = has_custom_emoji or has_html_entities
+
             try:
                 if use_html_parse:
                     sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
@@ -807,6 +828,11 @@ class UtagService:
                 logger.warning(f"[SUPERTAG] FloodWait {e.value}s for {username}")
                 await asyncio.sleep(e.value + 1)
                 try:
+                    # Re-evaluate parse mode on retry
+                    has_custom_emoji = "<tg-emoji" in message_text or "tg://emoji" in message_text
+                    has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
+                    use_html_parse = has_custom_emoji or has_html_entities
+
                     if use_html_parse:
                         sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
                     else:
