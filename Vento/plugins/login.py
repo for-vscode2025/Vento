@@ -138,6 +138,13 @@ async def admin_reject_callback(client: Client, callback_query: CallbackQuery):
     await login_handlers.handle_admin_reject(client, callback_query, target_id)
 
 
+@Client.on_callback_query(filters.regex(r"^admin_invoice_(\d+)$"))
+@handle_errors("login", "user_id", auto_retry=False)
+async def admin_invoice_callback(client: Client, callback_query: CallbackQuery):
+    target_id = int(callback_query.data.split("_")[2])
+    await login_handlers.handle_admin_invoice(client, callback_query, target_id)
+
+
 @Client.on_callback_query(filters.regex("^check_login_approval$"))
 @handle_errors("login", "user_id", auto_retry=False)
 async def check_approval_callback(client: Client, callback_query: CallbackQuery):

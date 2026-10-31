@@ -436,37 +436,91 @@ class LoginHandlers:
         await message.reply_text("🏠 **Bosh menyu**", reply_markup=kb_reply)
     
     async def _notify_admin(self, client: Client, user):
+        """
+        Notify admins about a new user login request requiring approval.
+        Includes comprehensive error handling and diagnostics.
+        """
         user_id = user.id
         name = user.first_name
         username = f"@{user.username}" if user.username else "yo'q"
         
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton(LoginConstants.BUTTON_APPROVE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_APPROVE_PREFIX}{user_id}"),
-                InlineKeyboardButton(LoginConstants.BUTTON_REJECT, callback_data=f"{LoginConstants.CALLBACK_ADMIN_REJECT_PREFIX}{user_id}"),
-            ],
-            [InlineKeyboardButton(LoginConstants.BUTTON_INVOICE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_INVOICE_PREFIX}{user_id}")]
-        ])
+        logger.info(f"[ADMIN_NOTIFY] Starting admin notification for user {user_id} ({name})")
         
-        text = (
-            "👤 **Yangi foydalanuvchi!**\n\n"
-            f"Ism: **{name}**\n"
-            f"Username: {username}\n"
-            f"ID: `{user_id}`\n\n"
-            "Nima qilamiz?"
-        )
-        
-        import config
-        # Ensure owner is always notified even if ADMIN_IDS is empty or misconfigured
-        admin_ids = list(config.ADMIN_IDS)
-        if config.OWNER_ID not in admin_ids:
-            admin_ids.append(config.OWNER_ID)
-        for admin_id in admin_ids:
+        try:
+            # Step 1: Construct keyboard markup
             try:
-                sent = await client.send_message(admin_id, text, reply_markup=keyboard)
-                self.approval_messages.setdefault(user_id, []).append((admin_id, sent.id))
+                keyboard = InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton(LoginConstants.BUTTON_APPROVE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_APPROVE_PREFIX}{user_id}"),
+                        InlineKeyboardButton(LoginConstants.BUTTON_REJECT, callback_data=f"{LoginConstants.CALLBACK_ADMIN_REJECT_PREFIX}{user_id}"),
+                    ],
+                    [InlineKeyboardButton(LoginConstants.BUTTON_INVOICE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_INVOICE_PREFIX}{user_id}")]
+                ])
+                logger.debug(f"[ADMIN_NOTIFY] Keyboard markup constructed successfully for user {user_id}")
             except Exception as e:
-                logger.error(f"Failed to notify admin {admin_id} about new user: {e}")
+                logger.exception(f"[ADMIN_NOTIFY] Failed to construct keyboard markup for user {user_id}")
+                raise
+            
+            # Step 2: Construct message text
+            try:
+                text = (
+                    "👤 **Yangi foydalanuvchi!**\n\n"
+                    f"Ism: **{name}**\n"
+                    f"Username: {username}\n"
+                    f"ID: `{user_id}`\n\n"
+                    "Nima qilamiz?"
+                )
+                logger.debug(f"[ADMIN_NOTIFY] Message text constructed successfully for user {user_id}")
+            except Exception as e:
+                logger.exception(f"[ADMIN_NOTIFY] Failed to construct message text for user {user_id}")
+                raise
+            
+            # Step 3: Determine admin IDs to notify
+            import config
+            try:
+                # Ensure owner is always notified even if ADMIN_IDS is empty or misconfigured
+                admin_ids = list(config.ADMIN_IDS)
+                if config.OWNER_ID not in admin_ids:
+                    admin_ids.append(config.OWNER_ID)
+                
+                # Validate admin IDs are integers
+                admin_ids = [int(aid) for aid in admin_ids if aid and isinstance(aid, (int, str)) and str(aid).isdigit()]
+                
+                # Fallback to ADMIN_REPORT_CHAT_ID if no valid admin IDs
+                if not admin_ids and config.ADMIN_REPORT_CHAT_ID:
+                    admin_ids = [int(config.ADMIN_REPORT_CHAT_ID)]
+                    logger.warning(f"[ADMIN_NOTIFY] No valid admin IDs found, using ADMIN_REPORT_CHAT_ID: {config.ADMIN_REPORT_CHAT_ID}")
+                
+                if not admin_ids:
+                    logger.error(f"[ADMIN_NOTIFY] No valid admin IDs available for notification. ADMIN_IDS={config.ADMIN_IDS}, OWNER_ID={config.OWNER_ID}, ADMIN_REPORT_CHAT_ID={config.ADMIN_REPORT_CHAT_ID}")
+                    return
+                
+                logger.info(f"[ADMIN_NOTIFY] Target admin IDs for notification: {admin_ids}")
+            except Exception as e:
+                logger.exception(f"[ADMIN_NOTIFY] Failed to determine admin IDs for user {user_id}")
+                raise
+            
+            # Step 4: Send notification to each admin
+            success_count = 0
+            for admin_id in admin_ids:
+                try:
+                    logger.debug(f"[ADMIN_NOTIFY] Attempting to send notification to admin {admin_id}")
+                    sent = await client.send_message(admin_id, text, reply_markup=keyboard)
+                    self.approval_messages.setdefault(user_id, []).append((admin_id, sent.id))
+                    success_count += 1
+                    logger.info(f"[ADMIN_NOTIFY] Successfully notified admin {admin_id} about user {user_id}")
+                except Exception as e:
+                    logger.error(f"[ADMIN_NOTIFY] Failed to notify admin {admin_id} about user {user_id}: {type(e).__name__}: {e}")
+                    continue
+            
+            if success_count == 0:
+                logger.error(f"[ADMIN_NOTIFY] Failed to notify any admin for user {user_id}. This is a critical failure.")
+            else:
+                logger.info(f"[ADMIN_NOTIFY] Admin notification completed for user {user_id}: {success_count}/{len(admin_ids)} admins notified")
+                
+        except Exception as e:
+            logger.exception(f"[ADMIN_NOTIFY] Critical failure in admin notification for user {user_id}")
+            # Do not raise - let the login process continue even if notification fails
     
     async def _edit_approval_messages(self, client: Client, user_id: int, text: str, reply_markup=None, callback_query: CallbackQuery = None):
         refs = list(self.approval_messages.get(user_id, []))
@@ -773,53 +827,100 @@ class LoginHandlers:
         await callback_query.answer()
 
     async def handle_admin_invoice(self, client: Client, callback_query: CallbackQuery, target_id: int):
+        """
+        Send a Stars payment invoice to a user requiring approval.
+        Includes comprehensive error handling and diagnostics.
+        """
         admin_id = callback_query.from_user.id
+        logger.info(f"[ADMIN_INVOICE] Starting invoice dispatch: admin_id={admin_id}, target_id={target_id}")
         
-        # Check if admin is in ADMIN_IDS (owner always has permission)
-        import config
-        if admin_id in [config.SUPER_ADMIN_ID, config.OWNER_ID]:
-            logger.info(f"[ADMIN_INVOICE] Owner/SUPER_ADMIN bypassing permission check: admin_id={admin_id}")
-        elif not await can_manage_users(admin_id):
-            await callback_query.answer("❌ Sizda bu amalni bajarish uchun Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
-            return
-
-        from pyrogram.types import LabeledPrice
         try:
-            # Force resolve the entity into Pyrogram storage matrix to prevent PEER_ID_INVALID
-            await client.get_users(target_id)
-            prices = [LabeledPrice("⭐️ Obuna sotib olish", 100)]
-            payload = f"stars_payment_{target_id}"
-            await client.send_invoice(
-                chat_id=target_id,
-                title="⭐️ Obuna sotib olish",
-                description="Vento botidan 30 kun to'liq foydalanish uchun Stars orqali to'lov qiling.",
-                payload=payload,
-                currency="XTR",
-                prices=prices
-            )
-            
+            # Step 1: Permission check
+            import config
+            try:
+                if admin_id in [config.SUPER_ADMIN_ID, config.OWNER_ID]:
+                    logger.info(f"[ADMIN_INVOICE] Owner/SUPER_ADMIN bypassing permission check: admin_id={admin_id}")
+                elif not await can_manage_users(admin_id):
+                    logger.warning(f"[ADMIN_INVOICE] Permission denied for admin_id={admin_id}")
+                    await callback_query.answer("❌ Sizda bu amalni bajarish uchun Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
+                    return
+            except Exception as e:
+                logger.exception(f"[ADMIN_INVOICE] Permission check failed for admin_id={admin_id}")
+                await callback_query.answer("❌ Huquq tekshirishda xatolik", show_alert=True)
+                return
+
+            # Step 2: Resolve user entity to prevent PEER_ID_INVALID
+            try:
+                logger.debug(f"[ADMIN_INVOICE] Resolving user entity for target_id={target_id}")
+                await client.get_users(target_id)
+                logger.debug(f"[ADMIN_INVOICE] User entity resolved successfully for target_id={target_id}")
+            except Exception as e:
+                logger.error(f"[ADMIN_INVOICE] Failed to resolve user entity for target_id={target_id}: {type(e).__name__}: {e}")
+                await callback_query.answer(f"❌ Foydalanuvchi topilmadi: {e}", show_alert=True)
+                return
+
+            # Step 3: Construct invoice
+            from pyrogram.types import LabeledPrice
+            try:
+                prices = [LabeledPrice("⭐️ Obuna sotib olish", 100)]
+                payload = f"stars_payment_{target_id}"
+                logger.debug(f"[ADMIN_INVOICE] Invoice constructed: payload={payload}, prices={prices}")
+            except Exception as e:
+                logger.exception(f"[ADMIN_INVOICE] Failed to construct invoice for target_id={target_id}")
+                await callback_query.answer("❌ Faktura yaratishda xatolik", show_alert=True)
+                return
+
+            # Step 4: Send invoice
+            try:
+                logger.debug(f"[ADMIN_INVOICE] Sending invoice to target_id={target_id}")
+                await client.send_invoice(
+                    chat_id=target_id,
+                    title="⭐️ Obuna sotib olish",
+                    description="Vento botidan 30 kun to'liq foydalanish uchun Stars orqali to'lov qiling.",
+                    payload=payload,
+                    currency="XTR",
+                    prices=prices
+                )
+                logger.info(f"[ADMIN_INVOICE] Invoice sent successfully to target_id={target_id}")
+            except Exception as e:
+                logger.exception(f"[ADMIN_INVOICE] Failed to send invoice to target_id={target_id}")
+                await callback_query.answer(f"❌ Faktura yuborishda xatolik: {type(e).__name__}: {e}", show_alert=True)
+                return
+
+            # Step 5: Fetch user info for confirmation message
             username = ""
             try:
+                logger.debug(f"[ADMIN_INVOICE] Fetching user info for confirmation message")
                 user_info = await client.get_users(target_id)
                 if user_info.username:
                     username = f"@{user_info.username} "
                 elif user_info.first_name:
                     username = f"{user_info.first_name} "
-            except:
-                pass
+                logger.debug(f"[ADMIN_INVOICE] User info fetched: username={username}")
+            except Exception as e:
+                logger.warning(f"[ADMIN_INVOICE] Failed to fetch user info for confirmation: {e}")
+                username = ""
+
+            # Step 6: Update approval message with invoice confirmation
+            try:
+                keyboard = InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton(LoginConstants.BUTTON_APPROVE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_APPROVE_PREFIX}{target_id}"),
+                        InlineKeyboardButton(LoginConstants.BUTTON_REJECT, callback_data=f"{LoginConstants.CALLBACK_ADMIN_REJECT_PREFIX}{target_id}"),
+                    ]
+                ])
+                invoice_text = f"💳 {username}[`{target_id}`] foydalanuvchisiga 100 Stars to'lov fakturasi yuborildi."
+                logger.debug(f"[ADMIN_INVOICE] Updating approval message with invoice confirmation")
+                await self._edit_approval_messages(client, target_id, invoice_text, reply_markup=keyboard, callback_query=callback_query)
+                await callback_query.answer("Faktura yuborildi!", show_alert=True)
+                logger.info(f"[ADMIN_INVOICE] Invoice dispatch completed successfully for target_id={target_id}")
+            except Exception as e:
+                logger.exception(f"[ADMIN_INVOICE] Failed to update approval message for target_id={target_id}")
+                await callback_query.answer("⚠️ Faktura yuborildi, lekin xabarni yangilab bo'lmadi", show_alert=True)
                 
-            keyboard = InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton(LoginConstants.BUTTON_APPROVE, callback_data=f"{LoginConstants.CALLBACK_ADMIN_APPROVE_PREFIX}{target_id}"),
-                    InlineKeyboardButton(LoginConstants.BUTTON_REJECT, callback_data=f"{LoginConstants.CALLBACK_ADMIN_REJECT_PREFIX}{target_id}"),
-                ]
-            ])
-            invoice_text = f"💳 {username}[`{target_id}`] foydalanuvchisiga 100 Stars to'lov fakturasi yuborildi."
-            await self._edit_approval_messages(client, target_id, invoice_text, reply_markup=keyboard, callback_query=callback_query)
-            await callback_query.answer("Faktura yuborildi!", show_alert=True)
         except Exception as e:
-            logger.error(f"Fakturani yuborishda xatolik target_id={target_id}: {e}")
-            await callback_query.answer(f"❌ Faktura yuborishda xatolik: {e}", show_alert=True)
+            logger.exception(f"[ADMIN_INVOICE] Critical failure in invoice dispatch for target_id={target_id}")
+            await callback_query.answer(f"❌ Kutilmagan xatolik: {type(e).__name__}", show_alert=True)
 
 
 login_service = LoginService(API_ID, API_HASH, SESSIONS_DIR)
