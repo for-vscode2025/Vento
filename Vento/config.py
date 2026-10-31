@@ -168,3 +168,64 @@ pause_flags = {}
 user_settings = {}
 user_custom_commands = {}
 bot_client = None
+
+# Global admin settings (system-wide configuration)
+admin_settings = {
+    "supertag_max_limit": 50  # Default global ceiling for SuperTag batch size (1-100)
+}
+
+
+def update_admin_setting(key: str, value) -> bool:
+    """
+    Update a global admin setting.
+    
+    Args:
+        key: Setting key (e.g., "supertag_max_limit")
+        value: New value for the setting
+    
+    Returns:
+        True if updated successfully, False otherwise
+    """
+    if key in admin_settings:
+        admin_settings[key] = value
+        return True
+    return False
+
+
+def get_admin_setting(key: str, default=None):
+    """
+    Get a global admin setting.
+    
+    Args:
+        key: Setting key
+        default: Default value if key not found
+    
+    Returns:
+        The setting value or default
+    """
+    return admin_settings.get(key, default)
+
+
+def set_supertag_max_limit(limit: int) -> tuple[bool, str]:
+    """
+    Set the global SuperTag batch size limit with validation.
+    
+    Args:
+        limit: Desired batch size limit (1-100)
+    
+    Returns:
+        Tuple of (success: bool, message: str)
+    """
+    if not isinstance(limit, (int, float)):
+        return False, "Limit must be a number"
+    
+    limit_int = int(limit)
+    
+    if limit_int < 1:
+        return False, "Limit must be at least 1"
+    
+    if limit_int > 100:
+        return False, "Limit cannot exceed 100"
+    
+    admin_settings["supertag_max_limit"] = limit_int
+    return True, f"SuperTag max limit set to {limit_int}"

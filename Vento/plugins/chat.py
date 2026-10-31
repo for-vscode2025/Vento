@@ -1,7 +1,8 @@
 from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import (
     Message, InlineKeyboardMarkup, InlineKeyboardButton,
-    CallbackQuery, ReplyKeyboardMarkup, KeyboardButton
+    CallbackQuery
+    # ReplyKeyboardMarkup, KeyboardButton  # DEPRECATED: unused due to commented get_chat_keyboard
 )
 from database import (
     has_accepted_chat_terms, accept_chat_terms,
@@ -24,15 +25,19 @@ CHAT_STATE_SENDING_MESSAGE = "chat_sending_message"
 CHAT_STATE_SEARCHING_USER = "chat_searching_user"
 
 
-async def get_chat_keyboard(uid: int) -> ReplyKeyboardMarkup:
-    unread = await get_unread_chat_count(uid)
-    badge = f" ({unread})" if unread > 0 else ""
-    
-    rows = [
-        [KeyboardButton(f"💬 Chatlar{badge}")],
-        [KeyboardButton("🔙 Bosh menyu")]
-    ]
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+# DEPRECATED: This function is never called in the codebase.
+# The chat system uses inline keyboards exclusively.
+# Kept for reference in case future implementation requires Reply Keyboard.
+# async def get_chat_keyboard(uid: int) -> ReplyKeyboardMarkup:
+#     from pyrogram.types import ReplyKeyboardMarkup, KeyboardButton
+#     unread = await get_unread_chat_count(uid)
+#     badge = f" ({unread})" if unread > 0 else ""
+#
+#     rows = [
+#         [KeyboardButton(f"💬 Chatlar{badge}")],
+#         [KeyboardButton("🔙 Bosh menyu")]
+#     ]
+#     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 async def format_timestamp(ts: int) -> str:
     import datetime

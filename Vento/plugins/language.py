@@ -1,4 +1,4 @@
-from pyrogram import Client, filters
+from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from locales import get_text, get_available_languages
 from database import get_known_user, update_user_language, register_known_user
@@ -6,7 +6,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-@Client.on_message(filters.command("language") | filters.command("lang"))
+@Client.on_message(filters.command("language") | filters.command("lang"), group=-8)
 async def language_command(client: Client, message: Message):
     user_id = message.from_user.id
     
@@ -33,7 +33,7 @@ async def language_command(client: Client, message: Message):
         reply_markup=InlineKeyboardMarkup(keyboard)
     )
 
-@Client.on_callback_query(filters.regex(r"^set_lang_(\w+)$"))
+@Client.on_callback_query(filters.regex(r"^set_lang_(\w+)$"), group=-8)
 async def set_language_callback(client: Client, callback_query):
     lang_code = callback_query.matches[0].group(1)
     user_id = callback_query.from_user.id
@@ -60,20 +60,21 @@ async def set_language_callback(client: Client, callback_query):
     )
 
 
-@Client.on_callback_query(filters.regex(r"^confirm_lang_(\w+)$"))
+@Client.on_callback_query(filters.regex(r"^confirm_lang_(\w+)$"), group=-8)
 async def confirm_language_callback(client: Client, callback_query):
     lang_code = callback_query.matches[0].group(1)
     user_id = callback_query.from_user.id
-    
+
     logger.info("[LANGUAGE] Tasdiqlash: user_id=%s, yangi_til=%s", user_id, lang_code)
-    
+
     try:
         await callback_query.answer()
-        
+
         logger.info("[LANGUAGE] Bazaga yozilmoqda: user_id=%s, lang=%s", user_id, lang_code)
         await update_user_language(user_id, lang_code)
         logger.info("[LANGUAGE] Bazaga yozildi: user_id=%s, lang=%s", user_id, lang_code)
-        
+
+        # Force cache refresh to ensure new language is immediately available
         user = await get_known_user(user_id)
         if not user:
             logger.info("[LANGUAGE] Yangi user: user_id=%s", user_id)
@@ -83,32 +84,69 @@ async def confirm_language_callback(client: Client, callback_query):
                 callback_query.from_user.first_name,
                 lang_code
             )
-        
+            user = await get_known_user(user_id)
+
+        # Verify the language was updated in cache
+        cached_lang = user.get("language", "uz")
+        logger.info("[LANGUAGE] Cached language after update: user_id=%s, lang=%s", user_id, cached_lang)
+
+        # Use the newly selected language for confirmation message
         confirmation_msg = get_text("language_set", lang_code)
         logger.info("[LANGUAGE] Xabar tahrirlanmoqda: %s...", confirmation_msg[:50])
         await callback_query.message.edit_text(confirmation_msg)
         logger.info("[LANGUAGE] Xabar tahrirlandi")
-        
-        start_message = get_text("start", lang_code)
+
+        # Send start message in the new language
+        start_message = get_text("start", lang_code).format(name=callback_query.from_user.first_name)
         logger.info("[LANGUAGE] Start xabari yuborilmoqda: %s...", start_message[:50])
-        
+
         from config import is_admin
         keyboard = None
         if is_admin(user_id):
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton(get_text("admin_panel", lang_code), callback_data="admin_panel")]
             ])
-        
+
         sent_msg = await callback_query.message.reply_text(
             start_message,
             reply_markup=keyboard
         )
-        
+
         logger.info("[LANGUAGE] Muvaffaqiyatli: user_id=%s, lang=%s, xabar=%s", user_id, lang_code, sent_msg is not None)
-        
+
     except Exception as e:
         logger.exception("[LANGUAGE] XATOLIK: user_id=%s, xato=%s", user_id, e)
         try:
             await callback_query.answer(f"❌ Xatolik: {str(e)[:50]}", show_alert=True)
         except:
             pass
+
+
+@Client.on_callback_query(filters.regex("^language$"), group=-8)
+async def language_menu_callback(client: Client, callback_query):
+    """Handle return to language selection menu when user cancels language change"""
+    user_id = callback_query.from_user.id
+
+    user = await get_known_user(user_id)
+    if not user:
+        await register_known_user(
+            user_id,
+            callback_query.from_user.username,
+            callback_query.from_user.first_name
+        )
+        current_lang = "uz"
+    else:
+        current_lang = user.get("language", "uz")
+
+    languages = get_available_languages()
+    keyboard = []
+
+    for code, name in languages.items():
+        emoji = "✅" if code == current_lang else "⚪"
+        keyboard.append([InlineKeyboardButton(f"{emoji} {name}", callback_data=f"set_lang_{code}")])
+
+    await callback_query.answer()
+    await callback_query.message.edit_text(
+        get_text("language_select", current_lang),
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )

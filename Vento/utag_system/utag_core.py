@@ -9,6 +9,7 @@ from utag_system.utag_helpers import (
     send_completion_notification,
     ProgressThrottler,
     UTAG_SPEED_DEFAULT,
+    is_supertag_mode,
 )
 from pyrogram import Client
 from pyrogram.errors import FloodWait, ChatWriteForbidden, UserBannedInChannel
@@ -28,6 +29,120 @@ class ValidationError(UtagError):
 
 class RateLimitError(UtagError):
     pass
+
+
+class SpeedMonitor:
+    """
+    Periodically monitors and caches speed settings to reduce I/O load.
+    Checks speed configuration every 2-3 seconds instead of on every iteration.
+    Also enforces global admin ceiling for SuperTag batch sizes.
+    """
+    
+    # Default batch sizes
+    DEFAULT_USER_BATCH_SIZE = 30
+    DEFAULT_GLOBAL_MAX_LIMIT = 50
+    
+    def __init__(self, user_id: int, settings: dict, check_interval: float = 2.5):
+        self.user_id = user_id
+        self.current_speed = get_utag_speed_seconds(settings)
+        self.last_check_time = time.time()
+        self.check_interval = check_interval
+        self.last_mode = self.current_speed < 0.5
+        self.mode_changed = False
+        
+        # Initialize global admin ceiling (will be refreshed on first check)
+        self.global_max_limit = self.DEFAULT_GLOBAL_MAX_LIMIT
+        self.user_batch_size = self.DEFAULT_USER_BATCH_SIZE
+        self.previous_global_limit = self.DEFAULT_GLOBAL_MAX_LIMIT
+    
+    def should_refresh(self) -> bool:
+        """Check if it's time to refresh the speed setting."""
+        return time.time() - self.last_check_time >= self.check_interval
+    
+    async def refresh(self) -> bool:
+        """
+        Refresh speed settings from user_settings and global admin ceiling.
+        Returns True if mode changed (Standard <-> SuperTag), False otherwise.
+        Also updates the global max limit for batch size enforcement.
+        """
+        from config import user_settings
+        current_time = time.time()
+        
+        if current_time - self.last_check_time < self.check_interval:
+            return False
+        
+        self.last_check_time = current_time
+        new_settings = user_settings.get(self.user_id, {})
+        new_speed = get_utag_speed_seconds(new_settings)
+        new_mode = new_speed < 0.5
+        
+        previous_mode = self.last_mode
+        self.current_speed = new_speed
+        self.last_mode = new_mode
+        
+        # Fetch and update global admin ceiling (supertag_max_limit)
+        # This check happens in the same I/O cycle as speed check to maintain efficiency
+        try:
+            from config import admin_settings
+            global_limit = admin_settings.get("supertag_max_limit", self.DEFAULT_GLOBAL_MAX_LIMIT)
+            # Ensure the limit is a valid integer
+            if isinstance(global_limit, (int, float)):
+                self.global_max_limit = int(max(1, min(global_limit, 100)))  # Cap between 1-100
+            else:
+                self.global_max_limit = self.DEFAULT_GLOBAL_MAX_LIMIT
+            
+            # Log if global limit changed
+            if self.global_max_limit != self.previous_global_limit:
+                logger.info(
+                    f"[SpeedMonitor] Global SuperTag limit changed: "
+                    f"{self.previous_global_limit} -> {self.global_max_limit}"
+                )
+                self.previous_global_limit = self.global_max_limit
+        except Exception as e:
+            logger.warning(f"[SpeedMonitor] Failed to fetch global supertag_max_limit: {e}, using default {self.DEFAULT_GLOBAL_MAX_LIMIT}")
+            self.global_max_limit = self.DEFAULT_GLOBAL_MAX_LIMIT
+        
+        # Calculate user's desired batch size based on speed
+        # Higher speed = larger batch size (capped by global limit)
+        if new_speed < 0.1:
+            self.user_batch_size = min(50, self.global_max_limit)
+        elif new_speed < 0.2:
+            self.user_batch_size = min(40, self.global_max_limit)
+        elif new_speed < 0.3:
+            self.user_batch_size = min(35, self.global_max_limit)
+        else:
+            self.user_batch_size = min(self.DEFAULT_USER_BATCH_SIZE, self.global_max_limit)
+        
+        mode_changed = (previous_mode != new_mode)
+        self.mode_changed = mode_changed
+        
+        if mode_changed:
+            logger.info(
+                f"[SpeedMonitor] Mode transition detected for user {self.user_id}: "
+                f"{'SuperTag' if new_mode else 'Standard'} (speed: {new_speed:.2f}s, "
+                f"batch_size: {self.user_batch_size}, global_limit: {self.global_max_limit})"
+            )
+        
+        return mode_changed
+    
+    def is_supertag(self) -> bool:
+        """Check if currently in SuperTag mode."""
+        return self.last_mode
+    
+    def get_speed(self) -> float:
+        """Get current cached speed value."""
+        return self.current_speed
+    
+    def get_max_limit(self) -> int:
+        """
+        Get the effective batch size limit.
+        Returns the minimum of user's calculated batch size and global admin ceiling.
+        """
+        return min(self.user_batch_size, self.global_max_limit)
+    
+    def get_global_limit(self) -> int:
+        """Get the global admin ceiling for SuperTag batch size."""
+        return self.global_max_limit
 
 
 class CommandValidator:
@@ -548,6 +663,191 @@ class UtagService:
             
         return True, "Boshlandi"
 
+    async def _process_single_tag(
+        self,
+        user_client: Client,
+        chat_id: int,
+        username: str,
+        tag_message: str,
+        use_random_messages: bool,
+        used_messages: List[int],
+        process_key: str,
+        stop_flag: List[bool],
+        pause_flag: List[bool],
+        settings: dict,
+        progress_throttler: ProgressThrottler,
+        total_members: int,
+        user_id: int
+    ):
+        """Process a single tag message (used in Standard mode)."""
+        from queue_manager import update_task_progress
+        
+        # Select message text
+        if use_random_messages:
+            available = [k for k in DEFAULT_TAG_MESSAGES.keys() if k not in used_messages]
+            if not available:
+                used_messages.clear()
+                available = list(DEFAULT_TAG_MESSAGES.keys())
+            random_id = random.choice(available)
+            used_messages.append(random_id)
+            message_text = f"@{username} {DEFAULT_TAG_MESSAGES[random_id]}"
+        elif tag_message:
+            message_text = f"@{username} {tag_message}"
+        else:
+            message_text = f"@{username}"
+        
+        await ActionEngine.apply_dispatch_suppression(user_client, chat_id, settings, settings)
+        
+        use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
+        
+        try:
+            if use_html_parse:
+                sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
+            else:
+                sent_msg = await user_client.send_message(chat_id, message_text)
+            
+            async with self._lock:
+                if process_key in self.active_tasks:
+                    self.active_tasks[process_key]["tagged"] += 1
+                    self.active_tasks[process_key]["consecutive_failures"] = 0
+                    self.active_tasks[process_key]["last_message_id"] = sent_msg.id
+                    
+                    progress_pct = int((self.active_tasks[process_key]["tagged"] / total_members) * 100)
+                    if progress_throttler.should_update():
+                        await update_task_progress(user_id, progress_pct)
+            
+            logger.debug(f"[SINGLE TAG] Sent to {username}: msg_id={sent_msg.id}")
+            
+        except FloodWait as e:
+            logger.warning(f"[SINGLE TAG] FloodWait {e.value}s for {username}")
+            await asyncio.sleep(e.value + 3)
+            try:
+                if use_html_parse:
+                    sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
+                else:
+                    sent_msg = await user_client.send_message(chat_id, message_text)
+                
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        self.active_tasks[process_key]["tagged"] += 1
+                        self.active_tasks[process_key]["consecutive_failures"] = 0
+                        self.active_tasks[process_key]["last_message_id"] = sent_msg.id
+            except Exception as ex:
+                logger.error(f"[SINGLE TAG] Failed after FloodWait: {ex}")
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        self.active_tasks[process_key]["failed"] += 1
+                        self.active_tasks[process_key]["consecutive_failures"] += 1
+        
+        except (ChatWriteForbidden, UserBannedInChannel) as e:
+            logger.warning(f"[SINGLE TAG] User restricted/banned: {e}")
+            raise
+        
+        except Exception as e:
+            logger.error(f"[SINGLE TAG] Exception for {username}: {e}")
+            async with self._lock:
+                if process_key in self.active_tasks:
+                    self.active_tasks[process_key]["failed"] += 1
+                    self.active_tasks[process_key]["consecutive_failures"] += 1
+    
+    async def _process_supertag_batch(
+        self,
+        user_client: Client,
+        chat_id: int,
+        batch: List[str],
+        tag_message: str,
+        use_random_messages: bool,
+        used_messages: List[int],
+        process_key: str,
+        stop_flag: List[bool],
+        pause_flag: List[bool],
+        settings: dict,
+        progress_throttler: ProgressThrottler,
+        total_members: int,
+        user_id: int
+    ):
+        """Process a batch of tags in parallel using asyncio.gather (SuperTag mode)."""
+        
+        async def send_tag(username: str):
+            """Coroutine to send a single tag within the batch."""
+            if stop_flag[0]:
+                return
+            
+            # Select message text
+            if use_random_messages:
+                available = [k for k in DEFAULT_TAG_MESSAGES.keys() if k not in used_messages]
+                if not available:
+                    used_messages.clear()
+                    available = list(DEFAULT_TAG_MESSAGES.keys())
+                random_id = random.choice(available)
+                used_messages.append(random_id)
+                message_text = f"@{username} {DEFAULT_TAG_MESSAGES[random_id]}"
+            elif tag_message:
+                message_text = f"@{username} {tag_message}"
+            else:
+                message_text = f"@{username}"
+            
+            use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
+            
+            try:
+                if use_html_parse:
+                    sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
+                else:
+                    sent_msg = await user_client.send_message(chat_id, message_text)
+                
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        self.active_tasks[process_key]["tagged"] += 1
+                        self.active_tasks[process_key]["consecutive_failures"] = 0
+                
+                logger.debug(f"[SUPERTAG] Sent to {username}: msg_id={sent_msg.id}")
+                return True
+            
+            except FloodWait as e:
+                logger.warning(f"[SUPERTAG] FloodWait {e.value}s for {username}")
+                await asyncio.sleep(e.value + 1)
+                try:
+                    if use_html_parse:
+                        sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
+                    else:
+                        sent_msg = await user_client.send_message(chat_id, message_text)
+                    
+                    async with self._lock:
+                        if process_key in self.active_tasks:
+                            self.active_tasks[process_key]["tagged"] += 1
+                            self.active_tasks[process_key]["consecutive_failures"] = 0
+                    return True
+                except Exception as ex:
+                    logger.error(f"[SUPERTAG] Failed after FloodWait for {username}: {ex}")
+                    async with self._lock:
+                        if process_key in self.active_tasks:
+                            self.active_tasks[process_key]["failed"] += 1
+                            self.active_tasks[process_key]["consecutive_failures"] += 1
+                    return False
+            
+            except (ChatWriteForbidden, UserBannedInChannel) as e:
+                logger.warning(f"[SUPERTAG] User restricted/banned {username}: {e}")
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        self.active_tasks[process_key]["failed"] += 1
+                        self.active_tasks[process_key]["consecutive_failures"] += 1
+                return False
+            
+            except Exception as e:
+                logger.error(f"[SUPERTAG] Exception for {username}: {e}")
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        self.active_tasks[process_key]["failed"] += 1
+                        self.active_tasks[process_key]["consecutive_failures"] += 1
+                return False
+        
+        # Send all tags in the batch in parallel
+        try:
+            results = await asyncio.gather(*[send_tag(username) for username in batch], return_exceptions=True)
+            logger.info(f"[SUPERTAG] Batch of {len(batch)} completed: {sum(1 for r in results if r is True)} succeeded")
+        except Exception as e:
+            logger.error(f"[SUPERTAG] Batch processing error: {e}")
+    
     async def _run_tagging_process(
         self,
         user_id: int,
@@ -568,7 +868,7 @@ class UtagService:
         
         try:
             logger.info("[STEP 2] About to import queue_manager functions")
-            from queue_manager import queue_manager, register_active_task, update_task_progress, unregister_active_task
+            from queue_manager import register_active_task, update_task_progress, unregister_active_task
             logger.info("[STEP 2a] queue_manager functions imported successfully")
             
             logger.info("[STEP 2b] About to call asyncio.current_task()")
@@ -592,10 +892,29 @@ class UtagService:
             typing_status = settings.get("utag_typing_status", True)
             auto_stop_on_delete = settings.get("utag_auto_stop_on_delete", True)
             delete_timer = settings.get("utag_delete_timer", 2)
+            
+            # Initialize SpeedMonitor for periodic configuration checks (every 2-3 seconds)
+            speed_monitor = SpeedMonitor(user_id, settings, check_interval=2.5)
+            
+            # SuperTag configuration (encapsulated, only active when speed < 0.5s)
+            is_supertag = speed_monitor.is_supertag()
+            supertag_config = {
+                "is_supertag": is_supertag,
+                "users_per_second": 1.0 / speed_seconds if speed_seconds > 0 else 0,
+                "base_cooldown": speed_seconds,
+                "use_random_delay": True,
+                "random_delay_range": 0.2  # ±20% variation
+            }
+            
+            # Dynamic batch size for parallel processing (enforced by global admin ceiling)
+            # Will be updated dynamically by SpeedMonitor.refresh() during execution
+            initial_batch_size = speed_monitor.get_max_limit()
+            mode_transition_notified = False
 
             logger.info(
                 f"[STEP 3a] Config parsed: speed={speed_seconds}s, show_completion={show_completion}, "
-                f"typing={typing_status}, auto_stop={auto_stop_on_delete}"
+                f"typing={typing_status}, auto_stop={auto_stop_on_delete}, is_supertag={is_supertag}, "
+                f"batch_size={initial_batch_size}, global_limit={speed_monitor.get_global_limit()}"
             )
             used_messages = []
             progress_throttler = ProgressThrottler(speed_seconds)
@@ -606,60 +925,79 @@ class UtagService:
             logger.info(f"[STEP 5] About to enter member loop with {len(members)} members")
             logger.info(f"[LOOP START] Entering for loop with {len(members)} members")
             
-            for idx, username in enumerate(members, 1):
-                logger.info(f"[STEP 6] Loop iteration {idx} starting")
-                if idx == 1:
-                    logger.info(f"[STEP 6] First iteration: idx={idx}, username={username}")
-                    logger.info(f"[DEBUG UTAG] First iteration started: idx={idx}, username={username}")
+            # Main processing loop with dynamic mode switching
+            current_index = 0
+            while current_index < len(members):
+                # Periodically check speed settings (every 2-3 seconds)
+                mode_changed = await speed_monitor.refresh()
                 
-                logger.info(f"[STEP 7] Iteration {idx}: Checking stop_flag={stop_flag[0]}, process_key in active_tasks={process_key in self.active_tasks}")
-                logger.info(f"[FLAG CHECK 2] stop_flag={stop_flag[0]}, process_key_exists={process_key in self.active_tasks}")
+                if mode_changed and not mode_transition_notified:
+                    # Mode transition detected - notify and switch execution path
+                    new_mode = "SuperTag" if speed_monitor.is_supertag() else "Standard"
+                    logger.info(f"[MODE SWITCH] Transitioning to {new_mode} mode at index {current_index}")
+                    
+                    try:
+                        await user_client.send_message(chat_id, f"⚡️ SuperTag rejimga almashtirildi!")
+                        mode_transition_notified = True
+                    except Exception as e:
+                        logger.warning(f"[MODE SWITCH] Failed to send transition notification: {e}")
+                
+                # Update current mode and config
+                is_supertag = speed_monitor.is_supertag()
+                current_speed = speed_monitor.get_speed()
+                
+                # Update supertag_config with current values
+                supertag_config["is_supertag"] = is_supertag
+                supertag_config["base_cooldown"] = current_speed
+                supertag_config["users_per_second"] = 1.0 / current_speed if current_speed > 0 else 0
+                
+                # Get dynamic batch size (enforced by global admin ceiling)
+                # This is recalculated on every refresh cycle (every 2-3 seconds)
+                current_batch_size = speed_monitor.get_max_limit()
+                logger.debug(f"[BATCH] Dynamic batch size: {current_batch_size} (user_calc: {speed_monitor.user_batch_size}, global_limit: {speed_monitor.global_max_limit})")
+                
+                # Check stop/pause flags
                 if stop_flag[0] or process_key not in self.active_tasks:
-                    logger.info(f"[DEBUG UTAG] Task stop flag is active or process key removed. Breaking loop.")
-                    logger.info(f"[BREAK 1] Stop flag or missing process_key: stop_flag={stop_flag[0]}, in_active_tasks={process_key in self.active_tasks}")
+                    logger.info(f"[BREAK] Stop flag or missing process_key: stop_flag={stop_flag[0]}, in_active_tasks={process_key in self.active_tasks}")
                     break
                 
-                logger.info(f"[STEP 8] Iteration {idx}: Checking pause_flag={pause_flag[0]}")
                 if pause_flag[0]:
-                    logger.info(f"[DEBUG UTAG] Task is paused. Waiting for resume...")
-                while pause_flag[0]:
-                    logger.info(f"[PAUSE LOOP] Iteration {idx}: In pause loop, checking flags")
+                    logger.info(f"[PAUSE] Task is paused. Waiting for resume...")
+                    while pause_flag[0]:
+                        if stop_flag[0] or process_key not in self.active_tasks:
+                            break
+                        await asyncio.sleep(1)
                     if stop_flag[0] or process_key not in self.active_tasks:
-                        logger.info(f"[BREAK 2] Stop flag triggered in pause loop")
                         break
-                    await asyncio.sleep(1)
                 
-                if stop_flag[0] or process_key not in self.active_tasks:
-                    logger.info(f"[DEBUG UTAG] Task stop flag is active after pause. Breaking loop.")
-                    logger.info(f"[BREAK 3] Stop flag after pause: stop_flag={stop_flag[0]}, in_active_tasks={process_key in self.active_tasks}")
-                    break
-                
-                logger.info(f"[STEP 9] Iteration {idx}: Getting process stats")
+                # Get process stats
                 async with self._lock:
                     process_info = self.active_tasks.get(process_key)
                     if not process_info:
-                        logger.info(f"[DEBUG UTAG] Process info not found for {process_key}. Breaking loop.")
-                        logger.info(f"[BREAK 4] Process info not found")
+                        logger.info(f"[BREAK] Process info not found for {process_key}")
                         break
                     consecutive_deletions = process_info.get("consecutive_deletions", 0)
                     consecutive_failures = process_info.get("consecutive_failures", 0)
                     last_message_id = process_info.get("last_message_id")
-                logger.info(f"[STEP 9a] Stats retrieved: consecutive_deletions={consecutive_deletions}, consecutive_failures={consecutive_failures}, last_message_id={last_message_id}")
                 
-                logger.info(f"[STEP 10] Iteration {idx}: Checking auto-stop on delete")
+                # Check consecutive failures threshold
+                if consecutive_failures >= 5:
+                    logger.warning(f"[AUTO-STOP] Stopped due to {consecutive_failures} consecutive failures")
+                    break
+                
+                # Check auto-stop on delete
                 if last_message_id and auto_stop_on_delete:
                     try:
                         msg = await user_client.get_messages(chat_id, last_message_id)
                         if msg is None or msg.empty:
                             consecutive_deletions += 1
-                            logger.info(f"[DEBUG UTAG] Last tag message {last_message_id} was deleted. Consecutive deletions: {consecutive_deletions}")
+                            logger.info(f"[AUTO-STOP] Last tag message deleted. Consecutive deletions: {consecutive_deletions}")
                             async with self._lock:
                                 if process_key in self.active_tasks:
                                     self.active_tasks[process_key]["consecutive_deletions"] = consecutive_deletions
                             
                             if consecutive_deletions >= 5:
-                                logger.warning(f"[UTAG] Auto-stopped for user {user_id} in chat {chat_id} due to {consecutive_deletions} consecutive deletions by admins.")
-                                logger.info(f"[BREAK 5] Auto-stop on delete: consecutive_deletions={consecutive_deletions}")
+                                logger.warning(f"[AUTO-STOP] Stopped due to {consecutive_deletions} consecutive deletions")
                                 break
                         else:
                             consecutive_deletions = 0
@@ -667,99 +1005,78 @@ class UtagService:
                                 if process_key in self.active_tasks:
                                     self.active_tasks[process_key]["consecutive_deletions"] = 0
                     except Exception as e:
-                        logger.error(f"[UTAG] Error checking deleted message: {e}")
+                        logger.error(f"[AUTO-STOP] Error checking deleted message: {e}")
                 
-                logger.info(f"[STEP 11] Iteration {idx}: Selecting message text")
-                if use_random_messages:
-                    available = [k for k in DEFAULT_TAG_MESSAGES.keys() if k not in used_messages]
-                    if not available:
-                        used_messages.clear()
-                        available = list(DEFAULT_TAG_MESSAGES.keys())
-                    random_id = random.choice(available)
-                    used_messages.append(random_id)
-                    message_text = f"@{username} {DEFAULT_TAG_MESSAGES[random_id]}"
-                elif tag_message:
-                    message_text = f"@{username} {tag_message}"
+                # Determine batch size based on mode (enforced by global admin ceiling)
+                if is_supertag:
+                    batch_size = current_batch_size  # Dynamic batch size from SpeedMonitor
                 else:
-                    message_text = f"@{username}"
-                logger.info(f"[STEP 11a] Message text selected: {message_text[:50]}...")
+                    batch_size = 1  # Standard mode: process one at a time
                 
-                await ActionEngine.apply_dispatch_suppression(user_client, chat_id, settings, settings)
-
-                use_html_parse = "<tg-emoji" in message_text or "tg://emoji" in message_text
-                
-                logger.info(f"[STEP 13] Iteration {idx}: About to send message")
-                logger.info(f"[DEBUG UTAG] [{idx}/{len(members)}] Sending tag message to {chat_id}: '{message_text}' (parse_mode={'html' if use_html_parse else 'None/omitted'})")
-                try:
-                    if use_html_parse:
-                        sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-                    else:
-                        sent_msg = await user_client.send_message(chat_id, message_text)
-                    logger.info(f"[STEP 14] Iteration {idx}: Message sent successfully. msg_id={sent_msg.id}")
-                    logger.info(f"[DEBUG UTAG] [{idx}/{len(members)}] Tag sent successfully. msg_id={sent_msg.id}")
-                    
-                    async with self._lock:
-                        if process_key in self.active_tasks:
-                            self.active_tasks[process_key]["tagged"] += 1
-                            self.active_tasks[process_key]["consecutive_failures"] = 0
-                            self.active_tasks[process_key]["last_message_id"] = sent_msg.id
-                            
-                            progress_pct = int((self.active_tasks[process_key]["tagged"] / len(members)) * 100)
-                            if progress_throttler.should_update():
-                                logger.info(f"[STEP 15] Iteration {idx}: Updating queue_manager progress to {progress_pct}%")
-                                await update_task_progress(user_id, progress_pct)
-                                logger.info(f"[STEP 15a] Iteration {idx}: queue_manager progress updated")
-                
-                except FloodWait as e:
-                    logger.warning(f"[UTAG] FloodWait {e.value}s encountered for user {user_id}. Waiting...")
-                    await asyncio.sleep(e.value + 3)
-                    try:
-                        if use_html_parse:
-                            sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-                        else:
-                            sent_msg = await user_client.send_message(chat_id, message_text)
-                        logger.info(f"[DEBUG UTAG] Tag sent successfully after FloodWait. msg_id={sent_msg.id}")
-                        logger.info(f"[STEP 16] Iteration {idx}: Message sent after FloodWait")
-                        async with self._lock:
-                            if process_key in self.active_tasks:
-                                self.active_tasks[process_key]["tagged"] += 1
-                                self.active_tasks[process_key]["consecutive_failures"] = 0
-                                self.active_tasks[process_key]["last_message_id"] = sent_msg.id
-                    except Exception as ex:
-                        logger.error(f"[DEBUG UTAG] Exception sending tag after FloodWait: {ex}", exc_info=True)
-                        async with self._lock:
-                            if process_key in self.active_tasks:
-                                self.active_tasks[process_key]["failed"] += 1
-                                self.active_tasks[process_key]["consecutive_failures"] += 1
-                
-                except (ChatWriteForbidden, UserBannedInChannel) as e:
-                    logger.warning(f"[UTAG] Terminating task because user {user_id} was restricted/banned in chat {chat_id}: {e}")
-                    logger.info(f"[BREAK 6] ChatWriteForbidden/UserBannedInChannel: {e}")
+                # Get batch of members
+                batch = members[current_index:current_index + batch_size]
+                if not batch:
                     break
                 
-                except Exception as e:
-                    logger.error(f"[DEBUG UTAG] Exception caught while sending tag message: {e}", exc_info=True)
-                    async with self._lock:
-                        if process_key in self.active_tasks:
-                            self.active_tasks[process_key]["failed"] += 1
-                            self.active_tasks[process_key]["consecutive_failures"] += 1
-                            consecutive_failures = self.active_tasks[process_key]["consecutive_failures"]
-                    
-                    if consecutive_failures >= 5:
-                        logger.warning(f"[UTAG] Terminating tagging task for user {user_id} due to 5 consecutive failures.")
-                        logger.info(f"[BREAK 7] 5 consecutive failures")
-                        break
+                logger.info(
+                    f"[BATCH] Processing batch of {len(batch)} members "
+                    f"(mode: {'SuperTag' if is_supertag else 'Standard'}, "
+                    f"batch_size: {batch_size}, "
+                    f"global_limit: {speed_monitor.get_global_limit()}, "
+                    f"index: {current_index})"
+                )
                 
-                logger.info(f"[STEP 17] Iteration {idx}: Applying delay")
-                # Add random variation to make tagging less predictable (±20% of base speed)
-                variation = speed_seconds * 0.2
-                random_delay = random.uniform(0, variation)
-                total_delay = speed_seconds + random_delay
-                logger.info(f"[DEBUG UTAG] Sleeping for {total_delay:.2f}s (base={speed_seconds:.2f}s + jitter={random_delay:.2f}s) before next tag.")
-                await asyncio.sleep(total_delay)
-                logger.info(f"[STEP 18] Iteration {idx}: Delay complete, continuing to next iteration")
+                # Process batch
+                if is_supertag and len(batch) > 1:
+                    # SuperTag mode: parallel processing with asyncio.gather
+                    await self._process_supertag_batch(
+                        user_client, chat_id, batch, tag_message, use_random_messages,
+                        used_messages, process_key, stop_flag, pause_flag, settings,
+                        progress_throttler, len(members), user_id
+                    )
+                else:
+                    # Standard mode or single member: sequential processing
+                    for username in batch:
+                        await self._process_single_tag(
+                            user_client, chat_id, username, tag_message, use_random_messages,
+                            used_messages, process_key, stop_flag, pause_flag, settings,
+                            progress_throttler, len(members), user_id
+                        )
+                        
+                        # Check if we should continue (flags might have changed during processing)
+                        if stop_flag[0] or process_key not in self.active_tasks:
+                            break
+                        
+                        # Apply delay for standard mode
+                        if not is_supertag:
+                            variation = current_speed * 0.2
+                            random_delay = random.uniform(0, variation)
+                            total_delay = current_speed + random_delay
+                            logger.info(f"[DELAY] Standard mode: sleeping {total_delay:.2f}s")
+                            await asyncio.sleep(total_delay)
+                
+                # Move to next batch
+                current_index += len(batch)
+                
+                # Apply batch cooldown for SuperTag mode
+                if is_supertag:
+                    base = supertag_config["base_cooldown"]
+                    range_pct = supertag_config["random_delay_range"]
+                    variation = base * range_pct
+                    random_delay = random.uniform(0, variation)
+                    total_delay = base + random_delay
+                    logger.info(f"[DELAY] SuperTag mode: sleeping {total_delay:.2f}s after batch")
+                    await asyncio.sleep(total_delay)
+                
+                # Update progress
+                async with self._lock:
+                    if process_key in self.active_tasks:
+                        tagged = self.active_tasks[process_key]["tagged"]
+                        progress_pct = int((tagged / len(members)) * 100)
+                        if progress_throttler.should_update():
+                            await update_task_progress(user_id, progress_pct)
             
-            logger.info(f"[STEP 19] Member loop finished. Total iterations: {idx if 'idx' in locals() else 0}")
+            logger.info(f"[STEP 19] Member loop finished. Total processed: {current_index}")
             
             logger.info(f"[STEP 20] Checking completion report: show_completion={show_completion}")
             if show_completion:
@@ -767,8 +1084,13 @@ class UtagService:
                     tagged = 0
                     if process_key in self.active_tasks:
                         tagged = self.active_tasks[process_key]["tagged"]
+                
+                # Get latest settings for consistent branding in completion message
+                from config import user_settings
+                latest_settings = user_settings.get(user_id, {})
+                
                 await send_completion_notification(
-                    user_client, chat_id, tagged, delete_timer, show_completion=True
+                    user_client, chat_id, tagged, delete_timer, show_completion=True, settings=latest_settings
                 )
                 logger.info(f"[STEP 21] Completion notification sent: tagged={tagged}")
                     

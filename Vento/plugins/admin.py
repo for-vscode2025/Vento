@@ -43,6 +43,122 @@ def admin_callback_filter(_, __, query: CallbackQuery):
 is_admin_callback_filter = filters.create(admin_callback_filter)
 
 
+def build_2_column_keyboard(buttons: list, single_row_button=None) -> list:
+    """
+    Build a strict 2-column inline keyboard.
+    
+    Args:
+        buttons: List of InlineKeyboardButton objects to arrange in pairs
+        single_row_button: Optional button to place on its own row at the end (e.g., back button)
+    
+    Returns:
+        List of button rows, each containing exactly 2 buttons (except single_row_button)
+    """
+    keyboard = []
+    
+    # Pair buttons into rows of 2
+    for i in range(0, len(buttons), 2):
+        if i + 1 < len(buttons):
+            keyboard.append([buttons[i], buttons[i + 1]])
+        else:
+            # Odd number of buttons - place the last one in a single row
+            keyboard.append([buttons[i]])
+    
+    # Add single row button if provided (e.g., back button)
+    if single_row_button:
+        keyboard.append([single_row_button])
+    
+    return keyboard
+
+
+def build_zoned_admin_keyboard(lang: str, is_owner_user: bool) -> InlineKeyboardMarkup:
+    """
+    Build the admin panel keyboard with 4 distinct operational zones.
+    
+    Args:
+        lang: User language code
+        is_owner_user: Whether the user is an owner (for owner-only buttons)
+    
+    Returns:
+        InlineKeyboardMarkup with organized zones and dividers
+    """
+    keyboard = []
+    
+    # 👑 ZONE 1: TIZIM VA BOSHQARUV (System & Admin Operations)
+    keyboard.append([InlineKeyboardButton("─── 👑 TIZIM VA BOSHQARUV ───", callback_data="ignore_click")])
+    zone1_buttons = []
+    
+    if is_owner_user:
+        zone1_buttons.append(InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor"))
+        zone1_buttons.append(InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins"))
+        zone1_buttons.append(InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco"))
+    
+    zone1_buttons.append(InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes"))
+    
+    # Pair zone 1 buttons
+    for i in range(0, len(zone1_buttons), 2):
+        if i + 1 < len(zone1_buttons):
+            keyboard.append([zone1_buttons[i], zone1_buttons[i + 1]])
+        else:
+            keyboard.append([zone1_buttons[i]])
+    
+    # ⚡️ ZONE 2: MASS-TEG VA TEZLIK (SuperTag & Queue Engines)
+    keyboard.append([InlineKeyboardButton("─── ⚡️ MASS-TEG VA TEZLIK ───", callback_data="ignore_click")])
+    zone2_buttons = [
+        InlineKeyboardButton("⏳ Navbatdagilar", callback_data="admin_queue"),
+        InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0"),
+        InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages"),
+    ]
+    
+    for i in range(0, len(zone2_buttons), 2):
+        if i + 1 < len(zone2_buttons):
+            keyboard.append([zone2_buttons[i], zone2_buttons[i + 1]])
+        else:
+            keyboard.append([zone2_buttons[i]])
+    
+    # 👥 ZONE 3: FOYDALANUVCHILAR VA BAZA (User & DB Infrastructure)
+    keyboard.append([InlineKeyboardButton("─── 👥 FOYDALANUVCHILAR VA BAZA ───", callback_data="ignore_click")])
+    zone3_buttons = [
+        InlineKeyboardButton(get_text("manage_users", lang), callback_data="adm_users_0"),
+        InlineKeyboardButton(get_text("subscribed_users", lang), callback_data="admin_sub_list"),
+        InlineKeyboardButton(get_text("free_users_list", lang), callback_data="admin_free_list"),
+        InlineKeyboardButton(get_text("banned_list", lang), callback_data="adm_bans"),
+        InlineKeyboardButton(get_text("all_databases", lang), callback_data="admin_all_bazalar"),
+        InlineKeyboardButton(get_text("new_database", lang), callback_data="baza_new_manual"),
+    ]
+    
+    for i in range(0, len(zone3_buttons), 2):
+        if i + 1 < len(zone3_buttons):
+            keyboard.append([zone3_buttons[i], zone3_buttons[i + 1]])
+        else:
+            keyboard.append([zone3_buttons[i]])
+    
+    # 📊 ZONE 4: STATISTIKA VA YORDAM (Analytics & Support)
+    keyboard.append([InlineKeyboardButton("─── 📊 STATISTIKA VA YORDAM ───", callback_data="ignore_click")])
+    zone4_buttons = [
+        InlineKeyboardButton(get_text("statistics", lang), callback_data="admin_stats"),
+        InlineKeyboardButton("📊 Eng faol foydalanuvchilar", callback_data="admin_active_users_daily"),
+        InlineKeyboardButton(get_text("search_user", lang), callback_data="adm_search"),
+        InlineKeyboardButton(get_text("recent_actions", lang), callback_data="adm_acts_list_0"),
+        InlineKeyboardButton("👥 Referral", callback_data="admin_referrals"),
+        InlineKeyboardButton("📢 Majburiy obuna", callback_data="admin_force_join"),
+        InlineKeyboardButton("🎁 Konkurs majburiy obuna kanali", callback_data="admin_gw_force_sub"),
+        InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates"),
+        InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints"),
+    ]
+    
+    for i in range(0, len(zone4_buttons), 2):
+        if i + 1 < len(zone4_buttons):
+            keyboard.append([zone4_buttons[i], zone4_buttons[i + 1]])
+        else:
+            keyboard.append([zone4_buttons[i]])
+    
+    # Navigation: Back button on its own row at the bottom
+    keyboard.append([InlineKeyboardButton(get_text("back", lang), callback_data="menu_main")])
+    
+    return InlineKeyboardMarkup(keyboard)
+
+
 @Client.on_message(filters.command("admin") & filters.private & is_admin_filter)
 async def admin_command_handler(client: Client, message: Message):
     user = await get_known_user(message.from_user.id)
@@ -62,36 +178,8 @@ async def admin_command_handler(client: Client, message: Message):
         f"{get_text('select_section', lang)}"
     )
 
-    keyboard = [
-        [InlineKeyboardButton(get_text("manage_users", lang), callback_data="adm_users_0")],
-        [InlineKeyboardButton("⏳ Navbatdagilar", callback_data="admin_queue")],
-        [InlineKeyboardButton(get_text("search_user", lang), callback_data="adm_search")],
-        [InlineKeyboardButton(get_text("recent_actions", lang), callback_data="adm_acts_list_0")],
-        [InlineKeyboardButton(get_text("statistics", lang), callback_data="admin_stats")],
-        [InlineKeyboardButton("👥 Referral", callback_data="admin_referrals")],
-        [InlineKeyboardButton("📢 Majburiy obuna", callback_data="admin_force_join")],
-        [InlineKeyboardButton("🎁 Konkurs majburiy obuna kanali", callback_data="admin_gw_force_sub")],
-        [InlineKeyboardButton(get_text("subscribed_users", lang), callback_data="admin_sub_list")],
-        [InlineKeyboardButton(get_text("free_users_list", lang), callback_data="admin_free_list")],
-        [InlineKeyboardButton(get_text("banned_list", lang), callback_data="adm_bans")],
-        [InlineKeyboardButton(get_text("all_databases", lang), callback_data="admin_all_bazalar")],
-        [InlineKeyboardButton(get_text("new_database", lang), callback_data="baza_new_manual")],
-        [InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates")],
-        [InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages")],
-        [InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints")],
-        [InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes")],
-        [InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0")],
-        [InlineKeyboardButton("📊 Eng faol foydalanuvchilar", callback_data="admin_active_users_daily")],
-    ]
-    
-    if is_owner(message.from_user.id):
-        keyboard.append([InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor")])
-        keyboard.append([InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins")])
-        keyboard.append([InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco")])
-    
-    keyboard.append([InlineKeyboardButton(get_text("back", lang), callback_data="menu_main")])
-    
-    keyboard = InlineKeyboardMarkup(keyboard)
+    # Build zoned keyboard with 4 operational zones
+    keyboard = build_zoned_admin_keyboard(lang, is_owner(message.from_user.id))
 
     await message.reply_text(text, reply_markup=keyboard)
 
@@ -121,38 +209,19 @@ async def admin_panel_callback(client: Client, cq: CallbackQuery):
         f"{get_text('select_section', lang)}"
     )
 
-    keyboard = [
-        [InlineKeyboardButton(get_text("manage_users", lang), callback_data="adm_users_0")],
-        [InlineKeyboardButton("⏳ Navbatdagilar", callback_data="admin_queue")],
-        [InlineKeyboardButton(get_text("search_user", lang), callback_data="adm_search")],
-        [InlineKeyboardButton(get_text("recent_actions", lang), callback_data="adm_acts_list_0")],
-        [InlineKeyboardButton(get_text("statistics", lang), callback_data="admin_stats")],
-        [InlineKeyboardButton("👥 Referral", callback_data="admin_referrals")],
-        [InlineKeyboardButton("📢 Majburiy obuna", callback_data="admin_force_join")],
-        [InlineKeyboardButton("🎁 Konkurs majburiy obuna kanali", callback_data="admin_gw_force_sub")],
-        [InlineKeyboardButton(get_text("subscribed_users", lang), callback_data="admin_sub_list")],
-        [InlineKeyboardButton(get_text("free_users_list", lang), callback_data="admin_free_list")],
-        [InlineKeyboardButton(get_text("banned_list", lang), callback_data="adm_bans")],
-        [InlineKeyboardButton(get_text("all_databases", lang), callback_data="admin_all_bazalar")],
-        [InlineKeyboardButton(get_text("new_database", lang), callback_data="baza_new_manual")],
-        [InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates")],
-        [InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages")],
-        [InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints")],
-        [InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes")],
-        [InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0")],
-        [InlineKeyboardButton("📊 Eng faol foydalanuvchilar", callback_data="admin_active_users_daily")],
-    ]
-    
-    if is_owner(cq.from_user.id):
-        keyboard.append([InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor")])
-        keyboard.append([InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins")])
-        keyboard.append([InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco")])
-    
-    keyboard.append([InlineKeyboardButton(get_text("back", lang), callback_data="menu_main")])
-    
-    keyboard = InlineKeyboardMarkup(keyboard)
+    # Build zoned keyboard with 4 operational zones
+    keyboard = build_zoned_admin_keyboard(lang, is_owner(cq.from_user.id))
 
     await cq.message.edit_text(text, reply_markup=keyboard)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^ignore_click$") & is_admin_callback_filter)
+async def ignore_click_handler(client: Client, cq: CallbackQuery):
+    """
+    Handler for divider buttons that should not trigger any action.
+    Prevents infinite loading wheel on zone dividers.
+    """
     await cq.answer()
 
 
@@ -215,18 +284,21 @@ async def admin_sub_list_callback(client: Client, cq: CallbackQuery):
     
     lines.append(f"\n**Jami: {len(users)} ta**")
     
+    # Build button list for 2-column grid
     buttons = []
     for user in users[:15]:
         user_id = user["user_id"]
         username = user.get("username")
         label = f"@{username}" if username else f"ID: {user_id}"
-        buttons.append([InlineKeyboardButton(f"👤 {label}", callback_data=f"adm_user_{user_id}")])
+        buttons.append(InlineKeyboardButton(f"👤 {label}", callback_data=f"adm_user_{user_id}"))
     
-    buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    # Build 2-column keyboard with back button
+    back_button = InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+    keyboard = build_2_column_keyboard(buttons, single_row_button=back_button)
 
     await cq.message.edit_text(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(buttons)
+        reply_markup=InlineKeyboardMarkup(keyboard)
     )
     await cq.answer()
 
@@ -262,18 +334,21 @@ async def admin_free_list_callback(client: Client, cq: CallbackQuery):
     
     lines.append(f"**Jami: {len(free_users)} ta**")
     
+    # Build button list for 2-column grid
     buttons = []
     for user in free_users[:15]:
         user_id = user["user_id"]
         username = user.get("username")
         label = f"@{username}" if username else f"ID: {user_id}"
-        buttons.append([InlineKeyboardButton(f"👤 {label}", callback_data=f"adm_user_{user_id}")])
+        buttons.append(InlineKeyboardButton(f"👤 {label}", callback_data=f"adm_user_{user_id}"))
     
-    buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    # Build 2-column keyboard with back button
+    back_button = InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+    keyboard = build_2_column_keyboard(buttons, single_row_button=back_button)
 
     await cq.message.edit_text(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(buttons)
+        reply_markup=InlineKeyboardMarkup(keyboard)
     )
     await cq.answer()
 
@@ -296,6 +371,8 @@ async def admin_all_bazalar_callback(client: Client, cq: CallbackQuery):
     lines = ["🌐 **Barcha foydalanuvchi bazalari**\n"]
     buttons = []
 
+    # Build button list for 2-column grid
+    buttons = []
     for owner_id, owner_groups in by_owner.items():
         owner_label = f"👤 Admin" if is_admin(owner_id) else f"👤 User `{owner_id}`"
         lines.append(f"\n{owner_label}:")
@@ -306,20 +383,22 @@ async def admin_all_bazalar_callback(client: Client, cq: CallbackQuery):
                 f"  📁 **{g['group_title']}**\n"
                 f"  👥 {cnt} ta · 📅 {date_str} · 🆔 `{g['group_id']}`\n"
             )
-            buttons.append([InlineKeyboardButton(
+            buttons.append(InlineKeyboardButton(
                 f"📁 {g['group_title']} ({cnt} ta)",
                 callback_data=f"admin_view_baza_{g['group_id']}"
-            )])
+            ))
         if not is_admin(owner_id):
-            buttons.append([InlineKeyboardButton(
+            buttons.append(InlineKeyboardButton(
                 f"👤 {owner_label} profili", callback_data=f"adm_user_{owner_id}"
-            )])
+            ))
 
-    buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    # Build 2-column keyboard with back button
+    back_button = InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+    keyboard = build_2_column_keyboard(buttons, single_row_button=back_button)
 
     await cq.message.edit_text(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(buttons)
+        reply_markup=InlineKeyboardMarkup(keyboard)
     )
     await cq.answer()
 
@@ -336,14 +415,18 @@ async def admin_view_baza_callback(client: Client, cq: CallbackQuery):
     owner_id = group.get("owner_id", 0)
     owner_str = "Admin" if is_admin(owner_id) else f"`{owner_id}`"
 
+    # Build button list for 2-column grid
     buttons = [
-        [InlineKeyboardButton("📋 Ro'yxatni ko'rish", callback_data=f"baza_list_{gid}_0")],
-        [InlineKeyboardButton("📨 Xabar yuborish", callback_data=f"baza_send_{gid}")],
-        [InlineKeyboardButton("🗑 Bazani o'chirish", callback_data=f"admin_del_baza_confirm_{gid}")],
+        InlineKeyboardButton("📋 Ro'yxatni ko'rish", callback_data=f"baza_list_{gid}_0"),
+        InlineKeyboardButton("📨 Xabar yuborish", callback_data=f"baza_send_{gid}"),
+        InlineKeyboardButton("🗑 Bazani o'chirish", callback_data=f"admin_del_baza_confirm_{gid}"),
     ]
     if owner_id and not is_admin(owner_id):
-        buttons.append([InlineKeyboardButton("👤 Egasi profili", callback_data=f"adm_user_{owner_id}")])
-    buttons.append([InlineKeyboardButton("🔙 Barcha bazalar", callback_data="admin_all_bazalar")])
+        buttons.append(InlineKeyboardButton("👤 Egasi profili", callback_data=f"adm_user_{owner_id}"))
+    
+    # Build 2-column keyboard with back button
+    back_button = InlineKeyboardButton("🔙 Barcha bazalar", callback_data="admin_all_bazalar")
+    keyboard = build_2_column_keyboard(buttons, single_row_button=back_button)
 
     await cq.message.edit_text(
         f"📁 **{group['group_title']}**\n\n"
@@ -1294,18 +1377,21 @@ async def admin_manage_admins_callback(client: Client, cq: CallbackQuery):
         
         owner_badge = " 👑" if admin_id == OWNER_ID else ""
         lines.append(f"{i}. {display}{owner_badge} — {admin_date_str}")
-        buttons.append([InlineKeyboardButton(
+        buttons.append(InlineKeyboardButton(
             f"👤 {display[:30]}{' 👑' if admin_id == OWNER_ID else ''}", 
             callback_data=f"_admin_view_{admin_id}"
-        )])
+        ))
     
     lines.append(f"\n**Jami: {len(admins)} ta**")
-    buttons.append([InlineKeyboardButton("➕ Yangi admin qo'shish", callback_data="admin_add_new")])
-    buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    buttons.append(InlineKeyboardButton("➕ Yangi admin qo'shish", callback_data="admin_add_new"))
+    
+    # Build 2-column keyboard with back button
+    back_button = InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+    keyboard = build_2_column_keyboard(buttons, single_row_button=back_button)
     
     await cq.message.edit_text(
         "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(buttons)
+        reply_markup=InlineKeyboardMarkup(keyboard)
     )
     await cq.answer()
 

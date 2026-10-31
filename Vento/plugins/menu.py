@@ -619,6 +619,15 @@ async def menu_button_handler(client: Client, message: Message):
             )
             return
 
+        if txt == "⚙️ Funksiyalar":
+            if not adm:
+                await message.reply_text("⛔️ Bu bo'lim faqat adminlar uchun.")
+                return
+            from plugins.feature_settings import FEATURES_BTN, get_global_features, _global_keyboard, _GLOBAL_MENU_TEXT
+            flags = await get_global_features()
+            await message.reply_text(_GLOBAL_MENU_TEXT, reply_markup=_global_keyboard(flags))
+            return
+
         if txt == "🛠 Admin Panel":
             if not adm:
                 return
@@ -712,11 +721,6 @@ async def menu_button_handler(client: Client, message: Message):
                 await show_profile_scoring_menu(client, message)
             except ImportError:
                 await message.reply_text("⚠️ Bu bo'lim vaqtincha yopiq.")
-            return
-
-        if txt == "�� Til":
-            from plugins.language import language_command
-            await language_command(client, message)
             return
 
         if txt == "🔙 Bosh menyu":

@@ -4,6 +4,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from utag_system.utag_config import UtagSettings, UtagConstants, default_settings
 from utag_system.utag_core import UtagService, UtagError, ValidationError
+from utag_system.utag_helpers import get_utag_start_message
 from config import is_admin, user_states
 from error_handler import handle_errors
 import logging
@@ -286,7 +287,9 @@ class UtagHandlers:
         if success:
             logger.info(f"User {user_id} started tagging task in chat {chat_id}.")
             try:
-                await message.reply_text("🚀 **VentoTag boshlandi!**\nTo'xtatish: `.stop` | Pauza: `.pause` | Davom: `.resume`")
+                # Use dynamic branding based on speed mode (SuperTag vs Standard)
+                start_message = get_utag_start_message(settings)
+                await message.reply_text(start_message)
             except:
                 pass
         else:

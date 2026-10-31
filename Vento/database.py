@@ -829,7 +829,7 @@ async def register_known_user(user_id: int, username=None, first_name=None, lang
     now = int(time.time())
     async with get_db_connection() as db:
         await db.execute("""
-            INSERT INTO known_users (user_id, username, first_name, joined_date, last_seen, language) 
+            INSERT INTO known_users (user_id, username, first_name, joined_date, last_seen, language)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (user_id) DO UPDATE SET
                 username = EXCLUDED.username,
@@ -839,6 +839,7 @@ async def register_known_user(user_id: int, username=None, first_name=None, lang
         """, (user_id, username, first_name, now, now, language))
         await db.commit()
 
+    # Ensure cache is updated with the new language
     cached = _user_status_cache.get(user_id)
     if cached:
         existing_known = cached.get("known_user") or {}
@@ -850,6 +851,7 @@ async def register_known_user(user_id: int, username=None, first_name=None, lang
             "last_seen": now,
             "language": language,
         }
+        cached["timestamp"] = time.time()
     else:
         _user_status_cache[user_id] = {
             "known_user": {
@@ -865,13 +867,21 @@ async def get_known_user(user_id: int):
     return data["known_user"]
 
 async def update_user_language(user_id: int, language: str):
-    _user_status_cache.pop(user_id, None)
     async with get_db_connection() as db:
         await db.execute(
             "UPDATE known_users SET language = ? WHERE user_id = ?",
             (language, user_id)
         )
         await db.commit()
+
+    # Update runtime cache immediately after database commit
+    cached = _user_status_cache.get(user_id)
+    if cached and cached.get("known_user"):
+        cached["known_user"]["language"] = language
+        cached["timestamp"] = time.time()
+    else:
+        # If not in cache, remove to force fresh fetch on next access
+        _user_status_cache.pop(user_id, None)
 
 async def get_all_registered_user_ids():
     async with get_db_connection() as db:

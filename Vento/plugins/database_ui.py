@@ -806,7 +806,7 @@ async def baza_state_handler(client: Client, message: Message):
     state_str = state if isinstance(state, str) else (state.get("state") if isinstance(state, dict) else "")
 
     if not state_str.startswith(
-        ("waiting_baza_", "waiting_baza_send|", "waiting_baza_add|", "waiting_users_for_baza|", "waiting_adder_target|")
+        ("waiting_baza_", "waiting_baza_send|", "waiting_baza_add|", "waiting_users_for_baza|", "waiting_adder_target|", "waiting_baza_for_contact_")
     ):
         raise ContinuePropagation
 
@@ -1294,6 +1294,58 @@ async def baza_state_handler(client: Client, message: Message):
                 ]
             ),
         )
+        return
+
+    if state_str.startswith("waiting_baza_for_contact_"):
+        contact_user_id = state_str.replace("waiting_baza_for_contact_", "")
+        baza_id = message.text.strip().upper()
+
+        if not baza_id:
+            await message.reply_text("❌ Baza ID bo'sh bo'lishi mumkin emas. Qaytadan kiriting:")
+            return
+
+        group = await get_group_info(baza_id)
+        if not group:
+            await message.reply_text("❌ Baza topilmadi. Boshqa ID kiriting:")
+            return
+
+        if group.get("owner_id") != uid and not _is_admin(uid):
+            await message.reply_text("❌ Ruxsat yo'q!")
+            user_states.pop(uid, None)
+            return
+
+        try:
+            from database import add_scraped_member
+            from pyrogram import Client
+            from session_manager import get_user_client
+
+            session_name = os.path.join(SESSIONS_DIR, f"user_{uid}")
+            if not os.path.exists(session_name + ".session"):
+                await message.reply_text("❌ Akkauntingiz ulanmagan. Avval /start bosing.")
+                user_states.pop(uid, None)
+                return
+
+            user_client = await get_user_client(uid)
+            try:
+                contact_user = await user_client.get_users(int(contact_user_id))
+                await add_scraped_member(contact_user.id, contact_user.username or "", contact_user.first_name or "", baza_id)
+
+                await message.reply_text(
+                    f"✅ **Muvaffaqiyatli qo'shildi!**\n\n"
+                    f"👤 `{contact_user.first_name}`\n"
+                    f"📞 `{contact_user.phone_number if hasattr(contact_user, 'phone_number') else 'N/A'}`\n"
+                    f"🗂 Baza ID: `{baza_id}`",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("📂 Bazani ochish", callback_data=f"baza_open_{baza_id}")],
+                        [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")]
+                    ])
+                )
+            except Exception as e:
+                await message.reply_text(f"❌ User topilmadi yoki bazaga qo'shishda xatolik: {e}")
+        except Exception as e:
+            await message.reply_text(f"❌ Xatolik: {e}")
+
+        user_states.pop(uid, None)
         return
 
     raise ContinuePropagation

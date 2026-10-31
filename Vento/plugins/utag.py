@@ -35,6 +35,8 @@ from utag_system.utag_helpers import (
     is_high_speed_risk,
     edit_and_auto_delete,
     send_completion_notification,
+    get_utag_start_message,
+    is_supertag_mode,
 )
 
 
@@ -505,11 +507,14 @@ async def custom_utag_command_handler(client: Client, message: Message):
         p_settings = user_settings.get(p_owner, {})
 
         p_delete_timer = p_settings.get("utag_delete_timer", 2)
-
+        
+        # Determine if in SuperTag mode for consistent branding
+        is_supertag = is_supertag_mode(p_settings)
+        brand_prefix = "⚡️ VSuperTag" if is_supertag else "⏳ VentoTag"
         
         try:
             _uc = await get_user_client(p_owner)
-            await edit_and_auto_delete(_uc, chat_id, message.id, "VentoTag faolsizlantirilmoqda...", p_delete_timer)
+            await edit_and_auto_delete(_uc, chat_id, message.id, f"{brand_prefix} faolsizlantirilmoqda...", p_delete_timer)
         except Exception:
             logger.exception("[UTAG_DEBUG] stop: exception while editing/deleting stop message")
             try:
@@ -610,20 +615,23 @@ async def custom_utag_command_handler(client: Client, message: Message):
         p_settings2 = user_settings.get(p_owner2, {})
 
         delete_timer = p_settings2.get("utag_delete_timer", 2)
-
+        
+        # Determine if in SuperTag mode for consistent branding
+        is_supertag = is_supertag_mode(p_settings2)
+        brand_prefix = "⚡️ VSuperTag" if is_supertag else "⏳ VentoTag"
         
         if cmd == pause_cmd:
 
             pause_flags[stop_key] = True
 
-            msg_text = "VentoTag to'xtatib turildi (pause)..."
+            msg_text = f"{brand_prefix} to'xtatib turildi (pause)..."
 
         else:
 
             pause_flags[stop_key] = False
             pause_flags.pop(stop_key, None)
 
-            msg_text = "VentoTag davom ettirilmoqda (resume)..."
+            msg_text = f"{brand_prefix} davom ettirilmoqda (resume)..."
 
             
         try:
@@ -703,6 +711,9 @@ async def custom_utag_command_handler(client: Client, message: Message):
     settings = user_settings.get(eff_id, {})
     delete_timer = settings.get("utag_delete_timer", 2)
     
+    # Determine the appropriate start message based on speed mode (SuperTag vs Standard)
+    start_message = get_utag_start_message(settings)
+    
     try:
         if owner_override:
             try:
@@ -711,7 +722,7 @@ async def custom_utag_command_handler(client: Client, message: Message):
             except Exception:
                 logger.debug("[UTAG_DEBUG] owner override: own command msg cleanup skipped")
         else:
-            await edit_and_auto_delete(user_client, chat_id, message.id, "VentoTag boshlandi...", delete_timer)
+            await edit_and_auto_delete(user_client, chat_id, message.id, start_message, delete_timer)
     except Exception:
         logger.exception("[UTAG_DEBUG] exception while editing/deleting start message")
         try:
@@ -1111,8 +1122,11 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
         except Exception as e:
             logger.error(f"Utag activity tracking xatosi: {e}")
         
+        # Get settings for consistent branding in completion notification
+        p_settings = user_settings.get(user_id, {})
+        
         await send_completion_notification(
-            user_client, chat_id, tagged_count, delete_timer, show_completion, elapsed_time
+            user_client, chat_id, tagged_count, delete_timer, show_completion, elapsed_time, p_settings
         )
     finally:
         stop_flags.pop(stop_key, None)

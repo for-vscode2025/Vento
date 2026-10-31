@@ -78,9 +78,14 @@ async def send_completion_notification(
     delete_timer: int,
     show_completion: bool,
     elapsed_time: float = 0.0,
+    settings: dict = None,
 ) -> None:
     if not show_completion:
         return
+    
+    # Determine branding based on speed mode
+    brand_prefix = "⚡️ VSuperTag" if (settings and is_supertag_mode(settings)) else "⏳ VentoTag"
+    
     if elapsed_time > 0:
         minutes = int(elapsed_time // 60)
         seconds = int(elapsed_time % 60)
@@ -88,9 +93,9 @@ async def send_completion_notification(
             time_str = f"{minutes} daqiqa {seconds} soniya"
         else:
             time_str = f"{seconds} soniya"
-        text = f"VentoTag yakunlandi! Jami: {tagged_count} ta user tag qilindi. Ketgan vaqt: {time_str}"
+        text = f"{brand_prefix} yakunlandi! Jami: {tagged_count} ta user tag qilindi. Ketgan vaqt: {time_str}"
     else:
-        text = f"VentoTag yakunlandi! Jami: {tagged_count} ta user tag qilindi"
+        text = f"{brand_prefix} yakunlandi! Jami: {tagged_count} ta user tag qilindi"
     try:
         msg = await client.send_message(chat_id, text)
         if delete_timer > 0:
@@ -132,3 +137,46 @@ class ProgressThrottler:
 
 def get_action_status_label(settings: dict, key: str) -> str:
     return "✅ Yoqilgan" if settings.get(key, False) else "❌ O'chirilgan"
+
+
+def is_supertag_mode(settings: dict) -> bool:
+    """
+    Check if the current speed setting indicates SuperTag mode.
+    SuperTag mode is active when global_delay < 0.5 seconds.
+    """
+    speed = get_utag_speed_seconds(settings)
+    return speed < 0.5
+
+
+def get_supertag_config_details(settings: dict) -> str:
+    """
+    Format SuperTag configuration details for display.
+    Returns a string with batch size, base cooldown, and random delay status.
+    """
+    speed = get_utag_speed_seconds(settings)
+    
+    # Calculate users per second from delay
+    users_per_second = 1.0 / speed if speed > 0 else 0
+    
+    details = f"""
+📊 **SuperTag Konfiguratsiyasi:**
+⚡ Tezlik: {format_speed_label(speed)}
+👥 Batch o'lchami: ~{int(users_per_second)} user/sekund
+🎯 Base Cooldown: {speed:.2f}s
+🎲 Random Delay: ✅ Yoqilgan (±20% o'zgarish)"""
+    
+    return details
+
+
+def get_utag_start_message(settings: dict) -> str:
+    """
+    Generate the appropriate start message based on the operational mode.
+    - SuperTag mode (speed < 0.5s): "⚡️ VSuperTag boshlandi!" with config details
+    - Standard mode (speed >= 0.5s): "⏳ VentoTag boshlandi!"
+    """
+    if is_supertag_mode(settings):
+        base_msg = "⚡️ **VSuperTag boshlandi!**"
+        config_details = get_supertag_config_details(settings)
+        return f"{base_msg}\n{config_details}\n\nTo'xtatish: `.stop` | Pauza: `.pause` | Davom: `.resume`"
+    else:
+        return "⏳ **VentoTag boshlandi!**\nTo'xtatish: `.stop` | Pauza: `.pause` | Davom: `.resume`"
