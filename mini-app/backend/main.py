@@ -3,18 +3,45 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import os
 import time
-from dotenv import load_dotenv
+import logging
 
-load_dotenv()
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+
+# Load .env ONLY in development (not production)
+if os.getenv("RAILWAY_ENVIRONMENT") is None:
+    from dotenv import load_dotenv
+    load_dotenv()
+    logger.info("📂 Loaded .env file (local development)")
+else:
+    logger.info("☁️ Running on Railway - skipping .env file")
 
 from db import get_pool, close_pool
 
 
 @asynccontextmanager
 async def lifespan(app):
+    # DIAGNOSTIC LOGGING - Startup
+    logger.info("=" * 60)
+    logger.info("🚀 VENTO MINI APP BACKEND STARTING")
+    logger.info("=" * 60)
+    logger.info(f"🔧 PORT from env: {os.getenv('PORT', 'NOT SET')}")
+    logger.info(f"🔧 DATABASE_URL set: {'YES' if os.getenv('DATABASE_URL') else 'NO'}")
+    logger.info(f"🔧 BOT_TOKEN set: {'YES' if os.getenv('BOT_TOKEN') else 'NO'}")
+    logger.info(f"🔧 VENTO_ALLOWED_ORIGINS: {os.getenv('VENTO_ALLOWED_ORIGINS', 'NOT SET')}")
+    logger.info(f"🔧 DEV_MODE: {os.getenv('DEV_MODE', 'NOT SET')}")
+    logger.info(f"🔧 RAILWAY_ENVIRONMENT: {os.getenv('RAILWAY_ENVIRONMENT', 'NOT SET')}")
+    logger.info("=" * 60)
+    
     await get_pool()
+    logger.info("✅ Database pool initialized")
     yield
     await close_pool()
+    logger.info("🛑 Database pool closed")
 
 
 app = FastAPI(title="Vento Mini App API", version="1.0.0", lifespan=lifespan)
@@ -48,3 +75,16 @@ async def root():
 @app.get("/health")
 async def health():
     return {"status": "healthy", "timestamp": int(time.time())}
+
+
+@app.get("/debug")
+async def debug():
+    """Diagnostic endpoint to verify environment variables"""
+    return {
+        "port": os.getenv("PORT", "NOT SET"),
+        "database_url_set": bool(os.getenv("DATABASE_URL")),
+        "bot_token_set": bool(os.getenv("BOT_TOKEN")),
+        "allowed_origins": os.getenv("VENTO_ALLOWED_ORIGINS", "NOT SET"),
+        "dev_mode": os.getenv("DEV_MODE", "NOT SET"),
+        "railway_env": os.getenv("RAILWAY_ENVIRONMENT", "NOT SET"),
+    }
