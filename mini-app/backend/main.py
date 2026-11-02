@@ -47,7 +47,11 @@ async def lifespan(app):
 app = FastAPI(title="Vento Mini App API", version="1.0.0", lifespan=lifespan)
 
 allowed_origins_env = os.getenv("VENTO_ALLOWED_ORIGINS", "")
-allowed_origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()] if allowed_origins_env else ["*"]
+if allowed_origins_env:
+    allowed_origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()]
+else:
+    # Allow the new Railway domain for frontend-backend communication
+    allowed_origins = ["https://vento-production-c29e.up.railway.app", "*"]
 
 app.add_middleware(
     CORSMiddleware,
