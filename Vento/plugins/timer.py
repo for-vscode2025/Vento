@@ -288,15 +288,12 @@ async def _cancel_timer(message) -> str:
 
 
 @Client.on_message(
-    (filters.group | filters.private) & filters.text,
+    (filters.group | filters.private) & filters.text & ~filters.bot,
     group=-4,
 )
 @handle_errors("timer", "user_id", auto_retry=False)
 async def command_timer_handler(client, message):
     if not message.from_user or not message.chat:
-        raise ContinuePropagation
-
-    if getattr(message.from_user, "is_bot", False):
         raise ContinuePropagation
 
     text = (message.text or "").strip()

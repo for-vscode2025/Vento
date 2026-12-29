@@ -1,7 +1,8 @@
-from pyrogram import Client, filters
+from pyrogram import Client, filters, ContinuePropagation
+from pyrogram.enums import ParseMode
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ReplyKeyboardRemove
-from pyrogram.errors import FloodWait
-from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, is_admin, is_owner, OWNER_ID, can_broadcast, can_ban, can_clear_db, can_manage_users, can_add_admin
+from pyrogram.errors import FloodWait, SessionPasswordNeeded
+from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, is_admin, is_owner, OWNER_ID, can_broadcast, can_ban, can_clear_db, can_manage_users, can_add_admin, can_manage_promo, can_manage_paybot, can_manage_pricing, can_manage_broadcast, can_manage_paylog, can_manage_calculator, can_manage_ventoghost, can_manage_ventoapi
 import config
 from locales import get_text
 from database import get_known_user
@@ -18,11 +19,17 @@ from database import (
     add_admin, remove_admin, update_admin_permission, log_admin_action,
     get_all_complaints, get_complaint_by_id, mark_complaint_read, reply_to_complaint, get_complaint_count, get_pending_complaints, get_complaints_by_status,
     get_most_active_users, get_activity_by_period,
-    create_promo_code, get_all_promo_codes, delete_promo_code, toggle_promo_code_active, get_promo_code_usage_count
+    create_promo_code, get_all_promo_codes, delete_promo_code, toggle_promo_code_active, get_promo_code_usage_count,
+    get_all_bot_groups, get_broadcast_user_stats, get_broadcast_group_stats, mark_user_blocked
 )
 import time
 import asyncio
+import json
 import logging
+import os
+import subprocess
+import signal
+import sys
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
@@ -30,6 +37,97 @@ from rate_limiter import check_rate_limit
 from spambot_unlock import send_and_check_unlock, check_if_locked
 from queue_manager import get_all_active_tasks, terminate_user_task
 from config import ADMIN_REPORT_CHAT_ID
+
+
+# Track running subprocesses for VentoGhost and VentoAPI
+_ventoghost_process = None
+_ventoapi_process = None
+
+
+def restart_ventoghost():
+    """Restart VentoGhost bot as a background subprocess."""
+    global _ventoghost_process
+    from pathlib import Path
+    
+    base_dir = Path(__file__).resolve().parents[2]
+    ghost_dir = base_dir / "VentoGhost"
+    ghost_script = ghost_dir / "bot.py"
+    
+    # Kill existing process if running
+    if _ventoghost_process and _ventoghost_process.poll() is None:
+        try:
+            _ventoghost_process.terminate()
+            _ventoghost_process.wait(timeout=5)
+        except:
+            try:
+                _ventoghost_process.kill()
+            except:
+                pass
+    
+    # Find Python executable
+    venv_python = ghost_dir / ".venv" / "Scripts" / "python.exe"
+    if not venv_python.exists():
+        venv_python = ghost_dir / ".venv" / "bin" / "python"
+    if not venv_python.exists():
+        venv_python = Path(sys.executable)
+    
+    # Start new process
+    try:
+        _ventoghost_process = subprocess.Popen(
+            [str(venv_python), str(ghost_script)],
+            cwd=str(ghost_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        )
+        logger.info(f"VentoGhost restarted (PID: {_ventoghost_process.pid})")
+        return True, f"VentoGhost ishga tushirildi! (PID: {_ventoghost_process.pid})"
+    except Exception as e:
+        logger.error(f"Failed to restart VentoGhost: {e}")
+        return False, f"VentoGhost ishga tushirilmadi: {e}"
+
+
+def restart_ventoapi():
+    """Restart VentoAPI bot as a background subprocess."""
+    global _ventoapi_process
+    from pathlib import Path
+    
+    base_dir = Path(__file__).resolve().parents[2]
+    api_dir = base_dir / "VentoAPI"
+    api_script = api_dir / "bot.py"
+    
+    # Kill existing process if running
+    if _ventoapi_process and _ventoapi_process.poll() is None:
+        try:
+            _ventoapi_process.terminate()
+            _ventoapi_process.wait(timeout=5)
+        except:
+            try:
+                _ventoapi_process.kill()
+            except:
+                pass
+    
+    # Find Python executable
+    venv_python = api_dir / ".venv" / "Scripts" / "python.exe"
+    if not venv_python.exists():
+        venv_python = api_dir / ".venv" / "bin" / "python"
+    if not venv_python.exists():
+        venv_python = Path(sys.executable)
+    
+    # Start new process
+    try:
+        _ventoapi_process = subprocess.Popen(
+            [str(venv_python), str(api_script)],
+            cwd=str(api_dir),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+        )
+        logger.info(f"VentoAPI restarted (PID: {_ventoapi_process.pid})")
+        return True, f"VentoAPI ishga tushirildi! (PID: {_ventoapi_process.pid})"
+    except Exception as e:
+        logger.error(f"Failed to restart VentoAPI: {e}")
+        return False, f"VentoAPI ishga tushirilmadi: {e}"
 
 
 def admin_filter(_, __, message: Message):
@@ -42,6 +140,8 @@ def admin_callback_filter(_, __, query: CallbackQuery):
 
 is_admin_callback_filter = filters.create(admin_callback_filter)
 
+# User state tracking for multi-step interactions
+user_states = {}
 
 def build_2_column_keyboard(buttons: list, single_row_button=None) -> list:
     """
@@ -71,7 +171,7 @@ def build_2_column_keyboard(buttons: list, single_row_button=None) -> list:
     return keyboard
 
 
-def build_zoned_admin_keyboard(lang: str, is_owner_user: bool) -> InlineKeyboardMarkup:
+async def build_zoned_admin_keyboard(lang: str, is_owner_user: bool, can_manage_admins: bool = False) -> InlineKeyboardMarkup:
     """
     Build the admin panel keyboard with 4 distinct operational zones.
     
@@ -90,10 +190,15 @@ def build_zoned_admin_keyboard(lang: str, is_owner_user: bool) -> InlineKeyboard
     
     if is_owner_user:
         zone1_buttons.append(InlineKeyboardButton("👁️ Chat monitoring", callback_data="owner_chat_monitor"))
-        zone1_buttons.append(InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins"))
         zone1_buttons.append(InlineKeyboardButton("🌱 ECO rejim", callback_data="admin_eco"))
+    if is_owner_user or can_manage_admins:
+        zone1_buttons.append(InlineKeyboardButton(get_text("manage_admins", lang), callback_data="admin_manage_admins"))
     
     zone1_buttons.append(InlineKeyboardButton("🎟️ Promokodlar", callback_data="admin_promo_codes"))
+    zone1_buttons.append(InlineKeyboardButton("💎 Tariflar va Narxlar", callback_data="admin_pricing"))
+    zone1_buttons.append(InlineKeyboardButton("💳 VentoPay", callback_data="admin_paybot"))
+    zone1_buttons.append(InlineKeyboardButton("👻 VentoGhost", callback_data="admin_ventoghost"))
+    zone1_buttons.append(InlineKeyboardButton("🚀 VentoAPI", callback_data="admin_ventoapi"))
     
     # Pair zone 1 buttons
     for i in range(0, len(zone1_buttons), 2):
@@ -108,6 +213,7 @@ def build_zoned_admin_keyboard(lang: str, is_owner_user: bool) -> InlineKeyboard
         InlineKeyboardButton("⏳ Navbatdagilar", callback_data="admin_queue"),
         InlineKeyboardButton("⚡️ Active User Tasks", callback_data="admin_active_tasks_0"),
         InlineKeyboardButton(get_text("tag_messages", lang), callback_data="admin_tag_messages"),
+        InlineKeyboardButton("📢 Reklama Tarqatish", callback_data="admin_broadcast"),
     ]
     
     for i in range(0, len(zone2_buttons), 2):
@@ -143,9 +249,70 @@ def build_zoned_admin_keyboard(lang: str, is_owner_user: bool) -> InlineKeyboard
         InlineKeyboardButton("👥 Referral", callback_data="admin_referrals"),
         InlineKeyboardButton("📢 Majburiy obuna", callback_data="admin_force_join"),
         InlineKeyboardButton("🎁 Konkurs majburiy obuna kanali", callback_data="admin_gw_force_sub"),
+        InlineKeyboardButton("📰 Yangiliklar", callback_data="admin_news"),
+        InlineKeyboardButton("📺 VentoTV", callback_data="admin_tv"),
         InlineKeyboardButton(get_text("updates", lang), callback_data="admin_updates"),
         InlineKeyboardButton("📩 Shikoyatlar", callback_data="admin_complaints"),
+        InlineKeyboardButton("🎉 Bayramlar boshqaruvi", callback_data="adm_holidays"),
+        InlineKeyboardButton("🪙 VenCoin & Sovg'alar boshqaruvi", callback_data="adm_vencoin"),
+        InlineKeyboardButton("⏰ Budilnik Akkaunti", callback_data="alarm_admin"),
+        InlineKeyboardButton("📢 Support / Log Guruh", callback_data="adm_loggroup"),
+        InlineKeyboardButton("⚖️ Jarima berish", callback_data="pen_admin"),
+        InlineKeyboardButton("📝 AI Taklif va Muammolar", callback_data="adm_ai_feedback"),
+        InlineKeyboardButton("🧠 AI Boshqaruvi", callback_data="ai_admin_panel"),
+        InlineKeyboardButton("🧮 Kalkulyator", callback_data="admin_calculator"),
     ]
+    
+    # Add alarm feature toggle button with dynamic state
+    try:
+        from database import is_alarm_feature_enabled
+        _alarm_on = await is_alarm_feature_enabled()
+        _alarm_label = "⏰ Budilnik: 🟢 Yoniq" if _alarm_on else "⏰ Budilnik: 🔴 O'chiq"
+        zone4_buttons.append(InlineKeyboardButton(_alarm_label, callback_data="alarm_feature_toggle"))
+    except Exception:
+        pass
+    
+    # Add Free Trial toggle and duration buttons
+    try:
+        from database import get_free_trial_enabled, get_free_trial_days
+        _trial_on = await get_free_trial_enabled()
+        _trial_days = await get_free_trial_days()
+        _trial_status = "🟢 Yoniq" if _trial_on else "🔴 O'chiq"
+        _trial_label = f"🎁 Free Trial: {_trial_status}"
+        _trial_days_label = f"⏳ Trial muddati: {_trial_days} kun"
+        zone4_buttons.append(InlineKeyboardButton(_trial_label, callback_data="free_trial_toggle"))
+        zone4_buttons.append(InlineKeyboardButton(_trial_days_label, callback_data="free_trial_days"))
+    except Exception:
+        pass
+    
+    # Add VentoGuard Archive button
+    try:
+        from plugins.ventoguard import get_guard_archive_chat_id
+        _archive_id = await get_guard_archive_chat_id()
+        _archive_label = f"🛡 VentoGuard Arxiv: {'✅ Sozlangan' if _archive_id else '❌ Sozlanmagan'}"
+        zone4_buttons.append(InlineKeyboardButton(_archive_label, callback_data="vg_admin_archive"))
+    except Exception:
+        pass
+    
+    # Add VentoMusic toggle button
+    try:
+        from plugins.ventomusic import get_music_enabled
+        _music_on = await get_music_enabled()
+        _music_status = "🟢 Yoniq" if _music_on else "🔴 O'chiq"
+        _music_label = f"🎵 VentoMusic: {_music_status}"
+        zone4_buttons.append(InlineKeyboardButton(_music_label, callback_data="music_toggle"))
+    except Exception:
+        pass
+    
+    # Add VentoNews toggle button
+    try:
+        from plugins.ventonews import get_news_enabled
+        _news_on = await get_news_enabled()
+        _news_status = "🟢 Yoniq" if _news_on else "🔴 O'chiq"
+        _news_label = f"📰 VentoNews: {_news_status}"
+        zone4_buttons.append(InlineKeyboardButton(_news_label, callback_data="news_toggle"))
+    except Exception:
+        pass
     
     for i in range(0, len(zone4_buttons), 2):
         if i + 1 < len(zone4_buttons):
@@ -179,7 +346,11 @@ async def admin_command_handler(client: Client, message: Message):
     )
 
     # Build zoned keyboard with 4 operational zones
-    keyboard = build_zoned_admin_keyboard(lang, is_owner(message.from_user.id))
+    _uid = message.from_user.id
+    keyboard = await build_zoned_admin_keyboard(
+        lang, is_owner(_uid),
+        can_manage_admins=is_owner(_uid) or await can_add_admin(_uid),
+    )
 
     await message.reply_text(text, reply_markup=keyboard)
 
@@ -210,7 +381,11 @@ async def admin_panel_callback(client: Client, cq: CallbackQuery):
     )
 
     # Build zoned keyboard with 4 operational zones
-    keyboard = build_zoned_admin_keyboard(lang, is_owner(cq.from_user.id))
+    _uid = cq.from_user.id
+    keyboard = await build_zoned_admin_keyboard(
+        lang, is_owner(_uid),
+        can_manage_admins=is_owner(_uid) or await can_add_admin(_uid),
+    )
 
     await cq.message.edit_text(text, reply_markup=keyboard)
     await cq.answer()
@@ -223,6 +398,2102 @@ async def ignore_click_handler(client: Client, cq: CallbackQuery):
     Prevents infinite loading wheel on zone dividers.
     """
     await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^alarm_feature_toggle$") & is_admin_callback_filter)
+async def alarm_feature_toggle_callback(client: Client, cq: CallbackQuery):
+    from database import is_alarm_feature_enabled, set_alarm_feature_enabled
+    current = await is_alarm_feature_enabled()
+    new_val = not current
+    await set_alarm_feature_enabled(new_val)
+    status = "🟢 YONIQ" if new_val else "🔴 O'CHIQ"
+    await cq.answer(f"⏰ Budilnik: {status}", show_alert=True)
+    # Refresh admin panel
+    user = await get_known_user(cq.from_user.id)
+    lang = user.get("language", "uz") if user else "uz"
+    stats = await get_admin_stats()
+    funnel = await get_user_funnel_stats()
+    text = (
+        f"**{get_text('admin_panel', lang)}**\n\n"
+        f"👥 Jami: **{funnel['total']}** ta • ✅ Tasdiqlangan: **{funnel['successful']}** ta\n"
+        f"🟡 Tasdiqlash kutilmoqda: **{funnel['middle']}** ta • 🟣 Boshlang'ich: **{funnel['beginner']}** ta\n"
+        f"{get_text('active_subs', lang)}: **{stats['active_subs']}** ta\n"
+        f"{get_text('free_users', lang)}: **{stats['free']}** ta\n"
+        f"{get_text('banned_users', lang)}: **{stats['banned']}** ta\n"
+        f"{get_text('databases', lang)}: **{stats['databases']}** ta\n\n"
+        f"{get_text('select_section', lang)}"
+    )
+    _uid = cq.from_user.id
+    keyboard = await build_zoned_admin_keyboard(
+        lang, is_owner(_uid),
+        can_manage_admins=is_owner(_uid) or await can_add_admin(_uid),
+    )
+    await cq.message.edit_text(text, reply_markup=keyboard)
+
+
+# ===================== Tariflar va Narxlar (Pricing Manager) =====================
+
+_pricing_input_states = {}  # admin_id -> {"plan": plan_key}
+
+
+async def _build_pricing_text() -> str:
+    from database import get_plan_configs
+    configs = await get_plan_configs()
+    lines = ["💎 **Tariflar va Narxlar**\n\n"]
+    lines.append("Har bir tarif uchun narx va ko'rinishini o'zgartiring:\n\n")
+    for key in ("plus", "pro", "max", "ultra", "noads"):
+        cfg = configs.get(key)
+        if not cfg:
+            continue
+        name = cfg.get("name", key.title())
+        days_label = cfg.get("days_label", "")
+        stars = int(cfg.get("stars", 0))
+        enabled = cfg.get("enabled", True)
+        status = "🟢 Faol" if enabled else "🔴 O'chiq"
+        lines.append(f"**{name}** ({days_label})\n")
+        lines.append(f"  💰 Narx: {stars} ⭐\n")
+        lines.append(f"  📊 Holat: {status}\n\n")
+    lines.append("Tahrirlash uchun pastdagi tugmalardan foydalaning.")
+    return "".join(lines)
+
+
+async def _build_pricing_keyboard() -> InlineKeyboardMarkup:
+    from database import get_plan_configs
+    configs = await get_plan_configs()
+    rows = []
+    for key in ("plus", "pro", "max", "ultra", "noads"):
+        cfg = configs.get(key)
+        if not cfg:
+            continue
+        name = cfg.get("name", key.title())
+        enabled = cfg.get("enabled", True)
+        toggle_label = "🔴 O'chirish" if enabled else "🟢 Yoqish"
+        rows.append([
+            InlineKeyboardButton(f"💰 {name} narx", callback_data=f"admin_pricing_edit_{key}"),
+            InlineKeyboardButton(toggle_label, callback_data=f"admin_pricing_toggle_{key}"),
+        ])
+    rows.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    return InlineKeyboardMarkup(rows)
+
+
+@Client.on_callback_query(filters.regex("^admin_pricing$"))
+async def admin_pricing_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_pricing(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    text = await _build_pricing_text()
+    kb = await _build_pricing_keyboard()
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^admin_pricing_edit_(plus|pro|max|ultra|noads)$"))
+async def admin_pricing_edit_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_pricing(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    plan_key = cq.matches[0].group(1)
+    _pricing_input_states[cq.from_user.id] = {"plan": plan_key}
+    from database import get_plan_config
+    cfg = await get_plan_config(plan_key)
+    name = cfg.get("name", plan_key.title()) if cfg else plan_key.title()
+    current_stars = int(cfg.get("stars", 0)) if cfg else 0
+    await cq.message.edit_text(
+        f"💰 **{name}** tarifining yangi narxini kiriting:\n\n"
+        f"Joriy narx: {current_stars} ⭐\n\n"
+        f"Yangi narxni faqat raqam ko'rinishida yozing (masalan: 150):",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="admin_pricing")]]),
+        parse_mode=ParseMode.HTML,
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^admin_pricing_toggle_(plus|pro|max|ultra|noads)$"))
+async def admin_pricing_toggle_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_pricing(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    plan_key = cq.matches[0].group(1)
+    from database import get_plan_config, update_plan_config
+    cfg = await get_plan_config(plan_key)
+    if not cfg:
+        await cq.answer("❌ Tarif topilmadi!", show_alert=True)
+        return
+    current_enabled = cfg.get("enabled", True)
+    new_enabled = not current_enabled
+    await update_plan_config(plan_key, enabled=new_enabled)
+    status = "🟢 Faol" if new_enabled else "🔴 O'chiq"
+    await cq.answer(f"{cfg.get('name', plan_key)}: {status}", show_alert=True)
+    # Refresh the pricing screen
+    text = await _build_pricing_text()
+    kb = await _build_pricing_keyboard()
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.HTML)
+
+
+@Client.on_message(filters.private & filters.text & ~filters.bot)
+async def admin_pricing_input_handler(client: Client, message: Message):
+    uid = message.from_user.id
+    if uid not in _pricing_input_states:
+        return
+    state = _pricing_input_states.pop(uid)
+    plan_key = state.get("plan")
+    if not plan_key:
+        return
+    text = message.text.strip()
+    try:
+        new_stars = int(text)
+        if new_stars < 1:
+            raise ValueError
+    except ValueError:
+        await message.reply_text("❌ Noto'g'ri format! Faqat musbat raqam kiriting.")
+        return
+    from database import update_plan_config, get_plan_config
+    await update_plan_config(plan_key, stars=new_stars)
+    cfg = await get_plan_config(plan_key)
+    name = cfg.get("name", plan_key.title()) if cfg else plan_key.title()
+    await message.reply_text(
+        f"✅ **{name}** tarifining narxi yangilandi: {new_stars} ⭐",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("💎 Tariflar", callback_data="admin_pricing")]]),
+        parse_mode=ParseMode.HTML,
+    )
+
+
+# ===================== VentoGhost Management =====================
+
+_ventoghost_states = {}
+_vg_helper_flow = {}
+
+
+def _vg_ghost_dir():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / "VentoGhost"
+
+
+def _vg_helper_session_path():
+    return _vg_ghost_dir() / "data" / "sessions" / "ghost_helper"
+
+
+def _vg_helper_session_exists():
+    ghost_dir = _vg_ghost_dir()
+    candidates = [
+        ghost_dir / "data" / "sessions" / "ghost_helper.session",
+        ghost_dir / "ghost_helper.session",
+    ]
+    return any(p.exists() for p in candidates)
+
+
+def _vg_helper_db_read():
+    import sqlite3
+    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    if not ghost_db.exists():
+        return None
+    try:
+        conn = sqlite3.connect(str(ghost_db))
+        cur = conn.execute("SELECT phone, session_file, is_linked FROM helper_account WHERE id = 1")
+        row = cur.fetchone()
+        conn.close()
+        return row
+    except Exception as e:
+        logger.error(f"Error reading VentoGhost helper_account: {e}")
+        return None
+
+
+def _vg_helper_db_set_linked(phone, session_file):
+    import sqlite3
+    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    try:
+        ghost_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(ghost_db))
+        conn.execute("CREATE TABLE IF NOT EXISTS helper_account (id INTEGER PRIMARY KEY CHECK (id = 1), phone TEXT, session_file TEXT, is_linked INTEGER)")
+        conn.execute("INSERT OR REPLACE INTO helper_account (id, phone, session_file, is_linked) VALUES (1, ?, ?, 1)", (phone, session_file))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        logger.error(f"Error writing VentoGhost helper_account: {e}")
+
+
+def _vg_helper_db_unlink():
+    import sqlite3
+    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    if not ghost_db.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(ghost_db))
+        conn.execute("UPDATE helper_account SET is_linked = 0 WHERE id = 1")
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        logger.error(f"Error unlinking VentoGhost helper_account: {e}")
+
+
+async def _vg_helper_cleanup(uid):
+    flow = _vg_helper_flow.pop(uid, None)
+    if flow and flow.get("client"):
+        try:
+            await flow["client"].disconnect()
+        except Exception:
+            pass
+
+
+async def _vg_helper_finish(flow_client, message, phone):
+    try:
+        me = await flow_client.get_me()
+    except Exception:
+        me = None
+    try:
+        await flow_client.disconnect()
+    except Exception:
+        pass
+    try:
+        storage = getattr(flow_client, "storage", None)
+        if storage is not None and hasattr(storage, "close"):
+            storage.close()
+    except Exception:
+        pass
+    _vg_helper_db_set_linked(phone, str(_vg_helper_session_path()))
+    ghost_started, ghost_msg = restart_ventoghost()
+    name = getattr(me, "first_name", "") or ""
+    username = getattr(me, "username", "") or ""
+    detail = f"@{username}" if username else name
+    reply_text = f"✅ Helper akkaunt muvaffaqiyatli ulandi va tekshirildi!\n\n📱 `{phone}`"
+    if detail:
+        reply_text += f"\n👤 {detail}"
+    if ghost_started:
+        reply_text += f"\n\n✅ {ghost_msg}"
+    else:
+        reply_text += f"\n\n⚠️ {ghost_msg}"
+    await message.reply_text(
+        reply_text,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]])
+    )
+
+
+@Client.on_callback_query(filters.regex("^admin_ventoghost$"))
+async def admin_ventoghost_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    
+    text = "👻 **VentoGhost Boshqaruvi**\n\nQuyidagi bo'limni tanlang:"
+    keyboard = [
+        [InlineKeyboardButton("🔑 Token sozlamasi", callback_data="vg_token_menu")],
+        [InlineKeyboardButton("👤 Helper akkaunt", callback_data="vg_helper_menu")],
+        [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")],
+    ]
+    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+    await cq.answer()
+
+
+async def _vg_token_view(client: Client, cq: CallbackQuery):
+    from database import get_bot_setting
+    from config import VENTOGHOST_URL
+    
+    token = await get_bot_setting("ventoghost_bot_token")
+    masked_token = f"{token[:8]}••••••••••{token[-4:]}" if token else "❌ Sozlanmagan"
+    
+    text = "🔑 **VentoGhost Token sozlamasi**\n\n"
+    if VENTOGHOST_URL:
+        text += f"🔗 URL: `{VENTOGHOST_URL}`\n\n"
+    else:
+        text += "⚠️ URL sozlanmagan!\n\n"
+    
+    text += f"🔑 Bot Token: `{masked_token}`\n\n"
+    text += "VentoGhost - anonim ko'rish bot."
+    
+    keyboard = []
+    if token:
+        keyboard.append([InlineKeyboardButton("🔄 Tokenni o'zgartirish", callback_data="vg_set_token")])
+        keyboard.append([InlineKeyboardButton("🗑 Tokenni o'chirish", callback_data="vg_delete_token")])
+    else:
+        keyboard.append([InlineKeyboardButton("🔑 Tokenni ulash", callback_data="vg_set_token")])
+    keyboard.append([InlineKeyboardButton("⬅️ Orqaga", callback_data="admin_ventoghost")])
+    
+    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+@Client.on_callback_query(filters.regex("^vg_token_menu$"))
+async def vg_token_menu_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    await _vg_token_view(client, cq)
+    await cq.answer()
+
+
+async def _vg_helper_menu_view(client: Client, cq: CallbackQuery):
+    session_exists = _vg_helper_session_exists()
+    row = _vg_helper_db_read()
+    phone = row[0] if row else None
+    is_linked = bool(row and row[2])
+    active = session_exists and is_linked
+    
+    text = "👤 **Helper akkaunt**\n\n"
+    if active:
+        text += f"🟢 Ulangan\n📱 `{phone}`\n\nBu akkaunt VentoGhost tomonidan stories/postlarni ko'rish uchun ishlatiladi."
+    else:
+        text += "🔴 Ulanmagan\n\nHelper akkaunt ulang — Telegram akkauntingiz bilan kirish kodingizni yuboring."
+    
+    keyboard = [
+        [InlineKeyboardButton("🔌 Uzish (Logout)", callback_data="vg_helper_unlink")] if active else [InlineKeyboardButton("📲 Akkaunt ulash", callback_data="vg_helper_link")],
+        [InlineKeyboardButton("⬅️ Orqaga", callback_data="admin_ventoghost")],
+    ]
+    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+@Client.on_callback_query(filters.regex("^vg_helper_menu$"))
+async def vg_helper_menu_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    await _vg_helper_menu_view(client, cq)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vg_helper_link$"))
+async def vg_helper_link_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    _ventoghost_states[cq.from_user.id] = "vg_helper_phone"
+    await cq.message.edit_text(
+        "📱 **Helper akkaunt ulash**\n\nTelefon raqamingizni yuboring (masalan: `+998901234567`).\n\nTelegram ilovasiga tasdiqlash kodi yuboriladi.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_helper_menu")]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vg_helper_unlink$"))
+async def vg_helper_unlink_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    from pathlib import Path
+    ghost_dir = _vg_ghost_dir()
+    removed = False
+    for base in (ghost_dir / "data" / "sessions", ghost_dir):
+        for suffix in (".session", ".session-journal", ".session-wal", ".session-shm"):
+            p = base / f"ghost_helper{suffix}"
+            try:
+                if p.exists():
+                    p.unlink()
+                    removed = True
+            except Exception as e:
+                logger.error(f"Failed to remove {p}: {e}")
+    _vg_helper_db_unlink()
+    ghost_started, ghost_msg = restart_ventoghost()
+    text = "✅ Helper akkaunt uzildi." if removed else "ℹ️ Helper session fayli topilmadi, lekin holat tozalandi."
+    if ghost_started:
+        text += f"\n\n✅ {ghost_msg}"
+    else:
+        text += f"\n\n⚠️ {ghost_msg}"
+    await cq.answer("✅ Helper uzildi.")
+    await cq.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_helper_menu")]])
+    )
+
+
+@Client.on_callback_query(filters.regex("^vg_set_token$"))
+async def vg_set_token_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    _ventoghost_states[cq.from_user.id] = "waiting_token"
+    await cq.message.edit_text(
+        "🔑 **VentoGhost Bot Token**\n\nBotFather'dan olingan tokenni yuboring:\n\nFormat: `1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ`",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="admin_ventoghost")]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vg_delete_token$"))
+async def vg_delete_token_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoghost(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    from database import set_bot_setting
+    await set_bot_setting("ventoghost_bot_token", "")
+    await cq.answer("✅ Token o'chirildi.")
+    await _vg_token_view(client, cq)
+
+
+# ===================== VentoAPI Management =====================
+
+_ventoapi_states = {}
+
+@Client.on_callback_query(filters.regex("^admin_ventoapi$"))
+async def admin_ventoapi_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoapi(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    
+    from database import get_bot_setting, set_bot_setting
+    from config import VENTOAPI_URL
+    
+    token = await get_bot_setting("ventoapi_bot_token")
+    masked_token = f"{token[:8]}••••••••••{token[-4:]}" if token else "❌ Sozlanmagan"
+    
+    text = "🚀 **VentoAPI Boshqaruvi**\n\n"
+    if VENTOAPI_URL:
+        text += f"🔗 URL: `{VENTOAPI_URL}`\n\n"
+    else:
+        text += "⚠️ URL sozlanmagan!\n\n"
+    
+    text += f"🔑 Bot Token: `{masked_token}`\n\n"
+    text += "VentoAPI - dasturchilar portali (AI Gateway + Ghost API)."
+    
+    keyboard = []
+    if token:
+        keyboard.append([InlineKeyboardButton("🔄 Tokenni o'zgartirish", callback_data="vapi_set_token")])
+        keyboard.append([InlineKeyboardButton("🗑 Tokenni o'chirish", callback_data="vapi_delete_token")])
+    else:
+        keyboard.append([InlineKeyboardButton("🔑 Tokenni ulash", callback_data="vapi_set_token")])
+    keyboard.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    
+    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vapi_set_token$"))
+async def vapi_set_token_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoapi(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    _ventoapi_states[cq.from_user.id] = "waiting_token"
+    await cq.message.edit_text(
+        "🔑 **VentoAPI Bot Token**\n\nBotFather'dan olingan tokenni yuboring:\n\nFormat: `1234567890:ABCdefGHIjklMNOpqrSTUvwxYZ`",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="admin_ventoapi")]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vapi_delete_token$"))
+async def vapi_delete_token_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_ventoapi(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    from database import set_bot_setting
+    await set_bot_setting("ventoapi_bot_token", "")
+    await cq.answer("✅ Token o'chirildi.")
+    await admin_ventoapi_callback(client, cq)
+
+
+@Client.on_message(filters.private & filters.text & ~filters.bot, group=-15)
+async def vento_subsystem_input_handler(client: Client, message: Message):
+    uid = message.from_user.id
+    vg_state = _ventoghost_states.get(uid)
+    vapi_state = _ventoapi_states.get(uid)
+    
+    if vg_state == "waiting_token":
+        text = message.text.strip()
+        if not text.startswith(("1", "2", "3", "4", "5", "6", "7", "8", "9")) or ":" not in text:
+            await message.reply_text("❌ Noto'g'ri token format!")
+            await message.stop_propagation()
+            return
+        
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=10) as http_client:
+                response = await http_client.get(f"https://api.telegram.org/bot{text}/getMe")
+                data = response.json()
+                if not data.get("ok"):
+                    await message.reply_text(f"❌ Noto'g'ri token: {data.get('description', 'Unknown error')}")
+                    await message.stop_propagation()
+                    return
+                bot_info = data["result"]
+                username = bot_info.get("username", "")
+                
+                from database import set_bot_setting
+                await set_bot_setting("ventoghost_bot_token", text)
+                
+                from pathlib import Path
+                ghost_env_path = Path(__file__).resolve().parents[2] / "VentoGhost" / ".env"
+                try:
+                    ghost_env_path.parent.mkdir(parents=True, exist_ok=True)
+                    if ghost_env_path.exists():
+                        lines = ghost_env_path.read_text().splitlines()
+                    else:
+                        lines = []
+                    with open(ghost_env_path, "w") as f:
+                        token_updated = False
+                        for line in lines:
+                            if line.startswith("GHOST_BOT_TOKEN="):
+                                f.write(f"GHOST_BOT_TOKEN={text}\n")
+                                token_updated = True
+                            elif line.startswith("BOT_TOKEN="):
+                                f.write(f"BOT_TOKEN={text}\n")
+                                token_updated = True
+                            else:
+                                f.write(line + "\n")
+                        if not token_updated:
+                            f.write(f"GHOST_BOT_TOKEN={text}\n")
+                except Exception as e:
+                    logger.error(f"Error syncing token to VentoGhost .env: {e}")
+                
+                _ventoghost_states.pop(uid, None)
+                
+                # Restart VentoGhost
+                ghost_started, ghost_msg = restart_ventoghost()
+                
+                masked = f"{text[:8]}••••••••••{text[-4:]}"
+                reply_text = f"✅ Token saqlandi!\n\n🤖 Bot: @{username}\n🔑 Token: `{masked}`"
+                if ghost_started:
+                    reply_text += f"\n\n✅ {ghost_msg}"
+                else:
+                    reply_text += f"\n\n⚠️ {ghost_msg}"
+                
+                await message.reply_text(
+                    reply_text,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]])
+                )
+        except Exception as e:
+            await message.reply_text(f"❌ Noto'g'ri token: {e}")
+        
+        await message.stop_propagation()
+    
+    elif vg_state == "vg_helper_phone":
+        phone = message.text.strip().replace(" ", "")
+        if not (phone.startswith("+") and phone[1:].isdigit()):
+            await message.reply_text("❌ Noto'g'ri telefon raqami! Masalan: `+998901234567`")
+            await message.stop_propagation()
+            return
+        sessions_dir = _vg_helper_session_path().parent
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        temp_helper = Client(str(_vg_helper_session_path()), api_id=config.API_ID, api_hash=config.API_HASH)
+        try:
+            await temp_helper.connect()
+            sent = await temp_helper.send_code(phone)
+        except Exception as e:
+            try:
+                await temp_helper.disconnect()
+            except Exception:
+                pass
+            await message.reply_text(f"❌ Kod yuborilmadi: {e}")
+            _ventoghost_states.pop(uid, None)
+            await message.stop_propagation()
+            return
+        _vg_helper_flow[uid] = {"client": temp_helper, "phone": phone, "phone_code_hash": sent.phone_code_hash}
+        _ventoghost_states[uid] = "vg_helper_otp"
+        await message.reply_text("🔐 Telegram ilovasiga yuborilgan tasdiqlash kodini kiriting (masalan: `1 2 3 4 5`):")
+        await message.stop_propagation()
+    
+    elif vg_state == "vg_helper_otp":
+        flow = _vg_helper_flow.get(uid)
+        if not flow:
+            _ventoghost_states.pop(uid, None)
+            await message.reply_text("❌ Sessiya muddati tugagan. Qaytadan urinib ko'ring.")
+            await message.stop_propagation()
+            return
+        code = message.text.strip().replace(" ", "")
+        try:
+            await flow["client"].sign_in(flow["phone"], flow["phone_code_hash"], code)
+        except SessionPasswordNeeded:
+            _ventoghost_states[uid] = "vg_helper_2fa"
+            await message.reply_text("🔐 2FA (cloud) parolini kiriting:")
+            await message.stop_propagation()
+            return
+        except Exception as e:
+            await _vg_helper_cleanup(uid)
+            _ventoghost_states.pop(uid, None)
+            await message.reply_text(f"❌ Kod xato yoki xatolik: {e}")
+            await message.stop_propagation()
+            return
+        await _vg_helper_finish(flow["client"], message, flow["phone"])
+        await _vg_helper_cleanup(uid)
+        _ventoghost_states.pop(uid, None)
+        await message.stop_propagation()
+    
+    elif vg_state == "vg_helper_2fa":
+        flow = _vg_helper_flow.get(uid)
+        if not flow:
+            _ventoghost_states.pop(uid, None)
+            await message.reply_text("❌ Sessiya muddati tugagan. Qaytadan urinib ko'ring.")
+            await message.stop_propagation()
+            return
+        try:
+            await flow["client"].check_password(message.text.strip())
+        except Exception as e:
+            await message.reply_text(f"❌ Parol xato: {e}\nQaytadan kiriting:")
+            await message.stop_propagation()
+            return
+        await _vg_helper_finish(flow["client"], message, flow["phone"])
+        await _vg_helper_cleanup(uid)
+        _ventoghost_states.pop(uid, None)
+        await message.stop_propagation()
+    
+    elif vapi_state == "waiting_token":
+        text = message.text.strip()
+        if not text.startswith(("1", "2", "3", "4", "5", "6", "7", "8", "9")) or ":" not in text:
+            await message.reply_text("❌ Noto'g'ri token format!")
+            await message.stop_propagation()
+            return
+        
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=10) as http_client:
+                response = await http_client.get(f"https://api.telegram.org/bot{text}/getMe")
+                data = response.json()
+                if not data.get("ok"):
+                    await message.reply_text(f"❌ Noto'g'ri token: {data.get('description', 'Unknown error')}")
+                    await message.stop_propagation()
+                    return
+                bot_info = data["result"]
+                username = bot_info.get("username", "")
+                
+                from database import set_bot_setting
+                await set_bot_setting("ventoapi_bot_token", text)
+                
+                from pathlib import Path
+                ventoapi_env_path = Path(__file__).resolve().parents[2] / "VentoAPI" / ".env"
+                try:
+                    ventoapi_env_path.parent.mkdir(parents=True, exist_ok=True)
+                    if ventoapi_env_path.exists():
+                        lines = ventoapi_env_path.read_text().splitlines()
+                    else:
+                        lines = []
+                    with open(ventoapi_env_path, "w") as f:
+                        token_updated = False
+                        for line in lines:
+                            if line.startswith("API_BOT_TOKEN="):
+                                f.write(f"API_BOT_TOKEN={text}\n")
+                                token_updated = True
+                            elif line.startswith("BOT_TOKEN="):
+                                f.write(f"BOT_TOKEN={text}\n")
+                                token_updated = True
+                            else:
+                                f.write(line + "\n")
+                        if not token_updated:
+                            f.write(f"API_BOT_TOKEN={text}\n")
+                except Exception as e:
+                    logger.error(f"Error syncing token to VentoAPI .env: {e}")
+                
+                _ventoapi_states.pop(uid, None)
+                
+                # Restart VentoAPI
+                api_started, api_msg = restart_ventoapi()
+                
+                masked = f"{text[:8]}••••••••••{text[-4:]}"
+                reply_text = f"✅ Token saqlandi!\n\n🤖 Bot: @{username}\n🔑 Token: `{masked}`"
+                if api_started:
+                    reply_text += f"\n\n✅ {api_msg}"
+                else:
+                    reply_text += f"\n\n⚠️ {api_msg}"
+                
+                await message.reply_text(
+                    reply_text,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]])
+                )
+        except Exception as e:
+            await message.reply_text(f"❌ Noto'g'ri token: {e}")
+        
+        await message.stop_propagation()
+
+
+# ===================== Broadcast & Group Ad Manager =====================
+
+_broadcast_states = {}  # admin_id -> broadcast state dict
+_broadcast_tasks = {}   # task_id -> asyncio.Task
+_broadcast_controls = {}  # task_id -> {"pause": bool, "stop": bool}
+
+
+async def _get_broadcast_targets(mode: str):
+    """Get target list based on broadcast mode."""
+    targets = []
+    if mode in ("users", "both"):
+        user_ids = await get_all_registered_user_ids()
+        user_ids = [u for u in user_ids if not is_admin(u)]
+        targets.extend([("user", u) for u in user_ids])
+    if mode in ("groups", "both"):
+        groups = await get_all_bot_groups(active_only=True)
+        targets.extend([("group", g["chat_id"]) for g in groups])
+    return targets
+
+
+async def _build_broadcast_preflight(mode: str) -> str:
+    """Build pre-flight summary text."""
+    lines = ["📢 **Reklama Tarqatish — Pre-Flight Summary**\n"]
+
+    if mode in ("users", "both"):
+        user_stats = await get_broadcast_user_stats()
+        lines.append("👤 **Foydalanuvchilar:**")
+        lines.append(f"  • Jami: {user_stats['total_users']} ta")
+        lines.append(f"  • Faol (bloklamagan): {user_stats['active_users']} ta")
+        lines.append(f"  • Bloklagan: {user_stats['blocked_users']} ta\n")
+
+    if mode in ("groups", "both"):
+        group_stats = await get_broadcast_group_stats()
+        lines.append("👥 **Guruhlar:**")
+        lines.append(f"  • Jami guruhlar: {group_stats['total_groups']} ta")
+        lines.append(f"  • Yozish mumkin: {group_stats['writable_groups']} ta")
+        lines.append(f"  • Cheklangan: {group_stats['restricted_groups']} ta")
+        lines.append(f"  • Jami a'zolar: {group_stats['total_members']} nafar\n")
+
+    targets = await _get_broadcast_targets(mode)
+    lines.append(f"🎯 **Jami nishonlar:** {len(targets)} ta")
+    lines.append("\nQuyidagi xabaringizni yuboring (matn, rasm, video, GIF, ovoz, sticker, Premium emoji, inline tugmalar yoki forward qilingan xabar):")
+
+    return "\n".join(lines)
+
+
+@Client.on_callback_query(filters.regex("^admin_broadcast$"))
+async def admin_broadcast_callback(client: Client, cq: CallbackQuery):
+    """Show broadcast mode selection."""
+    if not await can_manage_broadcast(cq.from_user.id):
+        await cq.answer("❌ Sizda Reklama Tarqatish huquqi yo'q!", show_alert=True)
+        return
+
+    text = (
+        "📢 **Reklama Tarqatish**\n\n"
+        "Qaysi nishonga reklama tarqatmoqchisiz?\n\n"
+        "👤 **Foydalanuvchilar** — faqat DM xabarlar\n"
+        "👥 **Guruhlar** — faqat bot turgan guruhlar\n"
+        "🌐 **Ikkalasi** — DM va guruhlar"
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 Foydalanuvchilar", callback_data="broadcast_mode_users")],
+        [InlineKeyboardButton("👥 Guruhlar", callback_data="broadcast_mode_groups")],
+        [InlineKeyboardButton("🌐 Ikkalasi", callback_data="broadcast_mode_both")],
+        [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")],
+    ])
+
+    await cq.message.edit_text(text, reply_markup=keyboard)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^broadcast_mode_(users|groups|both)$"))
+async def broadcast_mode_callback(client: Client, cq: CallbackQuery):
+    """Handle broadcast mode selection and show pre-flight summary."""
+    if not await can_broadcast(cq.from_user.id):
+        await cq.answer("❌ Sizda bu amallni bajarish uchun Broadcast huquqi yo'q!", show_alert=True)
+        return
+
+    mode = cq.matches[0].group(1)
+    admin_id = cq.from_user.id
+
+    # Store mode in state
+    _broadcast_states[admin_id] = {"mode": mode, "step": "waiting_message"}
+
+    # Build pre-flight summary
+    preflight_text = await _build_broadcast_preflight(mode)
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("❌ Bekor qilish", callback_data="broadcast_cancel")],
+    ])
+
+    await cq.message.edit_text(preflight_text, reply_markup=keyboard)
+    await cq.answer()
+
+
+@Client.on_message(filters.private & ~filters.command(["start"]))
+async def broadcast_message_handler(client: Client, message: Message):
+    """Handle admin's broadcast message input."""
+    admin_id = message.from_user.id
+    state = _broadcast_states.get(admin_id)
+
+    if not state or state.get("step") != "waiting_message":
+        return
+
+    if not await can_broadcast(admin_id):
+        await message.reply_text("❌ Sizda bu amallni bajarish uchun Broadcast huquqi yo'q!")
+        _broadcast_states.pop(admin_id, None)
+        return
+
+    # Store the message for broadcasting
+    state["source_msg_id"] = message.id
+    state["chat_id"] = message.chat.id
+    state["step"] = "confirm"
+
+    # Show preview confirmation
+    mode = state.get("mode", "users")
+    mode_label = {"users": "👤 Foydalanuvchilar", "groups": "👥 Guruhlar", "both": "🌐 Ikkalasi"}.get(mode, mode)
+
+    preview_text = (
+        f"📢 **Broadcastni tasdiqlash**\n\n"
+        f"🎯 **Nishon:** {mode_label}\n\n"
+        f"📝 **Xabar:**\n"
+        f"(Yuborilgan xabar preview)\n\n"
+        f"Qaysi usulda yuborilsin?"
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📋 Copy (Premium emoji & media)", callback_data="broadcast_copy")],
+        [InlineKeyboardButton("↪️ Forward", callback_data="broadcast_forward")],
+        [InlineKeyboardButton("🚀 Boshlash", callback_data="broadcast_start")],
+        [InlineKeyboardButton("❌ Bekor qilish", callback_data="broadcast_cancel")],
+    ])
+
+    await message.reply_text(preview_text, reply_markup=keyboard)
+
+
+@Client.on_callback_query(filters.regex(r"^broadcast_(copy|forward)$"))
+async def broadcast_method_callback(client: Client, cq: CallbackQuery):
+    """Handle copy vs forward method selection."""
+    admin_id = cq.from_user.id
+    state = _broadcast_states.get(admin_id)
+
+    if not state or state.get("step") != "confirm":
+        await cq.answer("❌ Broadcast holati topilmadi!", show_alert=True)
+        return
+
+    method = cq.matches[0].group(1)
+    state["method"] = method
+
+    # Update the confirmation message to show selected method
+    mode = state.get("mode", "users")
+    mode_label = {"users": "👤 Foydalanuvchilar", "groups": "👥 Guruhlar", "both": "🌐 Ikkalasi"}.get(mode, mode)
+    method_label = "📋 Copy" if method == "copy" else "↪️ Forward"
+
+    preview_text = (
+        f"📢 **Broadcastni tasdiqlash**\n\n"
+        f"🎯 **Nishon:** {mode_label}\n"
+        f"📤 **Usul:** {method_label}\n\n"
+        f"🚀 Boshlash uchun tugmani bosing:"
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🚀 Boshlash", callback_data="broadcast_start")],
+        [InlineKeyboardButton("❌ Bekor qilish", callback_data="broadcast_cancel")],
+    ])
+
+    await cq.message.edit_text(preview_text, reply_markup=keyboard)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^broadcast_start$"))
+async def broadcast_start_callback(client: Client, cq: CallbackQuery):
+    """Start the broadcast."""
+    admin_id = cq.from_user.id
+    state = _broadcast_states.get(admin_id)
+
+    if not state or state.get("step") != "confirm":
+        await cq.answer("❌ Broadcast holati topilmadi!", show_alert=True)
+        return
+
+    if not await can_broadcast(admin_id):
+        await cq.answer("❌ Sizda bu amallni bajarish uchun Broadcast huquqi yo'q!", show_alert=True)
+        return
+
+    mode = state.get("mode", "users")
+    method = state.get("method", "copy")
+    source_msg_id = state.get("source_msg_id")
+    chat_id = state.get("chat_id")
+
+    if not source_msg_id or not chat_id:
+        await cq.answer("❌ Xabar topilmadi!", show_alert=True)
+        return
+
+    # Get targets
+    targets = await _get_broadcast_targets(mode)
+    if not targets:
+        await cq.answer("❌ Nishonlar topilmadi!", show_alert=True)
+        return
+
+    # Create task ID and control flags (use timestamp as ID for callback compatibility)
+    task_id = str(int(time.time() * 1000))
+    _broadcast_controls[task_id] = {"pause": False, "stop": False}
+
+    # Start broadcast task
+    task = asyncio.create_task(
+        _run_broadcast(client, admin_id, task_id, targets, source_msg_id, chat_id, method, cq.message)
+    )
+    _broadcast_tasks[task_id] = task
+
+    await cq.answer("📢 Broadcast boshlandi!")
+
+
+@Client.on_callback_query(filters.regex("^broadcast_cancel$"))
+async def broadcast_cancel_callback(client: Client, cq: CallbackQuery):
+    """Cancel broadcast."""
+    admin_id = cq.from_user.id
+    _broadcast_states.pop(admin_id, None)
+
+    try:
+        await cq.message.edit_text("❌ Broadcast bekor qilindi.")
+    except Exception:
+        pass
+    await cq.answer("Bekor qilindi!")
+
+
+@Client.on_callback_query(filters.regex(r"^broadcast_pause_(\d+)$"))
+async def broadcast_pause_callback(client: Client, cq: CallbackQuery):
+    """Pause/resume broadcast."""
+    task_id = cq.matches[0].group(1)
+    controls = _broadcast_controls.get(task_id)
+
+    if not controls:
+        await cq.answer("❌ Broadcast topilmadi!", show_alert=True)
+        return
+
+    controls["pause"] = not controls["pause"]
+    status = "⏸ Pauza" if controls["pause"] else "▶️ Davom etmoqda"
+    await cq.answer(f"{status}", show_alert=False)
+
+
+@Client.on_callback_query(filters.regex(r"^broadcast_stop_(\d+)$"))
+async def broadcast_stop_callback(client: Client, cq: CallbackQuery):
+    """Stop broadcast."""
+    task_id = cq.matches[0].group(1)
+    controls = _broadcast_controls.get(task_id)
+
+    if not controls:
+        await cq.answer("❌ Broadcast topilmadi!", show_alert=True)
+        return
+
+    controls["stop"] = True
+    await cq.answer("⏹ To'xtatish so'raldi...", show_alert=False)
+
+
+async def _run_broadcast(client, admin_id, task_id, targets, source_msg_id, chat_id, method, status_msg):
+    """Run the broadcast task with progress tracking."""
+    controls = _broadcast_controls.get(task_id, {})
+    sent = 0
+    failed = 0
+    blocked = 0
+    start_time = time.time()
+
+    total = len(targets)
+
+    async def _edit_status():
+        try:
+            progress = int((sent + failed + blocked) / total * 100) if total > 0 else 0
+            bar_length = 10
+            filled = int(bar_length * progress / 100)
+            bar = "█" * filled + "░" * (bar_length - filled)
+
+            pause_btn = "▶️ Davom ettirish" if controls.get("pause") else "⏸ Pauza"
+            pause_cb = f"broadcast_pause_{task_id}"
+
+            text = (
+                f"📢 **Broadcast davom etmoqda...**\n\n"
+                f"[{bar}] {progress}%\n"
+                f"✅ Yetkazildi: {sent}\n"
+                f"❌ Xato: {failed}\n"
+                f"🚫 Bloklagan: {blocked}\n"
+                f"📊 Jami: {total}"
+            )
+
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton(pause_btn, callback_data=pause_cb)],
+                [InlineKeyboardButton("⏹ Tugatish", callback_data=f"broadcast_stop_{task_id}")],
+            ])
+
+            await status_msg.edit_text(text, reply_markup=keyboard)
+        except Exception:
+            pass
+
+    # Initial status
+    await _edit_status()
+
+    for i, (target_type, target_id) in enumerate(targets, 1):
+        # Check stop flag
+        if controls.get("stop"):
+            break
+
+        # Check pause flag
+        while controls.get("pause") and not controls.get("stop"):
+            await asyncio.sleep(0.5)
+
+        if controls.get("stop"):
+            break
+
+        try:
+            if method == "copy":
+                await client.copy_message(
+                    chat_id=target_id,
+                    from_chat_id=chat_id,
+                    message_id=source_msg_id
+                )
+            else:  # forward
+                await client.forward_message(
+                    chat_id=target_id,
+                    from_chat_id=chat_id,
+                    message_id=source_msg_id
+                )
+            sent += 1
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 2)
+            try:
+                if method == "copy":
+                    await client.copy_message(
+                        chat_id=target_id,
+                        from_chat_id=chat_id,
+                        message_id=source_msg_id
+                    )
+                else:
+                    await client.forward_message(
+                        chat_id=target_id,
+                        from_chat_id=chat_id,
+                        message_id=source_msg_id
+                    )
+                sent += 1
+            except Exception:
+                failed += 1
+        except Exception as e:
+            err = str(e).lower()
+            if "blocked" in err or "user is deactivated" in err or "chat not found" in err:
+                blocked += 1
+                # Mark user as blocked if it's a user target
+                if target_type == "user":
+                    try:
+                        await mark_user_blocked(target_id)
+                    except Exception:
+                        pass
+            else:
+                failed += 1
+
+        # Update status every 10 items or at the end
+        if i % 10 == 0 or i == total:
+            await _edit_status()
+
+        # Throttle to avoid flood
+        await asyncio.sleep(0.1)
+
+    # Final report
+    elapsed = time.time() - start_time
+    elapsed_str = f"{int(elapsed // 60)} daqiqa {int(elapsed % 60)} soniya"
+
+    final_text = (
+        f"✅ **Broadcast yakunlandi!**\n\n"
+        f"✅ Yetkazildi: **{sent}** ta\n"
+        f"❌ Xato: **{failed}** ta\n"
+        f"🚫 Bloklagan: **{blocked}** ta\n"
+        f"📊 Jami: **{total}** ta\n"
+        f"⏱ Sarflangan vaqt: **{elapsed_str}**"
+    )
+
+    try:
+        await status_msg.edit_text(final_text)
+    except Exception:
+        pass
+
+    # Cleanup
+    _broadcast_controls.pop(task_id, None)
+    _broadcast_tasks.pop(task_id, None)
+    _broadcast_states.pop(admin_id, None)
+
+
+# ===================== VentoPay Admin Monitoring =====================
+
+@Client.on_callback_query(filters.regex("^admin_paybot$") & is_admin_callback_filter)
+async def admin_paybot_callback(client: Client, cq: CallbackQuery):
+    """Show VentoPay admin monitoring panel."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Sizda VentoPay boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import get_paybot_status, get_paybot_transactions_page
+        status = await get_paybot_status()
+        stats = status.get("stats", {})
+
+        # Build status text
+        running_status = "🟢 Ishlayapti" if status.get("running") else "🔴 O'chiq"
+        username = status.get("username") or "N/A"
+
+        token_status = "✅ O'rnatilgan" if status.get('token_set') else "❌ O'rnatilmagan"
+
+        # Safe stats extraction with None handling
+        inflows = stats.get('inflows') or {}
+        card_stats = inflows.get('card') or {}
+        stars_stats = inflows.get('stars') or {}
+        gift_stats = inflows.get('gift') or {}
+
+        card_total = card_stats.get('total') or 0
+        card_count = card_stats.get('count') or 0
+        stars_total = stars_stats.get('total') or 0
+        stars_count = stars_stats.get('count') or 0
+        gift_total = gift_stats.get('total') or 0
+        gift_count = gift_stats.get('count') or 0
+        total_spent = stats.get('total_spent') or 0
+        total_spent_count = stats.get('total_spent_count') or 0
+        pending_checks = stats.get('pending_checks') or 0
+        total_balance = stats.get('total_balance') or 0
+
+        text = (
+            f"💳 **VentoPay Boshqaruvi**\n\n"
+            f"🤖 **PayBot:** {running_status}\n"
+            f"📱 **Username:** @{username}\n"
+            f"🔑 **Token:** {token_status}\n\n"
+            f"💳 **Karta:** `{status.get('card_number', 'N/A')}`\n"
+            f"👤 **Egasi:** {status.get('card_holder', 'N/A')}\n"
+            f"💱 **Kurs:** 1⭐ = {status.get('star_rate_uzs', 250)} UZS\n"
+            f"💸 **Komissiya:** {status.get('commission_percent', 0)}%\n\n"
+            f"📊 **Statistika:**\n"
+            f"  • Karta orqali: {card_total:.2f}⭐ ({card_count} ta)\n"
+            f"  • Telegram Stars: {stars_total:.2f}⭐ ({stars_count} ta)\n"
+            f"  • Gift: {gift_total:.2f}⭐ ({gift_count} ta)\n"
+            f"  • Jami sarflangan: {total_spent:.2f}⭐ ({total_spent_count} ta)\n"
+            f"  • Kutilayotgan cheklar: {pending_checks} ta\n"
+            f"  • Jami balans: {total_balance:.2f}⭐"
+        )
+
+        # Check paylog permission for button visibility
+        can_paylog = await can_manage_paylog(cq.from_user.id)
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("▶️ Ishga tushirish" if not status.get("running") else "⏹ To'xtatish",
+                                   callback_data="paybot_toggle"),
+                InlineKeyboardButton("🔄 Qayta ishga tushirish", callback_data="paybot_restart"),
+            ],
+            [
+                InlineKeyboardButton("🔑 Token kiritish", callback_data="paybot_set_token"),
+                InlineKeyboardButton("⚙️ Sozlamalar", callback_data="paybot_settings"),
+            ],
+            [
+                InlineKeyboardButton("💳 To'lov manzillari", callback_data="paybot_methods"),
+                InlineKeyboardButton("📜 Tranzaksiyalar", callback_data="paybot_transactions_0"),
+            ],
+            [
+                InlineKeyboardButton("🔍 ID tekshirish", callback_data="paybot_check_user"),
+                InlineKeyboardButton("💰 Balans tahrirlash", callback_data="paybot_adjust"),
+            ],
+        ])
+
+        # Add Log Guruhi button if user has permission
+        if can_paylog:
+            keyboard.inline_keyboard.append([
+                InlineKeyboardButton("📢 Log Guruhi", callback_data="paybot_log_group")
+            ])
+
+        keyboard.inline_keyboard.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+
+        await cq.message.edit_text(text, reply_markup=keyboard)
+        await cq.answer()
+
+    except Exception as e:
+        logger.error(f"VentoPay admin panel error: {e}")
+        await cq.answer("❌ Xatolik yuz berdi", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_toggle$") & is_admin_callback_filter)
+async def paybot_toggle_callback(client: Client, cq: CallbackQuery):
+    """Toggle PayBot on/off."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import is_paybot_running, start_paybot, stop_paybot
+
+        if is_paybot_running():
+            await stop_paybot()
+            await cq.answer("⏹ PayBot to'xtatildi", show_alert=True)
+        else:
+            success = await start_paybot()
+            if success:
+                await cq.answer("▶️ PayBot ishga tushdi", show_alert=True)
+            else:
+                await cq.answer("❌ PayBot ishga tushmadi. Tokenni tekshiring.", show_alert=True)
+
+        # Refresh panel
+        await admin_paybot_callback(client, cq)
+
+    except Exception as e:
+        logger.error(f"PayBot toggle error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_restart$") & is_admin_callback_filter)
+async def paybot_restart_callback(client: Client, cq: CallbackQuery):
+    """Restart PayBot."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import restart_paybot
+        success = await restart_paybot()
+        if success:
+            await cq.answer("🔄 PayBot qayta ishga tushdi", show_alert=True)
+        else:
+            await cq.answer("❌ Qayta ishga tushirish muvaffaqiyatsiz", show_alert=True)
+
+        await admin_paybot_callback(client, cq)
+
+    except Exception as e:
+        logger.error(f"PayBot restart error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_settings$"))
+async def paybot_settings_callback(client: Client, cq: CallbackQuery):
+    """Show PayBot settings menu with editable options."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import get_paybot_status
+        status = await get_paybot_status()
+
+        token_status = "✅ O'rnatilgan" if status.get('token_set') else "❌ O'rnatilmagan"
+        text = (
+            f"⚙️ **VentoPay Sozlamalari**\n\n"
+            f"🔑 **Token:** {token_status}\n"
+            f"📱 **Username:** @{status.get('username', 'N/A')}\n"
+            f"💳 **Karta raqami:** `{status.get('card_number', 'N/A')}`\n"
+            f"👤 **Karta egasi:** {status.get('card_holder', 'N/A')}\n"
+            f"💱 **Kurs (UZS/⭐):** {status.get('star_rate_uzs', 250)}\n"
+            f"💸 **Komissiya:** {status.get('commission_percent', 0)}%\n\n"
+            f"O'zgartirish uchun tugmani bosing:"
+        )
+
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔑 Bot Token ulash", callback_data="paybot_set_token")],
+            [InlineKeyboardButton("💳 Karta raqami", callback_data="paybot_set_card")],
+            [InlineKeyboardButton("👤 Karta egasi", callback_data="paybot_set_holder")],
+            [InlineKeyboardButton("💱 Stars kursi (UZS)", callback_data="paybot_set_rate")],
+            [InlineKeyboardButton("📊 Komissiya (%)", callback_data="paybot_set_commission")],
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_paybot")],
+        ])
+
+        await cq.message.edit_text(text, reply_markup=keyboard)
+        await cq.answer()
+
+    except Exception as e:
+        logger.error(f"PayBot settings error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_set_token$"))
+async def paybot_set_token_callback(client: Client, cq: CallbackQuery):
+    """Prompt for PayBot token input."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_set_token"
+
+    await cq.message.edit_text(
+        "🔑 **Bot Token kiritish**\n\n"
+        "@BotFather'dan olgan tokenni yuboring:\n\n"
+        "Format: `123456789:ABCdefGHIjklMNOpqrsTUVwxyz`",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_settings")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_set_card$"))
+async def paybot_set_card_callback(client: Client, cq: CallbackQuery):
+    """Prompt for card number input."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_set_card"
+
+    await cq.message.edit_text(
+        "💳 **Karta raqami kiritish**\n\n"
+        "To'lov qabul qilinadigan karta raqamini yuboring:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_settings")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_set_holder$"))
+async def paybot_set_holder_callback(client: Client, cq: CallbackQuery):
+    """Prompt for card holder name input."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_set_holder"
+
+    await cq.message.edit_text(
+        "👤 **Karta egasi kiritish**\n\n"
+        "Karta egasining to'liq ismini yuboring:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_settings")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_set_rate$"))
+async def paybot_set_rate_callback(client: Client, cq: CallbackQuery):
+    """Prompt for star rate input."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_set_rate"
+
+    await cq.message.edit_text(
+        "💱 **Stars kursi kiritish**\n\n"
+        "1⭐ = necha UZS? (faqat raqam):",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_settings")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_set_commission$"))
+async def paybot_set_commission_callback(client: Client, cq: CallbackQuery):
+    """Prompt for commission input."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_set_commission"
+
+    await cq.message.edit_text(
+        "📊 **Komissiya kiritish**\n\n"
+        "Komissiya foizi (0-100):",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_settings")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_methods$"))
+async def paybot_methods_callback(client: Client, cq: CallbackQuery):
+    """Show payment methods management menu."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import get_payment_methods
+        methods = get_payment_methods()
+
+        text = "💳 **To'lov manzillari**\n\n"
+        if not methods:
+            text += "Hozircha to'lov usullari yo'q.\n\nYangi qo'shish uchun tugmani bosing:"
+        else:
+            text += f"Jami: {len(methods)} ta\n\n"
+            for m in methods:
+                status = "🟢" if m.get("enabled") else "🔴"
+                text += f"{status} `#{m['id']}` **{m['title']}**\n"
+                text += f"   📍 `{m['address']}`\n"
+                if m.get("holder_note"):
+                    text += f"   👤 {m['holder_note']}\n"
+                text += "\n"
+
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("➕ Yangi qo'shish", callback_data="paybot_method_add")],
+        ])
+
+        # Add buttons for each method
+        for m in methods:
+            method_id = m["id"]
+            status = "🟢" if m.get("enabled") else "🔴"
+            keyboard.inline_keyboard.append([
+                InlineKeyboardButton(f"{status} {m['title']}", callback_data=f"paybot_method_edit_{method_id}")
+            ])
+
+        keyboard.inline_keyboard.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_paybot")])
+
+        await cq.message.edit_text(text, reply_markup=keyboard)
+        await cq.answer()
+
+    except Exception as e:
+        logger.error(f"PayBot methods error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_method_add$"))
+async def paybot_method_add_callback(client: Client, cq: CallbackQuery):
+    """Start adding new payment method."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_method_title"
+
+    await cq.message.edit_text(
+        "➕ **Yangi to'lov usuli qo'shish**\n\n"
+        "1-qadam: Usul nomini kiriting\n"
+        "(masalan: `💳 Uzcard`, `💎 Telegram Wallet (TON)`):",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_methods")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_method_edit_(\d+)$"))
+async def paybot_method_edit_callback(client: Client, cq: CallbackQuery):
+    """Show payment method edit options."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    method_id = int(cq.matches[0].group(1))
+    from plugins.paybot import get_payment_method, toggle_payment_method, delete_payment_method
+    method = get_payment_method(method_id)
+
+    if not method:
+        await cq.answer("❌ Usul topilmadi", show_alert=True)
+        return
+
+    status = "🟢 Faol" if method.get("enabled") else "🔴 O'chiq"
+    text = (
+        f"💳 **{method['title']}**\n\n"
+        f"📍 **Manzil:** `{method['address']}`\n"
+        f"👤 **Ega/Izoh:** {method.get('holder_note', '—')}\n"
+        f"📊 **Holat:** {status}\n\n"
+        f"Amalni tanlang:"
+    )
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ Manzilni tahrirlash", callback_data=f"paybot_method_addr_{method_id}")],
+        [InlineKeyboardButton("👤 Ega/Izohni tahrirlash", callback_data=f"paybot_method_note_{method_id}")],
+        [InlineKeyboardButton("🔄 Holatni almashtirish", callback_data=f"paybot_method_toggle_{method_id}")],
+        [InlineKeyboardButton("🗑 O'chirib tashlash", callback_data=f"paybot_method_delete_{method_id}")],
+        [InlineKeyboardButton("🔙 Orqaga", callback_data="paybot_methods")],
+    ])
+
+    await cq.message.edit_text(text, reply_markup=keyboard)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_method_addr_(\d+)$"))
+async def paybot_method_addr_callback(client: Client, cq: CallbackQuery):
+    """Prompt for address edit."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    method_id = int(cq.matches[0].group(1))
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = f"paybot_method_addr_{method_id}"
+
+    await cq.message.edit_text(
+        "✏️ **Manzilni tahrirlash**\n\n"
+        "Yangi manzil/raqamni kiriting:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"paybot_method_edit_{method_id}")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_method_note_(\d+)$"))
+async def paybot_method_note_callback(client: Client, cq: CallbackQuery):
+    """Prompt for holder note edit."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    method_id = int(cq.matches[0].group(1))
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = f"paybot_method_note_{method_id}"
+
+    await cq.message.edit_text(
+        "👤 **Ega/Izohni tahrirlash**\n\n"
+        "Yangi ega ismi yoki izohni kiriting:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data=f"paybot_method_edit_{method_id}")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_method_toggle_(\d+)$"))
+async def paybot_method_toggle_callback(client: Client, cq: CallbackQuery):
+    """Toggle payment method enabled status."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    method_id = int(cq.matches[0].group(1))
+    from plugins.paybot import toggle_payment_method
+    success = toggle_payment_method(method_id)
+
+    if success:
+        await cq.answer("✅ Holat o'zgartirildi", show_alert=True)
+        await paybot_method_edit_callback(client, cq)
+    else:
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_method_delete_(\d+)$"))
+async def paybot_method_delete_callback(client: Client, cq: CallbackQuery):
+    """Delete payment method."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    method_id = int(cq.matches[0].group(1))
+    from plugins.paybot import delete_payment_method
+    success = delete_payment_method(method_id)
+
+    if success:
+        await cq.answer("✅ O'chirildi", show_alert=True)
+        await paybot_methods_callback(client, cq)
+    else:
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex(r"^paybot_transactions_(\d+)$") & is_admin_callback_filter)
+async def paybot_transactions_callback(client: Client, cq: CallbackQuery):
+    """Show paginated transactions."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        page = int(cq.matches[0].group(1))
+        from plugins.paybot import get_paybot_transactions_page
+
+        txs, total = await get_paybot_transactions_page(page=page, per_page=10)
+        total_pages = (total + 9) // 10
+
+        if not txs:
+            text = "📜 **Tranzaksiyalar**\n\nHozircha tranzaksiyalar yo'q."
+        else:
+            text = f"📜 **Tranzaksiyalar** (Sahifa {page + 1}/{total_pages})\n\n"
+            for tx in txs:
+                tx_id = tx["tx_id"]
+                user_id = tx["user_id"]
+                source = tx["source"]
+                amount = tx["amount_stars"]
+                created = datetime.fromtimestamp(tx["created_at"]).strftime("%d.%m %H:%M")
+                sign = "+" if amount > 0 else ""
+                text += f"`#{tx_id}` U:{user_id} {sign}{amount:.2f}⭐ [{source}] {created}\n"
+
+        # Pagination buttons
+        nav_buttons = []
+        if page > 0:
+            nav_buttons.append(InlineKeyboardButton("◀️", callback_data=f"paybot_transactions_{page - 1}"))
+        nav_buttons.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="ignore_click"))
+        if page < total_pages - 1:
+            nav_buttons.append(InlineKeyboardButton("▶️", callback_data=f"paybot_transactions_{page + 1}"))
+
+        keyboard = InlineKeyboardMarkup([
+            nav_buttons,
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_paybot")],
+        ])
+
+        await cq.message.edit_text(text, reply_markup=keyboard)
+        await cq.answer()
+
+    except Exception as e:
+        logger.error(f"PayBot transactions error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_check_user$") & is_admin_callback_filter)
+async def paybot_check_user_callback(client: Client, cq: CallbackQuery):
+    """Prompt for user ID to check balance."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    # Set state for user ID input
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_check_user"
+
+    await cq.message.edit_text(
+        "🔍 **ID bo'yicha tekshirish**\n\n"
+        "Foydalanuvchi ID'sini kiriting:",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_paybot")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_adjust$") & is_admin_callback_filter)
+async def paybot_adjust_callback(client: Client, cq: CallbackQuery):
+    """Prompt for balance adjustment."""
+    if not await can_manage_paybot(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    # Set state for balance adjustment
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_adjust"
+
+    await cq.message.edit_text(
+        "💰 **Balans tahrirlash**\n\n"
+        "Format: `user_id amount_stars reason`\n"
+        "Masalan: `123456789 50 Bonus uchun`\n"
+        "Manfiy summa uchun: `123456789 -20 Jarima`",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_paybot")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_log_group$"))
+async def paybot_log_group_callback(client: Client, cq: CallbackQuery):
+    """Show Pay Log group management panel."""
+    if not await can_manage_paylog(cq.from_user.id):
+        await cq.answer("❌ Sizda Pay Log Guruhi boshqarish huquqi yo'q!", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import get_pay_log_chat_id, get_pay_log_topic_id
+
+        chat_id = get_pay_log_chat_id()
+        topic_id = get_pay_log_topic_id()
+
+        if chat_id:
+            topic_info = f" (Topic: `{topic_id}`)" if topic_id else ""
+            text = (
+                f"📢 **Pay Log Guruhi**\n\n"
+                f"✅ **Bog'langan:**\n"
+                f"📢 **Chat ID:** `{chat_id}`{topic_info}\n\n"
+                f"🔍 Barcha tranzaksiyalar bu guruhga yuboriladi.\n"
+                f"Qidirish: `#TX_123`, `#ID_456789`, `#KARTA`, `#STARS`"
+            )
+        else:
+            text = (
+                f"📢 **Pay Log Guruhi**\n\n"
+                f"❌ **Bog'lanmagan**\n\n"
+                f"Tranzaksiya loglarini qayerga yuborishni tanlang:\n\n"
+                f"1. Guruhga o'ting\n"
+                f"2. `/setpaylog` buyrug'ini yuboring\n"
+                f"3. Yoki bu yerda chat ID kiriting"
+            )
+
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("➕ Yangi guruhga bog'lash", callback_data="paybot_log_bind"),
+                InlineKeyboardButton("❌ O'chirish", callback_data="paybot_log_unbind"),
+            ],
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_paybot")],
+        ])
+
+        await cq.message.edit_text(text, reply_markup=keyboard)
+        await cq.answer()
+
+    except Exception as e:
+        logger.error(f"PayBot log group error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^paybot_log_bind$"))
+async def paybot_log_bind_callback(client: Client, cq: CallbackQuery):
+    """Prompt for chat ID to bind."""
+    if not await can_manage_paylog(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    from plugins.menu import user_states
+    user_states[cq.from_user.id] = "paybot_log_bind"
+
+    await cq.message.edit_text(
+        "📢 **Pay Log guruhini bog'lash**\n\n"
+        "Chat ID'ni kiriting (masalan: `-1001234567890`):\n\n"
+        "💡 **Maslahat:** Guruhga `/setpaylog` buyrug'ini yuborish osonroq!",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="paybot_log_group")],
+        ])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^paybot_log_unbind$"))
+async def paybot_log_unbind_callback(client: Client, cq: CallbackQuery):
+    """Unbind Pay Log group."""
+    if not await can_manage_paylog(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q", show_alert=True)
+        return
+
+    try:
+        from plugins.paybot import clear_pay_log_group
+        clear_pay_log_group()
+        await cq.answer("✅ Pay Log guruhi o'chirildi", show_alert=True)
+        await paybot_log_group_callback(client, cq)
+    except Exception as e:
+        logger.error(f"PayBot log unbind error: {e}")
+        await cq.answer("❌ Xatolik", show_alert=True)
+
+
+@Client.on_message(filters.private & filters.text & ~filters.command("start") & ~filters.bot, group=-2)
+async def paybot_admin_input_handler(client: Client, message: Message):
+    """Handle admin input for PayBot user check, balance adjust, and log group bind."""
+    user_id = message.from_user.id
+
+    from plugins.menu import user_states
+    state = user_states.get(user_id)
+
+    # Check appropriate permission based on state
+    if state == "paybot_log_bind":
+        if not await can_manage_paylog(user_id):
+            user_states.pop(user_id, None)
+            await message.reply_text("❌ Ruxsat yo'q!")
+            return
+    else:
+        # Check if user is admin with paybot permission
+        if not await can_manage_paybot(user_id):
+            return
+
+    if state == "paybot_check_user":
+        try:
+            target_id = int(message.text.strip())
+            from plugins.paybot import get_balance, get_transactions
+
+            balance = get_balance(target_id)
+            txs = get_transactions(user_id=target_id, limit=5)
+
+            text = f"👤 **Foydalanuvchi:** `{target_id}`\n\n💰 **Balans:** `{balance:.2f}` ⭐\n\n📜 **So'nggi tranzaksiyalar:**\n"
+            if txs:
+                for tx in txs:
+                    tx_id = tx["tx_id"]
+                    source = tx["source"]
+                    amount = tx["amount_stars"]
+                    created = datetime.fromtimestamp(tx["created_at"]).strftime("%d.%m %H:%M")
+                    sign = "+" if amount > 0 else ""
+                    text += f"`#{tx_id}` {sign}{amount:.2f}⭐ [{source}] {created}\n"
+            else:
+                text += "Tranzaksiyalar yo'q"
+
+            await message.reply_text(text)
+            user_states.pop(user_id, None)
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format. Faqat raqam kiriting.")
+        except Exception as e:
+            logger.error(f"PayBot check user error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_adjust":
+        try:
+            parts = message.text.strip().split(None, 2)
+            if len(parts) < 2:
+                await message.reply_text("❌ Format: `user_id amount_stars reason`")
+                return
+
+            target_id = int(parts[0])
+            amount = float(parts[1])
+            reason = parts[2] if len(parts) > 2 else "Admin adjustment"
+
+            from plugins.paybot import admin_adjust_balance
+            success = await admin_adjust_balance(user_id, target_id, amount, reason)
+
+            if success:
+                await message.reply_text(f"✅ Balans tahrirlandi: `{target_id}` {amount:+.2f}⭐")
+                user_states.pop(user_id, None)
+            else:
+                await message.reply_text("❌ Balans tahrirlashda xatolik")
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format. `user_id amount_stars reason`")
+        except Exception as e:
+            logger.error(f"PayBot adjust error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_set_token":
+        try:
+            token = message.text.strip()
+            if not token or ":" not in token:
+                await message.reply_text("❌ Noto'g'ri token formati. @BotFather'dan olingan to'liq tokenni yuboring.")
+                return
+
+            # Validate token by creating temporary client
+            from pyrogram import Client as PyroClient
+            temp_client = PyroClient("temp_paybot_check", api_id=6, api_hash="eb06d4abfb49dc3eeb1aeb98ae0f581e", bot_token=token)
+            try:
+                await temp_client.start()
+                me = await temp_client.get_me()
+                username = me.username or ""
+                await temp_client.stop()
+            except Exception as e:
+                await message.reply_text(f"❌ Token yaroqsiz: {e}")
+                return
+
+            # Save settings
+            from plugins.paybot import set_paybot_settings, start_paybot
+            set_paybot_settings(token=token, username=username)
+
+            # Hot-start PayBot
+            success = await start_paybot(token=token, username=username)
+
+            user_states.pop(user_id, None)
+            if success:
+                await message.reply_text(
+                    f"✅ **PayBot muvaffaqiyatli ishga tushdi!**\n\n"
+                    f"🤖 **Bot:** @{username}\n"
+                    f"🔑 **Token:** saqlandi\n\n"
+                    f"Endi PayBot foydalanuvchilar bilan ishlay oladi."
+                )
+            else:
+                await message.reply_text(
+                    f"⚠️ **Token saqlandi, lekin PayBot ishga tushmadi**\n\n"
+                    f"🤖 **Bot:** @{username}\n\n"
+                    f"Admin paneldan qayta ishga tushirishga harakat qiling."
+                )
+
+        except Exception as e:
+            logger.error(f"PayBot token set error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_set_card":
+        try:
+            card_number = message.text.strip()
+            if not card_number:
+                await message.reply_text("❌ Karta raqami bo'sh bo'lishi mumkin emas.")
+                return
+
+            from plugins.paybot import set_paybot_settings
+            set_paybot_settings(card_number=card_number)
+            user_states.pop(user_id, None)
+            await message.reply_text(f"✅ **Karta raqami saqlandi:** `{card_number}`")
+
+        except Exception as e:
+            logger.error(f"PayBot card set error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_set_holder":
+        try:
+            card_holder = message.text.strip()
+            if not card_holder:
+                await message.reply_text("❌ Karta egasi bo'sh bo'lishi mumkin emas.")
+                return
+
+            from plugins.paybot import set_paybot_settings
+            set_paybot_settings(card_holder=card_holder)
+            user_states.pop(user_id, None)
+            await message.reply_text(f"✅ **Karta egasi saqlandi:** {card_holder}")
+
+        except Exception as e:
+            logger.error(f"PayBot holder set error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_set_rate":
+        try:
+            rate = float(message.text.strip())
+            if rate <= 0:
+                await message.reply_text("❌ Kurs 0 dan katta bo'lishi kerak.")
+                return
+
+            from plugins.paybot import set_paybot_settings
+            set_paybot_settings(star_rate_uzs=rate)
+            user_states.pop(user_id, None)
+            await message.reply_text(f"✅ **Stars kursi saqlandi:** 1⭐ = {rate} UZS")
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format. Faqat raqam kiriting (masalan: `250`)")
+        except Exception as e:
+            logger.error(f"PayBot rate set error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_set_commission":
+        try:
+            commission = float(message.text.strip())
+            if commission < 0 or commission > 100:
+                await message.reply_text("❌ Komissiya 0-100 oralig'ida bo'lishi kerak.")
+                return
+
+            from plugins.paybot import set_paybot_settings
+            set_paybot_settings(commission_percent=commission)
+            user_states.pop(user_id, None)
+            await message.reply_text(f"✅ **Komissiya saqlandi:** {commission}%")
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format. Faqat raqam kiriting (masalan: `5`)")
+        except Exception as e:
+            logger.error(f"PayBot commission set error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_method_title":
+        try:
+            title = message.text.strip()
+            if not title:
+                await message.reply_text("❌ Nom bo'sh bo'lishi mumkin emas.")
+                return
+
+            # Store title temporarily and ask for address
+            from plugins.menu import user_states
+            user_states[user_id] = f"paybot_method_addr_new_{title}"
+            await message.reply_text(
+                f"✅ Nom: **{title}**\n\n"
+                f"2-qadam: Manzil/raqamni kiriting\n"
+                f"(masalan: `8600 1234 5678 9012` yoki `UQ...`):"
+            )
+
+        except Exception as e:
+            logger.error(f"PayBot method title error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state and state.startswith("paybot_method_addr_new_"):
+        try:
+            # Extract title from state
+            title = state.replace("paybot_method_addr_new_", "")
+            address = message.text.strip()
+            if not address:
+                await message.reply_text("❌ Manzil bo'sh bo'lishi mumkin emas.")
+                return
+
+            # Store address and ask for holder note
+            from plugins.menu import user_states
+            user_states[user_id] = f"paybot_method_note_new_{title}|{address}"
+            await message.reply_text(
+                f"✅ Manzil: `{address}`\n\n"
+                f"3-qadam: Ega ismi yoki izoh (ixtiyoriy, `-` bosing):"
+            )
+
+        except Exception as e:
+            logger.error(f"PayBot method address error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state and state.startswith("paybot_method_note_new_"):
+        try:
+            # Extract title and address from state
+            parts = state.replace("paybot_method_note_new_", "").split("|")
+            title = parts[0]
+            address = parts[1] if len(parts) > 1 else ""
+            holder_note = message.text.strip()
+            if holder_note == "-":
+                holder_note = ""
+
+            # Add payment method
+            from plugins.paybot import add_payment_method
+            method_id = add_payment_method(title, address, holder_note)
+
+            from plugins.menu import user_states
+            user_states.pop(user_id, None)
+
+            if method_id:
+                await message.reply_text(
+                    f"✅ **To'lov usuli qo'shildi!**\n\n"
+                    f"💳 **{title}**\n"
+                    f"📍 `{address}`\n"
+                    f"👤 {holder_note or '—'}\n"
+                    f"🆔 ID: `#{method_id}`"
+                )
+            else:
+                await message.reply_text("❌ Qo'shishda xatolik")
+
+        except Exception as e:
+            logger.error(f"PayBot method note error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state and state.startswith("paybot_method_addr_") and not state.startswith("paybot_method_addr_new_"):
+        try:
+            method_id = int(state.replace("paybot_method_addr_", ""))
+            address = message.text.strip()
+            if not address:
+                await message.reply_text("❌ Manzil bo'sh bo'lishi mumkin emas.")
+                return
+
+            from plugins.paybot import update_payment_method
+            success = update_payment_method(method_id, address=address)
+
+            from plugins.menu import user_states
+            user_states.pop(user_id, None)
+
+            if success:
+                await message.reply_text(f"✅ **Manzil yangilandi:** `{address}`")
+            else:
+                await message.reply_text("❌ Yangilashda xatolik")
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format")
+        except Exception as e:
+            logger.error(f"PayBot method addr update error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state and state.startswith("paybot_method_note_") and not state.startswith("paybot_method_note_new_"):
+        try:
+            method_id = int(state.replace("paybot_method_note_", ""))
+            holder_note = message.text.strip()
+            if holder_note == "-":
+                holder_note = ""
+
+            from plugins.paybot import update_payment_method
+            success = update_payment_method(method_id, holder_note=holder_note)
+
+            from plugins.menu import user_states
+            user_states.pop(user_id, None)
+
+            if success:
+                await message.reply_text(f"✅ **Ega/Izoh yangilandi:** {holder_note or '—'}")
+            else:
+                await message.reply_text("❌ Yangilashda xatolik")
+
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format")
+        except Exception as e:
+            logger.error(f"PayBot method note update error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+    elif state == "paybot_log_bind":
+        # Check paylog permission
+        if not await can_manage_paylog(user_id):
+            user_states.pop(user_id, None)
+            await message.reply_text("❌ Ruxsat yo'q!")
+            return
+
+        try:
+            chat_id = int(message.text.strip())
+            from plugins.paybot import set_pay_log_group
+            set_pay_log_group(chat_id, 0)
+            user_states.pop(user_id, None)
+            await message.reply_text(
+                f"✅ **Pay Log guruhi bog'landi!**\n\n"
+                f"📢 **Chat ID:** `{chat_id}`\n"
+                f"🔍 Barcha tranzaksiyalar bu guruhga yuboriladi."
+            )
+        except ValueError:
+            await message.reply_text("❌ Noto'g'ri format. Faqat raqam kiriting (masalan: `-1001234567890`)")
+        except Exception as e:
+            logger.error(f"PayBot log bind error: {e}")
+            await message.reply_text("❌ Xatolik yuz berdi")
+
+
+# ===================== Pay Log Group Commands =====================
+
+@Client.on_message(filters.command("setpaylog"))
+async def setpaylog_command(client: Client, message: Message):
+    """Bind current chat as Pay Log group."""
+    user_id = message.from_user.id
+
+    # Check admin permission
+    if not await can_manage_paylog(user_id):
+        await message.reply_text("❌ Ruxsat yo'q! Faqat `can_manage_paylog` huquqiga ega adminlar ishlata oladi.")
+        return
+
+    chat_id = message.chat.id
+    topic_id = getattr(message, "message_thread_id", 0) or 0
+
+    # Bind the group
+    from plugins.paybot import set_pay_log_group
+    set_pay_log_group(chat_id, topic_id)
+
+    topic_info = f" (Topic: `{topic_id}`)" if topic_id else ""
+    await message.reply_text(
+        f"✅ **Pay Log guruhi bog'landi!**\n\n"
+        f"📢 **Chat ID:** `{chat_id}`{topic_info}\n"
+        f"🔍 Endi barcha tranzaksiyalar bu yerga yuboriladi.\n\n"
+        f"Qidirish uchun: `#TX_123`, `#ID_456789`, `#KARTA`, `#STARS` va h.k."
+    )
+
+    logger.info(f"Pay Log group bound: chat_id={chat_id}, topic_id={topic_id}, by={user_id}")
+
+
+@Client.on_message(filters.command("clearpaylog"))
+async def clearpaylog_command(client: Client, message: Message):
+    """Remove Pay Log group binding."""
+    user_id = message.from_user.id
+
+    # Check admin permission
+    if not await can_manage_paylog(user_id):
+        await message.reply_text("❌ Ruxsat yo'q! Faqat `can_manage_paylog` huquqiga ega adminlar ishlata oladi.")
+        return
+
+    from plugins.paybot import clear_pay_log_group
+    clear_pay_log_group()
+    await message.reply_text("✅ **Pay Log guruhi o'chirildi!** Tranzaksiya loglari endi yuborilmaydi.")
+    logger.info(f"Pay Log group cleared by={user_id}")
 
 
 @Client.on_callback_query(filters.regex("^admin_sub_list$") & is_admin_callback_filter)
@@ -1343,12 +3614,117 @@ def owner_filter(_, __, query: CallbackQuery):
 
 is_owner_filter = filters.create(owner_filter)
 
-@Client.on_callback_query(filters.regex("^admin_manage_admins$") & is_owner_filter)
+
+# ---------- Granular admin-management permissions ----------
+
+async def _can_manage_admins(_, __, query: CallbackQuery) -> bool:
+    """Owner always; regular admins need can_add_admin permission."""
+    if not query or not query.from_user:
+        return False
+    uid = query.from_user.id
+    if not is_admin(uid):
+        return False
+    if is_owner(uid):
+        return True
+    return await can_add_admin(uid)
+
+
+can_manage_admins_filter = filters.create(_can_manage_admins)
+
+# .env-managed admins: visible & permission-editable, but NEVER removable
+ENV_ADMIN_IDS = {i for i in (SUPER_ADMIN_ID, SECOND_ADMIN_ID) if i and i > 0}
+
+PERM_DEFS = [
+    ("add", "can_add_admin", "➕ Admin qo'shish"),
+    ("ban", "can_ban", "⚠️ Ban"),
+    ("clear", "can_clear_db", "🧹 DB tozalash"),
+    ("broadcast", "can_broadcast", "📢 Broadcast"),
+    ("users", "can_manage_users", "👥 User boshqarish"),
+    ("scraper", "can_manage_scraper", "🧠 Scraper"),
+    ("ownerux", "can_use_owner_ux", "🎯 Owner UX"),
+    ("xp", "can_manage_xp", "🏆 XP nazorati"),
+    ("promo", "can_manage_promo", "🎟 Kupon & Vazifalar"),
+    ("penalty", "can_manage_penalty", "⚖️ Jarima nazorati"),
+    ("vencoin", "can_manage_vencoin", "🪙 VenCoin & Bayramlar"),
+    ("alarm", "can_manage_alarm", "⏰ Budilnik akkaunti"),
+    ("ai", "can_manage_ai", "🧠 AI Boshqaruvi"),
+    ("paybot", "can_manage_paybot", "💳 VentoPay"),
+    ("pricing", "can_manage_pricing", "💎 Tariflar & Narxlar"),
+    ("broadcast_mgr", "can_manage_broadcast", "📢 Reklama Tarqatish"),
+    ("paylog", "can_manage_paylog", "📢 Pay Log Guruhi"),
+    ("ventoghost", "can_manage_ventoghost", "👻 VentoGhost"),
+]
+
+
+async def _render_admin_profile(client: Client, admin_id: int):
+    """Single source of truth for admin profile text + keyboard (all 12 perms)."""
+    admin_info = await get_admin_info(admin_id)
+    if not admin_info:
+        return None, None
+
+    try:
+        tg_user = await client.get_users(admin_id)
+        if isinstance(tg_user, list):
+            tg_user = tg_user[0]
+        username = tg_user.username
+        first_name = tg_user.first_name
+    except Exception:
+        username = None
+        first_name = None
+
+    joined_str = datetime.fromtimestamp(admin_info["joined_date"]).strftime("%d.%m.%Y %H:%M")
+    admin_date_str = datetime.fromtimestamp(admin_info["admin_date"]).strftime("%d.%m.%Y %H:%M")
+    display = f"@{username}" if username else (first_name if first_name else f"ID: {admin_id}")
+    owner_badge = " 👑 **Owner**" if admin_id == OWNER_ID else (" 🔐 .env" if admin_id in ENV_ADMIN_IDS else "")
+    env_badge = " 🔐 `.env` admin — o'chirib bo'lmaydi" if admin_id in ENV_ADMIN_IDS else ""
+
+    perm_labels = {
+        "add": "Yangi admin qo'shish", "ban": "Ban qilish", "clear": "Bazani tozalash",
+        "broadcast": "Broadcast", "users": "Foydalanuvchilarni boshqarish",
+        "scraper": "Scraper sozlamalari", "ownerux": "Owner UX komandalar",
+        "xp": "XP nazorati", "promo": "Kupon & Vazifalar", "penalty": "Jarima nazorati",
+        "vencoin": "VenCoin & Bayramlar", "alarm": "Budilnik akkaunti",
+        "paybot": "VentoPay", "pricing": "Tariflar & Narxlar", "broadcast_mgr": "Reklama Tarqatish",
+        "paylog": "Pay Log Guruhi",
+    }
+    is_owner_or_env = admin_id == OWNER_ID or admin_id in ENV_ADMIN_IDS
+    perm_lines = "\n".join(
+        f"{lbl}: {'✅ On' if (is_owner_or_env or admin_info.get(col)) else '❌ Off'}"
+        for _, col, lbl in PERM_DEFS
+    )
+    text = (
+        f"👑 **Admin profili**{owner_badge}\n\n"
+        f"👤 **Ism:** {display}\n"
+        f"🆔 **ID:** `{admin_id}`{env_badge}\n"
+        f"📅 **Botga qo'shilgan:** {joined_str}\n"
+        f"👑 **Admin qilingan:** {admin_date_str}\n\n"
+        f"**Huquqlar:**\n{perm_lines}"
+    )
+
+    buttons = []
+    # permission toggles in rows of 2 (shown for all admins including Owner)
+    for i in range(0, len(PERM_DEFS), 2):
+        row = [
+            InlineKeyboardButton(lbl, callback_data=f"_perm_{key}_{admin_id}")
+            for key, _, lbl in PERM_DEFS[i:i + 2]
+        ]
+        buttons.append(row)
+    if admin_id not in ENV_ADMIN_IDS and admin_id != OWNER_ID:
+        buttons.append([InlineKeyboardButton("❌ Adminlikdan olish", callback_data=f"_admin_remove_confirm_{admin_id}")])
+    buttons.append([InlineKeyboardButton("🔙 Ro'yxatga qaytish", callback_data="admin_manage_admins")])
+    return text, InlineKeyboardMarkup(buttons)
+
+@Client.on_callback_query(filters.regex("^admin_manage_admins$") & can_manage_admins_filter)
 async def admin_manage_admins_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
+    # Materialize .env admins into DB so they appear & are permission-manageable
+    import time as _time
+    for env_id in ENV_ADMIN_IDS:
+        try:
+            await add_admin(env_id, int(_time.time()), int(_time.time()))
+        except Exception:
+            pass
+    await config.load_admin_ids_from_db()
+
     admins = await get_all_admins()
     
     if not admins:
@@ -1395,190 +3771,67 @@ async def admin_manage_admins_callback(client: Client, cq: CallbackQuery):
     )
     await cq.answer()
 
-@Client.on_callback_query(filters.regex(r"^_admin_view_(\d+)$") & is_owner_filter)
+@Client.on_callback_query(filters.regex(r"^_admin_view_(\d+)$") & can_manage_admins_filter)
 async def admin_view_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
     admin_id = int(cq.matches[0].group(1))
-    admin_info = await get_admin_info(admin_id)
-    
-    if not admin_info:
+    if admin_id == OWNER_ID and not is_owner(cq.from_user.id):
+        await cq.answer("❌ Owner profilini faqat Owner ko'ra oladi!", show_alert=True)
+        return
+    text, kb = await _render_admin_profile(client, admin_id)
+    if not text:
         await cq.answer("Admin topilmadi!", show_alert=True)
         return
-    
-    try:
-        tg_user = await client.get_users(admin_id)
-        username = tg_user.username
-        first_name = tg_user.first_name
-    except:
-        username = None
-        first_name = None
-    
-    joined_str = datetime.fromtimestamp(admin_info["joined_date"]).strftime("%d.%m.%Y %H:%M")
-    admin_date_str = datetime.fromtimestamp(admin_info["admin_date"]).strftime("%d.%m.%Y %H:%M")
-    
-    display = f"@{username}" if username else (first_name if first_name else f"ID: {admin_id}")
-    owner_badge = " 👑 **Owner**" if admin_id == OWNER_ID else ""
-    
-    text = (
-        f"👑 **Admin profili**{owner_badge}\n\n"
-        f"👤 **Ism:** {display}\n"
-        f"🆔 **ID:** `{admin_id}`\n"
-        f"📅 **Botga qo'shilgan:** {joined_str}\n"
-        f"👑 **Admin qilingan:** {admin_date_str}\n\n"
-        f"**Huquqlar:**\n"
-        f"➕ Yangi admin qo'shish: {'✅ On' if admin_info['can_add_admin'] else '❌ Off'}\n"
-        f"⚠️ Ban qilish: {'✅ On' if admin_info['can_ban'] else '❌ Off'}\n"
-        f"🧹 Bazani tozalash: {'✅ On' if admin_info['can_clear_db'] else '❌ Off'}\n"
-        f"📢 Broadcast: {'✅ On' if admin_info['can_broadcast'] else '❌ Off'}\n"
-        f"👥 Foydalanuvchilarni boshqarish: {'✅ On' if admin_info['can_manage_users'] else '❌ Off'}\n"
-        f"🧠 Scraper sozlamalari: {'✅ On' if admin_info.get('can_manage_scraper', True) else '❌ Off'}\n"
-        f"🎯 Owner UX komandalar: {'✅ On' if admin_info.get('can_use_owner_ux', True) else '❌ Off'}\n"
-        f"🏆 XP nazorati: {'✅ On' if admin_info.get('can_manage_xp', True) else '❌ Off'}"
-    )
-    
-    buttons = []
-    
-    if admin_id != OWNER_ID:
-        buttons.append([
-            InlineKeyboardButton("➕ Admin qo'shish", callback_data=f"_perm_add_{admin_id}"),
-            InlineKeyboardButton("⚠️ Ban", callback_data=f"_perm_ban_{admin_id}")
-        ])
-        buttons.append([
-            InlineKeyboardButton("🧹 DB tozalash", callback_data=f"_perm_clear_{admin_id}"),
-            InlineKeyboardButton("📢 Broadcast", callback_data=f"_perm_broadcast_{admin_id}")
-        ])
-        buttons.append([
-            InlineKeyboardButton("👥 User boshqarish", callback_data=f"_perm_users_{admin_id}"),
-            InlineKeyboardButton("🧠 Scraper", callback_data=f"_perm_scraper_{admin_id}")
-        ])
-        buttons.append([
-            InlineKeyboardButton("🎯 Owner UX", callback_data=f"_perm_ownerux_{admin_id}"),
-            InlineKeyboardButton("🏆 XP nazorati", callback_data=f"_perm_xp_{admin_id}")
-        ])
-        buttons.append([
-            InlineKeyboardButton("❌ Adminlikdan olish", callback_data=f"_admin_remove_confirm_{admin_id}")
-        ])
-    else:
-        buttons.append([InlineKeyboardButton("🔙 Ro'yxatga qaytish", callback_data="admin_manage_admins")])
-    
-    buttons.append([InlineKeyboardButton("🔙 Ro'yxatga qaytish", callback_data="admin_manage_admins")])
-    
-    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
+    await cq.message.edit_text(text, reply_markup=kb)
     await cq.answer()
 
-@Client.on_callback_query(filters.regex(r"^_perm_(\w+)_(\d+)$") & is_owner_filter)
+@Client.on_callback_query(filters.regex(r"^_perm_(\w+)_(\d+)$") & can_manage_admins_filter)
 async def admin_toggle_permission_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
     permission = cq.matches[0].group(1)
     admin_id = int(cq.matches[0].group(2))
-    
-    perm_map = {
-        "add": "can_add_admin",
-        "ban": "can_ban",
-        "clear": "can_clear_db",
-        "broadcast": "can_broadcast",
-        "users": "can_manage_users",
-        "scraper": "can_manage_scraper",
-        "ownerux": "can_use_owner_ux",
-        "xp": "can_manage_xp"
-    }
-    
+
+    perm_map = {key: col for key, col, _ in PERM_DEFS}
     db_perm = perm_map.get(permission)
     if not db_perm:
         await cq.answer("Noto'g'ri huquq!", show_alert=True)
         return
-    
+
+    # Protections: owner can't be edited by non-owners; nobody can strip own can_add_admin
+    if admin_id == OWNER_ID and not is_owner(cq.from_user.id):
+        await cq.answer("❌ Owner profilini faqat Owner tahrirlay oladi!", show_alert=True)
+        return
+    if admin_id in ENV_ADMIN_IDS and db_perm == "can_add_admin":
+        await cq.answer("❌ .env admin o'ziga o'zi admin qo'shish huquqini o'chira olmaydi!", show_alert=True)
+        return
+    if admin_id == cq.from_user.id and db_perm == "can_add_admin":
+        await cq.answer("❌ O'zingizning admin qo'shish huquqingizni o'chira olmaysiz!", show_alert=True)
+        return
+    if admin_id == cq.from_user.id and not is_owner(cq.from_user.id):
+        await cq.answer("❌ O'zingizning huquqingizni o'chira olmaysiz!", show_alert=True)
+        return
+
     admin_info = await get_admin_info(admin_id)
     if not admin_info:
         await cq.answer("Admin topilmadi!", show_alert=True)
         return
-    
-    if admin_id == OWNER_ID and db_perm == "can_add_admin":
-        await cq.answer("❌ Owner o'ziga o'zi admin qo'shish huquqini o'chira olmaydi!", show_alert=True)
-        return
-    
-    if admin_id == cq.from_user.id:
-        await cq.answer("❌ O'zingizning huquqingizni o'chira olmaysiz!", show_alert=True)
-        return
-    
-    current_value = admin_info[db_perm]
-    new_value = not current_value
-    
-    await update_admin_permission(admin_id, db_perm, new_value)
-    msg = "✅ Yoqildi" if new_value else "❌ O'chirildi"
-    await cq.answer(f"{msg}!", show_alert=True)
-    
-    await log_admin_action(cq.from_user.id, "toggle_permission", admin_id, f"Permission: {db_perm}, New value: {new_value}")
-    
-    admin_info = await get_admin_info(admin_id)
-    
-    try:
-        tg_user = await client.get_users(admin_id)
-        username = tg_user.username
-        first_name = tg_user.first_name
-    except:
-        username = None
-        first_name = None
-    
-    joined_str = datetime.fromtimestamp(admin_info["joined_date"]).strftime("%d.%m.%Y %H:%M")
-    admin_date_str = datetime.fromtimestamp(admin_info["admin_date"]).strftime("%d.%m.%Y %H:%M")
-    
-    display = f"@{username}" if username else (first_name if first_name else f"ID: {admin_id}")
-    
-    text = (
-        f"👑 **Admin profili**\n\n"
-        f"👤 **Ism:** {display}\n"
-        f"🆔 **ID:** `{admin_id}`\n"
-        f"📅 **Botga qo'shilgan:** {joined_str}\n"
-        f"👑 **Admin qilingan:** {admin_date_str}\n\n"
-        f"**Huquqlar:**\n"
-        f"➕ Yangi admin qo'shish: {'✅ On' if admin_info['can_add_admin'] else '❌ Off'}\n"
-        f"⚠️ Ban qilish: {'✅ On' if admin_info['can_ban'] else '❌ Off'}\n"
-        f"🧹 Bazani tozalash: {'✅ On' if admin_info['can_clear_db'] else '❌ Off'}\n"
-        f"📢 Broadcast: {'✅ On' if admin_info['can_broadcast'] else '❌ Off'}\n"
-        f"👥 Foydalanuvchilarni boshqarish: {'✅ On' if admin_info['can_manage_users'] else '❌ Off'}\n"
-        f"🧠 Scraper sozlamalari: {'✅ On' if admin_info.get('can_manage_scraper', True) else '❌ Off'}\n"
-        f"🎯 Owner UX komandalar: {'✅ On' if admin_info.get('can_use_owner_ux', True) else '❌ Off'}"
-    )
-    
-    buttons = [
-        [
-            InlineKeyboardButton("➕ Admin qo'shish", callback_data=f"_perm_add_{admin_id}"),
-            InlineKeyboardButton("⚠️ Ban", callback_data=f"_perm_ban_{admin_id}")
-        ],
-        [
-            InlineKeyboardButton("🧹 DB tozalash", callback_data=f"_perm_clear_{admin_id}"),
-            InlineKeyboardButton("📢 Broadcast", callback_data=f"_perm_broadcast_{admin_id}")
-        ],
-        [
-            InlineKeyboardButton("👥 User boshqarish", callback_data=f"_perm_users_{admin_id}"),
-            InlineKeyboardButton("🧠 Scraper", callback_data=f"_perm_scraper_{admin_id}")
-        ],
-        [
-            InlineKeyboardButton("🎯 Owner UX", callback_data=f"_perm_ownerux_{admin_id}"),
-            InlineKeyboardButton("❌ Adminlikdan olish", callback_data=f"_admin_remove_confirm_{admin_id}")
-        ],
-        [InlineKeyboardButton("🔙 Ro'yxatga qaytish", callback_data="admin_manage_admins")]
-    ]
-    
-    await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons))
 
-@Client.on_callback_query(filters.regex(r"^_admin_remove_confirm_(\d+)$") & is_owner_filter)
+    new_value = not admin_info[db_perm]
+    await update_admin_permission(admin_id, db_perm, new_value)
+    await cq.answer("✅ Yoqildi!" if new_value else "❌ O'chirildi!", show_alert=True)
+    await log_admin_action(cq.from_user.id, "toggle_permission", admin_id, f"Permission: {db_perm}, New value: {new_value}")
+    await config.load_admin_ids_from_db()
+
+    text, kb = await _render_admin_profile(client, admin_id)
+    await cq.message.edit_text(text, reply_markup=kb)
+
+@Client.on_callback_query(filters.regex(r"^_admin_remove_confirm_(\d+)$") & can_manage_admins_filter)
 async def admin_remove_confirm_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
     admin_id = int(cq.matches[0].group(1))
-    
-    if admin_id == OWNER_ID:
-        await cq.answer("O'zingizni adminlikdan olisha olmaysiz!", show_alert=True)
+
+    if admin_id == OWNER_ID or admin_id in ENV_ADMIN_IDS:
+        await cq.answer("❌ .env adminlarni o'chirib bo'lmaydi!", show_alert=True)
+        return
+    if admin_id == cq.from_user.id and not is_owner(cq.from_user.id):
+        await cq.answer("❌ O'zingizni adminlikdan olisha olmaysiz!", show_alert=True)
         return
     
     try:
@@ -1599,14 +3852,17 @@ async def admin_remove_confirm_callback(client: Client, cq: CallbackQuery):
     )
     await cq.answer()
 
-@Client.on_callback_query(filters.regex(r"^_admin_remove_do_(\d+)$") & is_owner_filter)
+@Client.on_callback_query(filters.regex(r"^_admin_remove_do_(\d+)$") & can_manage_admins_filter)
 async def admin_remove_do_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
     admin_id = int(cq.matches[0].group(1))
-    
+
+    if admin_id == OWNER_ID or admin_id in ENV_ADMIN_IDS:
+        await cq.answer("❌ .env adminlarni o'chirib bo'lmaydi!", show_alert=True)
+        return
+    if admin_id == cq.from_user.id and not is_owner(cq.from_user.id):
+        await cq.answer("❌ O'zingizni adminlikdan olisha olmaysiz!", show_alert=True)
+        return
+
     await remove_admin(admin_id)
     
     await log_admin_action(cq.from_user.id, "remove_admin", admin_id)
@@ -1656,32 +3912,46 @@ async def admin_remove_do_callback(client: Client, cq: CallbackQuery):
         reply_markup=InlineKeyboardMarkup(buttons)
     )
 
-@Client.on_callback_query(filters.regex("^admin_add_new$") & is_owner_filter)
+@Client.on_callback_query(filters.regex("^admin_add_new$") & can_manage_admins_filter)
 async def admin_add_new_callback(client: Client, cq: CallbackQuery):
-    if not is_owner(cq.from_user.id):
-        await cq.answer("❌ Bu bo'lim faqat Owner uchun!", show_alert=True)
-        return
-    
     from config import user_states
     user_states[cq.from_user.id] = "admin_add_new"
-    
+
     await cq.message.edit_text(
         "➕ **Yangi admin qo'shish**\n\n"
         "User ID yoki @username yuboring:\n"
         "Masalan: `123456789` yoki `@username`",
         reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_manage_admins")
+            InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_add_cancel")
         ]])
     )
     await cq.answer()
 
-@Client.on_message(filters.private & filters.text)
+
+@Client.on_callback_query(filters.regex("^admin_add_cancel$") & can_manage_admins_filter)
+async def admin_add_cancel_callback(client: Client, cq: CallbackQuery):
+    from config import user_states
+    user_states.pop(cq.from_user.id, None)
+    await cq.message.edit_text(
+        "👑 **Adminlarni boshqarish**\n\nAdmin qo'shish bekor qilindi.",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("👥 Adminlar ro'yxati", callback_data="admin_manage_admins"),
+            InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+        ]])
+    )
+    await cq.answer()
+
+@Client.on_message(filters.private, group=-2)
 async def admin_add_handler(client: Client, message: Message):
     from config import user_states
     from pyrogram import ContinuePropagation
     uid = message.from_user.id
     
     state = user_states.get(uid)
+    
+    # Skip if this is a command
+    if message.text and message.text.startswith("/"):
+        raise ContinuePropagation
     if state == "broadcast_waiting_text":
         broadcast_text = message.text.strip()
         if not broadcast_text:
@@ -1738,28 +4008,22 @@ async def admin_add_handler(client: Client, message: Message):
         )
         return
     
-    if isinstance(state, str) and state.startswith("admin_fj_add_name|"):
-        from plugins.force_join import handle_admin_add_name_input
-        await handle_admin_add_name_input(client, message)
-        return
-
-    if state == "admin_fj_add_channel":
-        user_states.pop(uid, None)
-        from plugins.force_join import handle_admin_add_channel_input
-        await handle_admin_add_channel_input(client, message)
-        return
+    # Force-join states are now handled by force_join.py with higher priority (group=-10)
+    if state in ("admin_fj_add_channel",) or (isinstance(state, str) and state.startswith("admin_fj_add_name|")):
+        raise ContinuePropagation
 
     if state == "admin_add_new":
-        if not is_owner(uid):
+        if not await _can_manage_admins(None, None, message):
             user_states.pop(uid, None)
-            await message.reply_text("❌ Bu bo'lim faqat Owner uchun!")
+            await message.reply_text("⛔ Sizda bu bo'lim uchun ruxsat yo'q!")
             return
     else:
         raise ContinuePropagation
 
     import re as _re
 
-    user_states.pop(uid, None)
+    # NOTE: state intentionally NOT popped here — invalid input keeps the
+    # flow alive so the admin can retry or cancel explicitly.
     raw = (message.text or "").strip()
     lowered = raw.lower()
 
@@ -1771,7 +4035,7 @@ async def admin_add_handler(client: Client, message: Message):
             "Faqat **user ID** yoki **@username** yuboring:\n"
             "Masalan: `123456789` yoki `@username`",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
         )
         return
@@ -1790,7 +4054,7 @@ async def admin_add_handler(client: Client, message: Message):
                 f"❌ `@{query}` Telegramda topilmadi yoki bu kanal/guruh.\n"
                 "Faqat odam akkountining ID yoki @username yuboring.",
                 reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
             )
             return
@@ -1799,7 +4063,7 @@ async def admin_add_handler(client: Client, message: Message):
                 f"❌ `@{query}` — bu **bot** akkounti!\n"
                 "Faqat odam (inson) akkountlarini admin qilish mumkin.",
                 reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
             )
             return
@@ -1810,7 +4074,7 @@ async def admin_add_handler(client: Client, message: Message):
             "Faqat **user ID** (`123456789`) yoki **@username** yuboring.\n"
             "Havola (t.me/...) yubormang!",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
         )
         return
@@ -1819,7 +4083,7 @@ async def admin_add_handler(client: Client, message: Message):
         await message.reply_text(
             f"❌ Bu foydalanuvchi allaqachon admin!",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
         )
         return
@@ -1834,7 +4098,7 @@ async def admin_add_handler(client: Client, message: Message):
         await message.reply_text(
             "❌ Foydalanuvchi topilmadi! ID noto'g'ri yoki bu kanal/guruh.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
         )
         return
@@ -1844,7 +4108,7 @@ async def admin_add_handler(client: Client, message: Message):
             f"❌ `{target_id}` — bu **bot** akkounti!\n"
             "Faqat odam (inson) akkountlarini admin qilish mumkin.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")
+                InlineKeyboardButton("🔙 Admin panel", callback_data="admin_add_cancel")
             ]])
         )
         return
@@ -1860,6 +4124,7 @@ async def admin_add_handler(client: Client, message: Message):
     
     import time
     admin_date = int(time.time())
+    user_states.pop(uid, None)  # success — clear add-admin state
     await add_admin(target_id, joined_date, admin_date)
     
     await log_admin_action(message.from_user.id, "add_admin", target_id, f"Joined: {joined_date}, Admin date: {admin_date}")
@@ -2448,7 +4713,7 @@ async def admin_ref_toggle_callback(client: Client, cq: CallbackQuery):
 # Promo codes section
 @Client.on_callback_query(filters.regex("^admin_promo_codes$") & is_admin_callback_filter)
 async def admin_promo_codes_callback(client: Client, cq: CallbackQuery):
-    if not await can_manage_users(cq.from_user.id):
+    if not await can_manage_promo(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
 
@@ -2493,7 +4758,7 @@ promo_creation_states = {}
 
 @Client.on_callback_query(filters.regex("^admin_promo_create$") & is_admin_callback_filter)
 async def admin_promo_create_callback(client: Client, cq: CallbackQuery):
-    if not await can_manage_users(cq.from_user.id):
+    if not await can_manage_promo(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
 
@@ -2519,6 +4784,10 @@ async def admin_promo_cancel_callback(client: Client, cq: CallbackQuery):
 async def admin_promo_create_message_handler(client: Client, message: Message):
     user_id = message.from_user.id
     if user_id not in promo_creation_states:
+        return
+    if not await can_manage_promo(user_id):
+        promo_creation_states.pop(user_id, None)
+        await message.reply_text("⛔ Sizda bu bo'lim uchun ruxsat yo'q!")
         return
     
     state = promo_creation_states[user_id]
@@ -2643,7 +4912,7 @@ async def admin_promo_create_message_handler(client: Client, message: Message):
 
 @Client.on_callback_query(filters.regex(r"^admin_promo_toggle_(\d+)$") & is_admin_callback_filter)
 async def admin_promo_toggle_callback(client: Client, cq: CallbackQuery):
-    if not await can_manage_users(cq.from_user.id):
+    if not await can_manage_promo(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
 
@@ -2665,7 +4934,7 @@ async def admin_promo_toggle_callback(client: Client, cq: CallbackQuery):
 
 @Client.on_callback_query(filters.regex(r"^admin_promo_delete_(\d+)$") & is_admin_callback_filter)
 async def admin_promo_delete_callback(client: Client, cq: CallbackQuery):
-    if not await can_manage_users(cq.from_user.id):
+    if not await can_manage_promo(cq.from_user.id):
         await cq.answer("❌ Foydalanuvchilarni boshqarish huquqi yo'q!", show_alert=True)
         return
 
@@ -2674,3 +4943,621 @@ async def admin_promo_delete_callback(client: Client, cq: CallbackQuery):
     
     await cq.answer("✅ Promokod o'chirildi")
     await admin_promo_codes_callback(client, cq)
+
+
+# ===================== AI feedback viewer =====================
+
+_FEEDBACK_JSONL = os.path.join(config.BASE_DIR, "data", "ai_feedback.jsonl")
+
+
+def _read_ai_feedback(limit: int = 15):
+    import json as _json
+    try:
+        if not os.path.exists(_FEEDBACK_JSONL):
+            return []
+        with open(_FEEDBACK_JSONL, "r", encoding="utf-8") as f:
+            lines = [l for l in f.read().splitlines() if l.strip()]
+        out = []
+        for l in lines[-limit:]:
+            try:
+                out.append(_json.loads(l))
+            except Exception:
+                continue
+        return list(reversed(out))
+    except Exception:
+        return []
+
+
+@Client.on_callback_query(filters.regex(r"^adm_ai_feedback$") & is_admin_callback_filter)
+async def adm_ai_feedback_callback(client: Client, cq: CallbackQuery):
+    entries = _read_ai_feedback(15)
+    if not entries:
+        text = "📝 **AI Taklif va Muammolar**\n\nHozircha yozuvlar yo'q."
+    else:
+        lines = ["📝 **AI Taklif va Muammolar** (so'nggi 15)\n"]
+        for e in entries:
+            tag = "🐛 Bug" if e.get("type") == "bug" else "💡 Taklif"
+            uname = f"@{e.get('username')}" if e.get("username") else f"ID:{e.get('user_id')}"
+            ts = (e.get("timestamp") or "")[:16].replace("T", " ")
+            lines.append(f"{tag} • {uname} • `{ts}`\n   {e.get('text','')[:200]}")
+        text = "\n\n".join(lines)
+    
+    await cq.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
+        ]),
+        parse_mode=ParseMode.MARKDOWN
+    )
+    await cq.answer()
+
+
+# ===================== Calculator Admin Panel =====================
+
+_calc_admin_states = {}  # admin_id -> {"mode": str}
+
+
+async def _build_calc_admin_text() -> str:
+    """Build calculator admin panel text."""
+    from database import get_calc_enabled, get_calc_api_base_url, get_calc_api_model, get_calc_api_key
+    
+    enabled = await get_calc_enabled()
+    status = "🟢 Yoniq" if enabled else "🔴 O'chiq"
+    
+    base_url = await get_calc_api_base_url()
+    model = await get_calc_api_model()
+    api_key = await get_calc_api_key()
+    
+    # Strict key masking
+    if api_key and len(api_key) >= 10:
+        masked_key = f"{api_key[:6]}••••••••••{api_key[-4:]}"
+    else:
+        masked_key = "⚪ O'rnatilmagan"
+    
+    lines = [
+        "🧮 **Kalkulyator Boshqaruvi**\n\n",
+        f"**Holat:** {status}\n\n",
+        "**API Sozlamalari:**\n",
+    ]
+    
+    if base_url:
+        lines.append(f"🌐 Base URL: `{base_url}`\n")
+    else:
+        lines.append("🌐 Base URL: ⚪ O'rnatilmagan\n")
+    
+    if model:
+        lines.append(f"🤖 Model: `{model}`\n")
+    else:
+        lines.append("🤖 Model: ⚪ O'rnatilmagan\n")
+    
+    lines.append(f"🔑 API Kalit: `{masked_key}`\n")
+    
+    return "".join(lines)
+
+
+async def _build_calc_admin_keyboard() -> InlineKeyboardMarkup:
+    """Build calculator admin panel keyboard."""
+    from database import get_calc_enabled, get_calc_api_base_url, get_calc_api_key
+    
+    enabled = await get_calc_enabled()
+    toggle_label = "🔴 O'chirish" if enabled else "🟢 Yoqish"
+    
+    base_url = await get_calc_api_base_url()
+    api_key = await get_calc_api_key()
+    
+    rows = [
+        [InlineKeyboardButton(toggle_label, callback_data="calc_toggle_enabled")],
+        [InlineKeyboardButton("🌐 Base URL", callback_data="calc_set_base_url")],
+    ]
+    
+    # API settings - gated by can_manage_calc_api
+    if api_key:
+        rows.append([InlineKeyboardButton("🔑 API Kalitni o'chirish", callback_data="calc_clear_api_key")])
+    else:
+        rows.append([InlineKeyboardButton("🔑 API Kalit", callback_data="calc_set_api_key")])
+    
+    if base_url and api_key:
+        rows.append([InlineKeyboardButton("📋 Mavjud modellar", callback_data="calc_fetch_models")])
+    
+    if api_key:
+        rows.append([InlineKeyboardButton("🤖 Model kiritish", callback_data="calc_set_model")])
+    
+    rows.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    
+    return InlineKeyboardMarkup(rows)
+
+
+@Client.on_callback_query(filters.regex("^admin_calculator$") & is_admin_callback_filter)
+async def admin_calculator_callback(client: Client, cq: CallbackQuery):
+    """Show calculator admin panel."""
+    if not await can_manage_calculator(cq.from_user.id):
+        await cq.answer("❌ Sizda Kalkulyator boshqaruvi huquqi yo'q!", show_alert=True)
+        return
+    
+    text = await _build_calc_admin_text()
+    kb = await _build_calc_admin_keyboard()
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^calc_toggle_enabled$") & is_admin_callback_filter)
+async def calc_toggle_enabled_callback(client: Client, cq: CallbackQuery):
+    """Toggle calculator enabled status."""
+    if not await can_manage_calculator(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
+        return
+    
+    from database import get_calc_enabled, set_calc_enabled
+    current = await get_calc_enabled()
+    new_val = not current
+    await set_calc_enabled(new_val)
+    status = "🟢 YONIQ" if new_val else "🔴 O'CHIQ"
+    await cq.answer(f"🧮 Kalkulyator: {status}", show_alert=True)
+    
+    # Refresh panel
+    text = await _build_calc_admin_text()
+    kb = await _build_calc_admin_keyboard()
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+
+
+@Client.on_callback_query(filters.regex("^calc_set_base_url$") & is_admin_callback_filter)
+async def calc_set_base_url_callback(client: Client, cq: CallbackQuery):
+    """Prompt for API base URL."""
+    if not await can_manage_calc_api(cq.from_user.id):
+        await cq.answer("❌ Sizda API sozlamalari huquqi yo'q!", show_alert=True)
+        return
+    
+    _calc_admin_states[cq.from_user.id] = {"mode": "set_base_url"}
+    await cq.message.edit_text(
+        "🌐 **API Base URL**\n\n"
+        "OpenAI-compatible API endpoint manzilini kiriting:\n\n"
+        "Masalan: `https://api.openai.com/v1`",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+        ]),
+        parse_mode=ParseMode.MARKDOWN
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^calc_set_api_key$") & is_admin_callback_filter)
+async def calc_set_api_key_callback(client: Client, cq: CallbackQuery):
+    """Prompt for API key."""
+    if not await can_manage_calc_api(cq.from_user.id):
+        await cq.answer("❌ Sizda API sozlamalari huquqi yo'q!", show_alert=True)
+        return
+    
+    _calc_admin_states[cq.from_user.id] = {"mode": "set_api_key"}
+    await cq.message.edit_text(
+        "🔑 **API Kalit**\n\n"
+        "API kalitini kiriting. Kalit hech qachon to'liq ko'rsatilmaydi:\n\n"
+        "Masalan: `sk-...`",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+        ]),
+        parse_mode=ParseMode.MARKDOWN
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^calc_clear_api_key$") & is_admin_callback_filter)
+async def calc_clear_api_key_callback(client: Client, cq: CallbackQuery):
+    """Clear API key."""
+    if not await can_manage_calc_api(cq.from_user.id):
+        await cq.answer("❌ Sizda API sozlamalari huquqi yo'q!", show_alert=True)
+        return
+    
+    from database import clear_calc_api_key
+    await clear_calc_api_key()
+    await cq.answer("✅ API kalit o'chirildi")
+    
+    # Refresh panel
+    text = await _build_calc_admin_text()
+    kb = await _build_calc_admin_keyboard()
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+
+
+@Client.on_callback_query(filters.regex("^calc_set_model$") & is_admin_callback_filter)
+async def calc_set_model_callback(client: Client, cq: CallbackQuery):
+    """Prompt for model ID."""
+    if not await can_manage_calc_api(cq.from_user.id):
+        await cq.answer("❌ Sizda API sozlamalari huquqi yo'q!", show_alert=True)
+        return
+    
+    _calc_admin_states[cq.from_user.id] = {"mode": "set_model"}
+    await cq.message.edit_text(
+        "🤖 **Model ID**\n\n"
+        "Foydalanish uchun model ID sini kiriting:\n\n"
+        "Masalan: `gpt-4o` yoki `claude-3-opus-20240229`",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+        ]),
+        parse_mode=ParseMode.MARKDOWN
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^calc_fetch_models$") & is_admin_callback_filter)
+async def calc_fetch_models_callback(client: Client, cq: CallbackQuery):
+    """Fetch available models from API."""
+    if not await can_manage_calc_api(cq.from_user.id):
+        await cq.answer("❌ Sizda API sozlamalari huquqi yo'q!", show_alert=True)
+        return
+    
+    from database import get_calc_api_base_url, get_calc_api_key
+    base_url = await get_calc_api_base_url()
+    api_key = await get_calc_api_key()
+    
+    if not base_url or not api_key:
+        await cq.answer("❌ Avval Base URL va API kalitni o'rnating!", show_alert=True)
+        return
+    
+    await cq.message.edit_text(
+        "📋 **Mavjud modellar yuklanmoqda...**\n\n"
+        "Iltimos, kuting...",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+        ])
+    )
+    
+    try:
+        import aiohttp
+        endpoint = f"{base_url.rstrip('/')}/models"
+        headers = {"Authorization": f"Bearer {api_key}"}
+        
+        async with aiohttp.ClientSession() as session:
+            async with session.get(endpoint, headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    models = data.get("data", [])
+                    
+                    # Sort: vision/flash/pro first, then alphabetically
+                    def model_sort_key(m):
+                        mid = m.get("id", "")
+                        if any(k in mid.lower() for k in ["vision", "flash", "pro"]):
+                            return (0, mid)
+                        return (1, mid)
+                    
+                    models.sort(key=model_sort_key)
+                    
+                    # Limit to 35 models
+                    models = models[:35]
+                    
+                    if models:
+                        lines = ["📋 **Mavjud modellar**\n\n"]
+                        lines.append("Model ID sini nusxalash uchun ustiga bosing:\n\n")
+                        
+                        for m in models:
+                            mid = m.get("id", "")
+                            lines.append(f"<code>{mid}</code>\n")
+                        
+                        lines.append("\nNusxalang va pastdagi '🤖 Model kiritish' tugmasini bosing.")
+                        
+                        text = "".join(lines)
+                        
+                        # Auto-enter model input state
+                        _calc_admin_states[cq.from_user.id] = {"mode": "set_model"}
+                        
+                        await cq.message.edit_text(
+                            text,
+                            reply_markup=InlineKeyboardMarkup([
+                                [InlineKeyboardButton("🤖 Model kiritish", callback_data="calc_set_model")],
+                                [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+                            ]),
+                            parse_mode=ParseMode.HTML
+                        )
+                    else:
+                        await cq.message.edit_text(
+                            "📋 **Mavjud modellar**\n\n"
+                            "❌ Hech qanday model topilmadi.",
+                            reply_markup=InlineKeyboardMarkup([
+                                [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+                            ])
+                        )
+                else:
+                    await cq.message.edit_text(
+                        f"📋 **Mavjud modellar**\n\n"
+                        f"❌ Xatolik: HTTP {resp.status}",
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+                        ])
+                    )
+    except Exception as e:
+        await cq.message.edit_text(
+            f"📋 **Mavjud modellar**\n\n"
+            f"❌ Xatolik: {str(e)}",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_calculator")]
+            ])
+        )
+    
+    await cq.answer()
+
+
+# Calculator admin input handler
+@Client.on_message(filters.private & filters.text, group=-10)
+async def calc_admin_input_handler(client: Client, message: Message):
+    """Handle calculator admin input."""
+    uid = message.from_user.id
+    if uid not in _calc_admin_states:
+        return
+    
+    state = _calc_admin_states.pop(uid)
+    mode = state.get("mode")
+    text = message.text.strip()
+    
+    from database import set_calc_api_base_url, set_calc_api_key, set_calc_api_model
+    
+    if mode == "set_base_url":
+        await set_calc_api_base_url(text)
+        await message.reply_text(
+            f"✅ Base URL yangilandi: `{text}`",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧮 Kalkulyator", callback_data="admin_calculator")]
+            ]),
+            parse_mode=ParseMode.MARKDOWN
+        )
+    elif mode == "set_api_key":
+        await set_calc_api_key(text)
+        # Show masked confirmation
+        if len(text) >= 10:
+            masked = f"{text[:6]}••••••••••{text[-4:]}"
+        else:
+            masked = "••••••••••"
+        await message.reply_text(
+            f"✅ API kalit yangilandi: `{masked}`",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧮 Kalkulyator", callback_data="admin_calculator")]
+            ]),
+            parse_mode=ParseMode.MARKDOWN
+        )
+    elif mode == "set_model":
+        await set_calc_api_model(text)
+        await message.reply_text(
+            f"✅ Model yangilandi: `{text}`",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧮 Kalkulyator", callback_data="admin_calculator")]
+            ]),
+            parse_mode=ParseMode.MARKDOWN
+        )
+    else:
+        # Invalid state, return to panel
+        await message.reply_text(
+            "❌ Noto'g'ri holat. Admin panelga qaytish.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧮 Kalkulyator", callback_data="admin_calculator")]
+            ])
+        )
+
+
+@Client.on_callback_query(filters.regex(r"^adm_ai_feedback_clear$") & is_admin_callback_filter)
+async def adm_ai_feedback_clear_callback(client: Client, cq: CallbackQuery):
+    if not is_owner(cq.from_user.id):
+        await cq.answer("❌ Faqat Owner tozalay oladi!", show_alert=True)
+        return
+    try:
+        if os.path.exists(_FEEDBACK_JSONL):
+            os.remove(_FEEDBACK_JSONL)
+        await cq.answer("✅ Ro'yxat tozalandi!")
+    except Exception as e:
+        await cq.answer(f"❌ Xatolik: {e}", show_alert=True)
+        return
+    await adm_ai_feedback_callback(client, cq)
+
+
+# ===================== Free Trial Admin Callbacks =====================
+
+@Client.on_callback_query(filters.regex("^free_trial_toggle$") & is_admin_callback_filter)
+async def free_trial_toggle_callback(client: Client, cq: CallbackQuery):
+    """Toggle free trial enabled status."""
+    from database import get_free_trial_enabled, set_free_trial_enabled
+    current = await get_free_trial_enabled()
+    new_val = not current
+    await set_free_trial_enabled(new_val)
+    status = "🟢 YONIQ" if new_val else "🔴 O'CHIQ"
+    await cq.answer(f"🎁 Free Trial: {status}", show_alert=True)
+    
+    # Refresh admin panel
+    lang = "uz"
+    user = await get_known_user(cq.from_user.id)
+    if user:
+        lang = user.get("language", "uz")
+    kb = await _build_admin_keyboard(cq.from_user.id, lang)
+    await cq.message.edit_reply_markup(reply_markup=kb)
+
+
+@Client.on_callback_query(filters.regex("^free_trial_days$") & is_admin_callback_filter)
+async def free_trial_days_callback(client: Client, cq: CallbackQuery):
+    """Show free trial days selection."""
+    from database import get_free_trial_days
+    current_days = await get_free_trial_days()
+    
+    text = f"⏳ **Trial muddati (kun)**\n\nHozirgi: {current_days} kun\n\nYangi muddatni tanlang:"
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("1 kun", callback_data="free_trial_set_1")],
+        [InlineKeyboardButton("3 kun", callback_data="free_trial_set_3")],
+        [InlineKeyboardButton("5 kun", callback_data="free_trial_set_5")],
+        [InlineKeyboardButton("7 kun", callback_data="free_trial_set_7")],
+        [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
+    ])
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^free_trial_set_(\\d+)$") & is_admin_callback_filter)
+async def free_trial_set_callback(client: Client, cq: CallbackQuery):
+    """Set free trial days."""
+    from database import set_free_trial_days
+    days = int(cq.matches[0].group(1))
+    await set_free_trial_days(days)
+    await cq.answer(f"✅ Trial muddati {days} kunga o'zgartirildi", show_alert=True)
+    
+    # Refresh admin panel
+    lang = "uz"
+    user = await get_known_user(cq.from_user.id)
+    if user:
+        lang = user.get("language", "uz")
+    kb = await _build_admin_keyboard(cq.from_user.id, lang)
+    await cq.message.edit_reply_markup(reply_markup=kb)
+
+
+# ===================== VentoGuard Admin Callbacks =====================
+
+@Client.on_callback_query(filters.regex("^vg_admin_archive$") & is_admin_callback_filter)
+async def vg_admin_archive_callback(client: Client, cq: CallbackQuery):
+    """Show VentoGuard archive settings."""
+    from plugins.ventoguard import get_guard_archive_chat_id
+    
+    archive_id = await get_guard_archive_chat_id()
+    
+    if archive_id:
+        text = f"🛡 **VentoGuard Arxiv Sozlamalari**\n\nArxiv chat ID: `{archive_id}`\n\nXavfli fayllar shu chatga arxivlanadi."
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 O'zgartirish", callback_data="vg_set_archive")],
+            [InlineKeyboardButton("🗑 O'chirish", callback_data="vg_remove_archive")],
+            [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
+        ])
+    else:
+        text = "🛡 **VentoGuard Arxiv Sozlamalari**\n\nArxiv chat sozlanmagan.\n\nXavfli fayllar arxivlanmaydi (tavsiya etilmaydi)!"
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("➕ Sozlash", callback_data="vg_set_archive")],
+            [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
+        ])
+    
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vg_set_archive$") & is_admin_callback_filter)
+async def vg_set_archive_callback(client: Client, cq: CallbackQuery):
+    """Prompt for archive chat ID."""
+    user_states[cq.from_user.id] = "waiting_for_vg_archive_id"
+    
+    text = "🛡 **VentoGuard Arxiv Chat**\n\nArxiv chat ID sini kiriting:\n\n"
+    "Bu chat xavfli fayllar (.apk, .exe, .bat, .scr) uchun arxiv bo'ladi.\n\n"
+    "Chat ID ni olish uchun:\n"
+    "1. Botni arxiv qilmoqchi bo'lgan guruhga qo'shing\n"
+    "2. Guruhda `/setguardarchive` buyrug'ini yuboring\n"
+    "3. Yoki chat ID ni qo'lda kiriting (masalan: `-1001234567890`)"
+    
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔙 Orqaga", callback_data="vg_admin_archive")]
+    ])
+    
+    await cq.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vg_remove_archive$") & is_admin_callback_filter)
+async def vg_remove_archive_callback(client: Client, cq: CallbackQuery):
+    """Remove archive chat."""
+    from plugins.ventoguard import set_guard_archive_chat_id
+    
+    await set_guard_archive_chat_id(0)
+    await cq.answer("✅ Arxiv chat o'chirildi")
+    
+    # Refresh panel
+    await vg_admin_archive_callback(client, cq)
+
+
+@Client.on_message(filters.private & filters.text & is_admin_filter, group=-5)
+async def vg_archive_id_handler(client: Client, message: Message):
+    """Handle archive chat ID input."""
+    uid = message.from_user.id
+    state = user_states.get(uid)
+    
+    # Check if waiting for archive ID OR if message looks like a chat ID (negative number)
+    text = message.text.strip()
+    is_chat_id = text.startswith("-") and text.lstrip("-").isdigit()
+    
+    if state != "waiting_for_vg_archive_id" and not is_chat_id:
+        raise ContinuePropagation
+    
+    user_states.pop(uid, None)
+    
+    try:
+        chat_id = int(text)
+        from plugins.ventoguard import set_guard_archive_chat_id
+        
+        await set_guard_archive_chat_id(chat_id)
+        await message.reply_text(
+            f"✅ Arxiv chat ID `{chat_id}` sozlandi!",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
+            ]),
+            parse_mode=ParseMode.MARKDOWN
+        )
+    except ValueError:
+        await message.reply_text("❌ Noto'g'ri format! Chat ID raqam bo'lishi kerak (masalan: -1001234567890).")
+    except Exception as e:
+        logger.error(f"VentoGuard archive set error: {e}")
+        await message.reply_text(f"❌ Xatolik: {str(e)}")
+
+
+@Client.on_message(filters.command("setguardarchive") & filters.group)
+async def setguardarchive_command(client: Client, message: Message):
+    """Set guard archive chat from within the archive group."""
+    if not await is_admin(message.from_user.id):
+        return
+    
+    chat_id = message.chat.id
+    from plugins.ventoguard import set_guard_archive_chat_id
+    
+    await set_guard_archive_chat_id(chat_id)
+    await message.reply_text(
+        f"✅ Bu guruh VentoGuard arxivi sifatida sozlandi! (ID: {chat_id})"
+    )
+
+
+# ===================== VentoMusic Admin Callbacks =====================
+
+@Client.on_callback_query(filters.regex("^music_toggle$") & is_admin_callback_filter)
+async def music_toggle_callback(client: Client, cq: CallbackQuery):
+    """Toggle VentoMusic enabled status."""
+    from plugins.ventomusic import get_music_enabled, set_music_enabled
+    current = await get_music_enabled()
+    new_val = not current
+    await set_music_enabled(new_val)
+    status = "🟢 YONIQ" if new_val else "🔴 O'CHIQ"
+    await cq.answer(f"🎵 VentoMusic: {status}", show_alert=True)
+    
+    # Refresh admin panel
+    lang = "uz"
+    user = await get_known_user(cq.from_user.id)
+    if user:
+        lang = user.get("language", "uz")
+    kb = await _build_admin_keyboard(cq.from_user.id, lang)
+    await cq.message.edit_reply_markup(reply_markup=kb)
+
+
+@Client.on_callback_query(filters.regex("^news_toggle$") & is_admin_callback_filter)
+async def news_toggle_callback(client: Client, cq: CallbackQuery):
+    """Toggle VentoNews enabled status."""
+    from plugins.ventonews import get_news_enabled, set_news_enabled
+    current = await get_news_enabled()
+    new_val = not current
+    await set_news_enabled(new_val)
+    status = "🟢 YONIQ" if new_val else "🔴 O'CHIQ"
+    await cq.answer(f"📰 VentoNews: {status}", show_alert=True)
+    
+    # Refresh admin panel
+    lang = "uz"
+    user = await get_known_user(cq.from_user.id)
+    if user:
+        lang = user.get("language", "uz")
+    kb = await _build_admin_keyboard(cq.from_user.id, lang)
+    await cq.message.edit_reply_markup(reply_markup=kb)
+
+
+@Client.on_callback_query(filters.regex("^admin_news$") & is_admin_callback_filter)
+async def admin_news_callback(client: Client, cq: CallbackQuery):
+    """Open VentoNews management screen."""
+    from plugins.ventonews import admin_news_menu
+    await admin_news_menu(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^admin_tv$") & is_admin_callback_filter)
+async def admin_tv_callback(client: Client, cq: CallbackQuery):
+    """Open VentoTV management screen."""
+    from plugins.ventotv import admin_tv_menu
+    await admin_tv_menu(client, cq)

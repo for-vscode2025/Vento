@@ -4,6 +4,8 @@ import logging
 import time
 import os
 
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
@@ -16,6 +18,17 @@ logger = logging.getLogger(__name__)
 if sys.platform != "win32":
     asyncio.set_event_loop_policy(asyncio.DefaultEventLoopPolicy())
 
+# NTP atomic clock sync: patch Pyrogram MsgId timestamp source (zero-admin)
+try:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+    import ntp_sync
+    _ntp_offset, _ntp_ok = ntp_sync.sync_and_patch()
+    logger.info(f"NTP sync: offset={_ntp_offset:+.3f}s patched={_ntp_ok}")
+except Exception as _ntp_err:
+    logger.warning(f"NTP sync skipped: {_ntp_err}")
+
 from pyrogram import Client, idle
 from pyrogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats, MenuButtonWebApp, WebAppInfo
 import fork_recovery  # noqa: E402
@@ -25,11 +38,14 @@ import config
 from database import init_db, get_all_users, remove_user, mark_user_warned, get_known_user
 from locales import get_text
 from queue_manager import queue_manager
-from plugins.utag import utag_timer_background_task
+from plugins.utag import utag_timer_background_task, start_utag_sessions
 from plugins.timer import shutdown_timers
 from login_system import login_service
 from service_initializer import initialize_services
 from refresh_sessions import daily_session_refresh_task
+from plugins.holidays import holiday_scheduler_task
+from plugins.alarm import alarm_scheduler_task
+from plugins.auto_secretary import start_enabled_auto_secretary_sessions
 
 try:
     from eco_mode import get_limits as _eco_lim, is_eco_sync as _eco_sync
@@ -37,18 +53,7 @@ try:
 except Exception:
     _ECO_WORKERS = 4
 
-app = Client(
-    "empire_bot_session",
-    api_id=API_ID,
-    api_hash=API_HASH,
-    bot_token=BOT_TOKEN,
-    workdir=BASE_DIR,
-    plugins=dict(root="plugins"),
-    workers=_ECO_WORKERS,
-    device_model="iPhone",
-    app_version="11.7.2",
-    system_version="iOS 17.5.1"
-)
+app = None
 
 async def subscription_checker():
     while True:
@@ -57,8 +62,8 @@ async def subscription_checker():
             users = await get_all_users()
             for user in users:
                 user_id = user["user_id"]
-                expiry = user["expiry_date"]
-                warned = user["warned"]
+                expiry = user.get("expiry_date") or 0
+                warned = user.get("warned") or 0
                 
                 user_info = await get_known_user(user_id)
                 lang = user_info.get("language", "uz") if user_info else "uz"
@@ -139,18 +144,14 @@ async def register_bot_commands():
         logger.warning("Bot command registration failed: %r", e)
 
 
+    # Reset chat menu button to default — the "🚀 Vento App" entry point is the
+    # dynamic reply-keyboard button in plugins/menu.py (always reads live MINI_APP_URL).
     try:
         import json
         import urllib.request
-        from config import MINI_APP_URL, BOT_TOKEN as _BOT_TOKEN
+        _BOT_TOKEN = config.BOT_TOKEN
         url = f"https://api.telegram.org/bot{_BOT_TOKEN}/setChatMenuButton"
-        payload = {
-            "menu_button": {
-                "type": "web_app",
-                "text": "Mini App",
-                "web_app": {"url": MINI_APP_URL}
-            }
-        }
+        payload = {"menu_button": {"type": "default"}}
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -165,11 +166,11 @@ async def register_bot_commands():
 
         result = await asyncio.to_thread(_post_menu_button)
         if result.get("ok"):
-            logger.info("Menu button set to Mini App: %s", MINI_APP_URL)
+            logger.info("Menu button reset to default (Mini App via keyboard button)")
         else:
             logger.warning("Menu button API response: %s", result)
     except Exception as e:
-        logger.warning("Menu button setup failed: %r", e)
+        logger.warning("Menu button reset failed: %r", e)
 
 
 async def main():
@@ -183,10 +184,19 @@ async def main():
         logger.info(f"Mode: {get_mode_description(_mode)} | limits={_lim}")
     except Exception as e:
         logger.warning(f"Mode o'qilmadi: {e}")
-    
+
     logger.info("Ma'lumotlar bazasi jadvallari tayyorlanmoqda...")
     from database import init_database_tables
     await init_database_tables()
+
+    # Clear all in-memory user states on startup to prevent stale state bleeding
+    logger.info("Tozalash: barcha foydalanuvchi holatlari tozalanmoqda...")
+    config.user_states.clear()
+    config.login_data.clear()
+    config.stop_flags.clear()
+    config.pause_flags.clear()
+    config.user_settings.clear()
+    logger.info("Tozalash: foydalanuvchi holatlari tozalandi.")
     
     logger.info("Adminlar ro'yxati yuklanmoqda...")
     await config.load_admin_ids_from_db()
@@ -199,6 +209,22 @@ async def main():
         return
     
     logger.info("Bot ishga tushmoqda...")
+    
+    global app
+    _volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    _session_name = os.path.join(SESSIONS_DIR, "vento_bot") if _volume_mount else "vento_bot"
+    app = Client(
+        _session_name,
+        api_id=API_ID,
+        api_hash=API_HASH,
+        bot_token=BOT_TOKEN,
+        workdir=BASE_DIR,
+        plugins=dict(root="plugins"),
+        workers=_ECO_WORKERS,
+        device_model="iPhone",
+        app_version="11.7.2",
+        system_version="iOS 17.5.1"
+    )
     config.bot_client = app
     
     vento_supervision.install_vento_supervision(app)
@@ -225,7 +251,90 @@ async def main():
 
     await _spawn_guarded("Daily Session Refresh", daily_session_refresh_task())
     logger.info("Daily session refresh ishga tushdi.")
-    
+
+    await _spawn_guarded("Holiday Scheduler", holiday_scheduler_task(app))
+    logger.info("Holiday scheduler (09:00 Asia/Tashkent) ishga tushdi.")
+
+    await _spawn_guarded("Alarm Scheduler", alarm_scheduler_task(app))
+    logger.info("Budilnik scheduler (15s, Asia/Tashkent) ishga tushdi.")
+
+    from plugins.weather import weather_scheduler_task
+    await _spawn_guarded("Weather Scheduler", weather_scheduler_task(app))
+    logger.info("Ob-havo scheduler (07:30 Asia/Tashkent) ishga tushdi.")
+
+    from plugins.bio_promo import bio_promo_background_task
+    await _spawn_guarded("Bio Promo", bio_promo_background_task(app))
+    logger.info("Bio promo background task ishga tushdi.")
+
+    # Start Mini App FastAPI server as sidecar
+    try:
+        import uvicorn
+        import sys
+        mini_app_path = os.path.join(os.path.dirname(BASE_DIR), "mini-app", "backend")
+        if os.path.exists(mini_app_path):
+            sys.path.insert(0, mini_app_path)
+            uvicorn_config = uvicorn.Config(
+                "main:app",
+                host="0.0.0.0",
+                port=8080,
+                log_level="info",
+            )
+            server = uvicorn.Server(uvicorn_config)
+            asyncio.create_task(server.serve())
+            logger.info("Mini App FastAPI server started on port 8080")
+        else:
+            logger.warning(f"Mini App backend not found at {mini_app_path}")
+    except Exception as e:
+        logger.warning(f"Failed to start Mini App server: {e}")
+
+    # Auto Cloudflare Quick Tunnel for Mini App (HTTPS exposure)
+    try:
+        from utils.tunnel import maybe_start_tunnel
+        await maybe_start_tunnel(app)
+    except Exception as e:
+        logger.warning(f"Tunnel starter xatosi: {e}")
+
+    # Start auto-secretary sessions for enabled users before idle
+    try:
+        asyncio.create_task(start_enabled_auto_secretary_sessions())
+        logger.info("Auto-secretary session starter task spawned before idle.")
+    except Exception as e:
+        logger.warning(f"Failed to spawn auto-secretary session starter: {e}")
+
+    # Start UTAG sessions for users with active sessions before idle
+    try:
+        asyncio.create_task(start_utag_sessions())
+        logger.info("UTAG session starter task spawned before idle.")
+    except Exception as e:
+        logger.warning(f"Failed to spawn UTAG session starter: {e}")
+
+    # Start PayBot if token is configured
+    try:
+        from plugins.paybot import start_paybot, get_paybot_token
+        if get_paybot_token():
+            await _spawn_guarded("PayBot", start_paybot())
+            logger.info("PayBot auto-start initiated.")
+        else:
+            logger.info("PayBot token not set, skipping auto-start.")
+    except Exception as e:
+        logger.warning(f"PayBot auto-start failed: {e}")
+
+    # Start daily analytics report scheduler (22:00 Asia/Tashkent)
+    try:
+        from plugins.chat_analytics import daily_report_scheduler_task
+        await _spawn_guarded("Analytics Daily Report", daily_report_scheduler_task(app))
+        logger.info("Analytics daily report scheduler (22:00) ishga tushdi.")
+    except Exception as e:
+        logger.warning(f"Analytics daily report scheduler failed: {e}")
+
+    # Start VentoNews RSS auto-poster
+    try:
+        from plugins.ventonews import rss_auto_poster_task
+        await _spawn_guarded("VentoNews RSS Auto-Poster", rss_auto_poster_task(app))
+        logger.info("VentoNews RSS auto-poster ishga tushdi.")
+    except Exception as e:
+        logger.warning(f"VentoNews RSS auto-poster failed: {e}")
+
     try:
         await idle()
     except Exception as e:
@@ -253,21 +362,74 @@ async def main():
         else:
             logger.exception(f"Bot kutilmagan xatolik bilan to'xtadi: {e}")
     finally:
+        logger.info("Shutdown sequence initiated...")
+        
+        # Stop Cloudflare tunnel
+        try:
+            from utils.tunnel import stop_tunnel
+            await stop_tunnel()
+        except Exception:
+            pass
+        
+        # Stop timers
         await shutdown_timers()
-
+        
+        # Stop alarm client
+        try:
+            from plugins.alarm import stop_alarm_client
+            await stop_alarm_client
+        except Exception:
+            pass
+        
+        # Stop all userbot clients from session_manager
+        try:
+            from session_manager import close_user_client
+            from database import get_all_users
+            users = await get_all_users()
+            for user in users:
+                user_id = user["user_id"]
+                try:
+                    await close_user_client(user_id)
+                except Exception as e:
+                    logger.warning(f"Failed to close userbot for user {user_id}: {e}")
+        except Exception as e:
+            logger.warning(f"Failed to stop userbot clients: {e}")
+        
+        # Cancel all background tasks with timeout
         current = asyncio.current_task()
         tasks_to_cancel = [
             task for task in list(_background_tasks)
             if task is not current and not task.done()
         ]
-        for task in tasks_to_cancel:
-            task.cancel()
         if tasks_to_cancel:
-            await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
-
+            logger.info(f"Cancelling {len(tasks_to_cancel)} background tasks...")
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks_to_cancel, return_exceptions=True),
+                    timeout=3.0
+                )
+            except asyncio.TimeoutError:
+                logger.warning("Background task cancellation timed out, forcing exit")
+        
+        # Stop bot client
         if app.is_connected:
-            await app.stop()
+            try:
+                await asyncio.wait_for(app.stop(), timeout=3.0)
+            except asyncio.TimeoutError:
+                logger.warning("Bot stop timed out, forcing exit")
+        
+        # Close database
+        try:
+            from database import close_db
+            await close_db()
+        except Exception:
+            pass
+        
         logger.info("Bot to'xtatildi.")
+        
+        # Force exit to prevent lingering threads from keeping process alive
+        logger.info("Forcing process exit...")
+        os._exit(0)
 
 
 _background_tasks: set = set()
@@ -304,8 +466,11 @@ async def _login_cleanup_task():
         await asyncio.sleep(300)
 
 if __name__ == "__main__":
-    loop = asyncio.get_event_loop()
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
     try:
         loop.run_until_complete(main())
     except KeyboardInterrupt:
         logger.info("Dastur foydalanuvchi tomonidan to'xtatildi.")
+    finally:
+        loop.close()

@@ -33,7 +33,7 @@ class LoginSettings:
                 "welcome": "👋 Xush kelibsiz! Botdan foydalanish uchun akkauntni ulang.",
                 "phone_request": "📱 Telefon raqamingizni xalqaro formatda kiriting:\n• UZ: `+998901234567`\n• RU/KZ: `+79001234567`\n• US: `+14155552671`\n• TR: `+905001234567`",
                 "phone_invalid": "❌ Noto'g'ri format. Xalqaro formatda kiriting (Masalan: `+998901234567` yoki `+79001234567`)",
-                "code_sent": "📨 **Kod yuborildi!**\n\n{delivery_info}\n\nKodni yuboring. Kodni `1 2 3 4 5 6`, `1.2.3.4.5.6` yoki boshqa ajratgichlar bilan ham kiritishingiz mumkin:",
+                "code_sent": "📨 **Kod yuborildi!**\n\n{delivery_info}\n\n⚠️ **Muhim:** Kod SMSga emas, Telegram ilovangizdagi rasmiy xizmat chatiga (`777000`) yuborildi — o'sha yerdagi 5 xonali kodni kiriting.\n\n🇷🇺 **Важно:** Код отправлен не по SMS, а в официальный сервисный чат Telegram (`777000`) — введите 5-значный код оттуда.\n\n🇬🇧 **Important:** The code was sent to Telegram's official service chat (`777000`), not via SMS — enter the 5-digit code from there.\n\nKodni yuboring. Kodni `1 2 3 4 5 6`, `1.2.3.4.5.6` yoki boshqa ajratgichlar bilan ham kiritishingiz mumkin:",
                 "code_invalid": "❌ Kod noto'g'ri yoki muddati o'tgan.\n\nQaytadan kodni kiriting:",
                 "password_request": "🔐 **Ikki bosqichli tekshiruv (2FA) yoqilgan!**\n\nParolni yuboring:",
                 "password_invalid": "❌ Parol xato.\n\nQaytadan parol kiriting:",

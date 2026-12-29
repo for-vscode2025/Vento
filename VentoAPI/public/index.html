@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VentoAPI - Dasturchilar Portali</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+            min-height: 100vh;
+            color: #fff;
+            padding: 20px;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        .header {
+            text-align: center;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border-radius: 20px;
+            margin-bottom: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+        .header h1 {
+            font-size: 24px;
+            background: linear-gradient(90deg, #00d4ff, #7b2cbf);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        .card {
+            background: rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(10px);
+            border-radius: 15px;
+            padding: 20px;
+            margin-bottom: 15px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .balance-card {
+            text-align: center;
+            background: linear-gradient(135deg, rgba(0, 212, 255, 0.2), rgba(123, 44, 191, 0.2));
+        }
+        .balance {
+            font-size: 36px;
+            font-weight: bold;
+            background: linear-gradient(90deg, #ffd700, #ffaa00);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        .tabs {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .tab {
+            flex: 1;
+            padding: 12px;
+            background: rgba(255, 255, 255, 0.1);
+            border: none;
+            border-radius: 10px;
+            color: #fff;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+        .tab.active {
+            background: linear-gradient(135deg, #00d4ff, #7b2cbf);
+        }
+        .tab-content {
+            display: none;
+        }
+        .tab-content.active {
+            display: block;
+        }
+        .btn {
+            width: 100%;
+            padding: 12px;
+            background: linear-gradient(135deg, #00d4ff, #7b2cbf);
+            border: none;
+            border-radius: 10px;
+            color: #fff;
+            font-size: 16px;
+            cursor: pointer;
+            margin-top: 10px;
+            transition: transform 0.2s;
+        }
+        .btn:hover {
+            transform: scale(1.02);
+        }
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.1);
+        }
+        .key-item {
+            background: rgba(255, 255, 255, 0.05);
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+        .key-masked {
+            font-family: monospace;
+            color: #00d4ff;
+        }
+        .console {
+            background: rgba(0, 0, 0, 0.5);
+            border-radius: 10px;
+            padding: 15px;
+            min-height: 200px;
+            font-family: monospace;
+            font-size: 14px;
+        }
+        .console-input {
+            width: 100%;
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 8px;
+            padding: 10px;
+            color: #fff;
+            margin-top: 10px;
+        }
+        .console-output {
+            margin-top: 15px;
+            white-space: pre-wrap;
+            color: #00ff88;
+        }
+        .status-online {
+            color: #00ff88;
+        }
+        .status-offline {
+            color: #ff4444;
+        }
+        .task-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.05);
+            border-radius: 10px;
+            margin-bottom: 10px;
+        }
+        .task-reward {
+            background: linear-gradient(135deg, #ffd700, #ffaa00);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🚀 VentoAPI</h1>
+            <p>Dasturchilar Portali</p>
+        </div>
+
+        <div class="card balance-card">
+            <p>🪙 VenCoin Balans</p>
+            <div class="balance" id="balance">0</div>
+        </div>
+
+        <div class="tabs">
+            <button class="tab active" onclick="showTab('keys')">🔑 API Keys</button>
+            <button class="tab" onclick="showTab('console')">🧪 Konsol</button>
+            <button class="tab" onclick="showTab('tasks')">📋 Vazifalar</button>
+        </div>
+
+        <div id="tab-keys" class="tab-content active">
+            <div class="card">
+                <h3>🔑 Mening API Kalitlarim</h3>
+                <div id="keys-list"></div>
+                <button class="btn" onclick="createKey()">➕ Yangi Kalit Yaratish</button>
+            </div>
+        </div>
+
+        <div id="tab-console" class="tab-content">
+            <div class="card">
+                <h3>🧪 Test Konsol</h3>
+                <select id="console-type" class="console-input">
+                    <option value="ai">🤖 AI API Test</option>
+                    <option value="ghost-stories">👻 Ghost Stories Test</option>
+                    <option value="ghost-posts">📰 Ghost Posts Test</option>
+                </select>
+                <input type="text" id="console-input" class="console-input" placeholder="Model yoki target...">
+                <button class="btn" onclick="runTest()">▶️ Testni Ishga Tushirish</button>
+                <div class="console">
+                    <div id="console-output" class="console-output">Natija bu yerda ko'rinadi...</div>
+                </div>
+            </div>
+        </div>
+
+        <div id="tab-tasks" class="tab-content">
+            <div class="card">
+                <h3>📋 Vazifalar</h3>
+                <div id="tasks-list">
+                    <p style="text-align: center; opacity: 0.7;">Hozircha vazifalar yo'q</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.ready();
+        tg.expand();
+
+        let balance = 0;
+        let keys = [];
+
+        function showTab(tabName) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            event.target.classList.add('active');
+            document.getElementById('tab-' + tabName).classList.add('active');
+        }
+
+        function updateBalance() {
+            document.getElementById('balance').textContent = balance;
+        }
+
+        function renderKeys() {
+            const list = document.getElementById('keys-list');
+            if (keys.length === 0) {
+                list.innerHTML = '<p style="text-align: center; opacity: 0.7;">Hali kalit yo\'q</p>';
+                return;
+            }
+            list.innerHTML = keys.map(k => `
+                <div class="key-item">
+                    <div><strong>${k.key_name}</strong></div>
+                    <div class="key-masked">${k.api_key.substring(0, 10)}••••••••••${k.api_key.substring(k.api_key.length - 4)}</div>
+                    <div style="font-size: 12px; opacity: 0.7;">${k.is_active ? '✅ Faol' : '❌ O\'chirilgan'}</div>
+                </div>
+            `).join('');
+        }
+
+        function createKey() {
+            const name = prompt('Kalit nomini kiriting:');
+            if (!name) return;
+            const expiry = prompt('Muddat (kun):', '30');
+            if (!expiry) return;
+            
+            tg.showAlert('Kalit yaratish uchun botga o\'ting');
+            tg.openTelegramLink('https://t.me/VentoAPIBot');
+        }
+
+        function runTest() {
+            const type = document.getElementById('console-type').value;
+            const input = document.getElementById('console-input').value;
+            const output = document.getElementById('console-output');
+            
+            output.textContent = 'Test ishlamoqda...';
+            
+            setTimeout(() => {
+                if (type === 'ai') {
+                    output.textContent = `🤖 AI Test\nModel: ${input}\n\nNatija: Bu test rejimi. Haqiqiy API so\'rovi uchun API kalit yarating.`;
+                } else if (type === 'ghost-stories') {
+                    output.textContent = `👻 Ghost Stories Test\nTarget: ${input}\n\nNatija: Bu test rejimi. Haqiqiy so\'rov uchun API kalit yarating.`;
+                } else if (type === 'ghost-posts') {
+                    output.textContent = `📰 Ghost Posts Test\nTarget: ${input}\n\nNatija: Bu test rejimi. Haqiqiy so\'rov uchun API kalit yarating.`;
+                }
+            }, 1000);
+        }
+
+        // Initialize
+        updateBalance();
+        renderKeys();
+    </script>
+</body>
+</html>

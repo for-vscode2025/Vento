@@ -1,4 +1,5 @@
 from pyrogram import Client, filters, ContinuePropagation, StopPropagation
+from pyrogram.enums import ParseMode
 from pyrogram.types import CallbackQuery, Message
 from database import get_violation_count
 import config
@@ -19,7 +20,13 @@ VALID_CALLBACK_PATTERNS = [
     "approve_", "reject_", "user_", "stop_utag_", "contact_", "complaint_",
     "resend_code", "code_help", "close_help",
     "complaints_", "chat_", "group_search", "guide_", "owner_", "broadcast_retry",
-    "bc_", "language", "account_link", "feat|", "fj_", "admin_fj_", "acc_"
+    "bc_", "language", "account_link", "feat|", "fj_", "admin_fj_", "acc_",
+    # Plugin namespaces (giveaway, vencoin, holidays, privacy, chat, stats, xp, etc.)
+    "gw_", "vc_", "hol_", "priv_", "gift_hol", "gstats_", "statset_",
+    "xp_", "xpadmin_", "ch_", "miniapp_login_", "eco", "pscore",
+    "ignore_click", "set_lang_", "confirm_lang_", "action_", "alarm_", "pen_",
+    "plan_", "card_", "weather_", "ai_support_", "ai_admin", "ai_adm",
+    "sec_", "tr_"
 ]
 
 MAX_BUTTON_ROWS = 10
@@ -51,6 +58,8 @@ def check_rate_limit(user_id: int) -> bool:
     
     user_requests.append(now)
     return True
+
+_pen_notice_ts = {}
 
 def log_suspicious_activity(user_id: int, activity_type: str, details: str = ""):
     now = time.time()
@@ -132,6 +141,23 @@ async def banned_user_middleware(client: Client, message: Message):
         security_logger.info(f"[SECURITY_MW] Admin/owner, propagating")
         raise ContinuePropagation
 
+    # ⚖️ Instant-lock: unpaid penalty blocks everything (except pay callbacks)
+    try:
+        from plugins.penalty import get_penalty_notice
+        notice = await get_penalty_notice(client, message.from_user.id)
+    except Exception:
+        notice = None
+    if notice:
+        now = time.time()
+        last = _pen_notice_ts.get(message.from_user.id, 0)
+        if now - last > 60:
+            _pen_notice_ts[message.from_user.id] = now
+            try:
+                await message.reply_text(notice[0], reply_markup=notice[1], parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+        raise StopPropagation
+
     count = await get_violation_count(message.from_user.id)
     if count > 0:
         security_logger.info(f"[SECURITY_MW] User has violations={count}, stopping")
@@ -153,6 +179,19 @@ async def banned_callback_middleware(client: Client, callback_query: CallbackQue
 
     if config.is_admin(callback_query.from_user.id) or config.is_owner(callback_query.from_user.id):
         raise ContinuePropagation
+
+    # ⚖️ Penalty callbacks (pay/manual/pardon) always allowed through
+    if (callback_query.data or "").startswith("pen_"):
+        raise ContinuePropagation
+
+    try:
+        from plugins.penalty import get_penalty_notice
+        notice = await get_penalty_notice(client, callback_query.from_user.id)
+    except Exception:
+        notice = None
+    if notice:
+        await callback_query.answer("⚖️ Jarima to'lanmaguncha bot bloklangan!", show_alert=True)
+        raise StopPropagation
 
     if callback_query.data == "show_laws":
         raise ContinuePropagation

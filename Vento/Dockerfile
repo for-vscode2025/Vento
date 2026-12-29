@@ -16,4 +16,5 @@ COPY . .
 
 RUN mkdir -p /app/data/sessions /app/data/database
 
+# Default to running the bot, but railway.json will override for Mini App backend
 CMD ["python", "main.py"]

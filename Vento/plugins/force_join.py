@@ -199,6 +199,16 @@ def _error_screen_for(user_id: int):
 
 async def enforce_force_join(client: Client, message: Message) -> bool:
     uid = message.from_user.id
+    
+    # Bypass force-join for admins and owner
+    try:
+        from config import OWNER_ID
+        if is_admin(uid) or uid == OWNER_ID:
+            logger.info(f"[FORCE_JOIN] Bypassed for admin/owner {uid}")
+            return True
+    except Exception:
+        pass
+    
     try:
         enabled = await is_force_join_enabled()
         channels = await get_force_channels()
@@ -213,6 +223,11 @@ async def enforce_force_join(client: Client, message: Message) -> bool:
     if status == "ok":
         return True
     if status == "error":
+        # Silently skip unconfigured channels instead of showing error
+        if reason == "bot_not_in_channel":
+            logger.warning(f"[FORCE_JOIN] Bot not in channel, skipping force-join check for user {uid}")
+            return True
+        # For other errors, still show error screen
         text = _error_screen_for(uid)
         buttons = None
         logger.warning(f"force_join: tekshiruv amalga oshmadi (reason={reason})")
@@ -225,7 +240,6 @@ async def enforce_force_join(client: Client, message: Message) -> bool:
             await message.reply_text(
                 text,
                 reply_markup=InlineKeyboardMarkup(buttons),
-                disable_web_page_preview=True,
             )
     except Exception as e:
         logger.warning(f"force_join: ekran yuborilmadi: {e}")
@@ -275,7 +289,6 @@ async def fj_check_callback(client: Client, cq):
         await cq.message.edit_text(
             text,
             reply_markup=InlineKeyboardMarkup(buttons),
-            disable_web_page_preview=True,
         )
     except Exception:
         pass
@@ -348,7 +361,6 @@ async def admin_force_join_callback(client: Client, cq):
     await cq.message.edit_text(
         "\n".join(lines),
         reply_markup=InlineKeyboardMarkup(buttons),
-        disable_web_page_preview=True,
     )
     await cq.answer()
 
@@ -633,3 +645,20 @@ async def handle_admin_add_name_input(client: Client, message: Message):
             InlineKeyboardButton("📢 Majburiy obuna sozlamalari", callback_data="admin_force_join")
         ]])
     )
+
+
+@Client.on_message(filters.private, group=-10)
+async def force_join_input_handler(client: Client, message: Message):
+    """High-priority handler for force-join channel input states."""
+    uid = message.from_user.id
+    state = user_states.get(uid)
+    
+    if state == "admin_fj_add_channel":
+        await handle_admin_add_channel_input(client, message)
+        await message.stop_propagation()
+        return
+    
+    if isinstance(state, str) and state.startswith("admin_fj_add_name|"):
+        await handle_admin_add_name_input(client, message)
+        await message.stop_propagation()
+        return

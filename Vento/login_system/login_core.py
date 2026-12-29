@@ -10,7 +10,7 @@ from pyrogram.errors import (
     SessionExpired, SessionRevoked,
     PhoneCodeHashEmpty, PhoneCodeEmpty,
     FloodWait, PhoneNumberBanned, PhoneNumberUnoccupied,
-    ApiIdInvalid
+    ApiIdInvalid, PhoneMigrate, NetworkMigrate
 )
 
 from login_system.login_states import LoginState, LoginSession, LoginStateManager
@@ -86,13 +86,15 @@ class SessionManager:
         return os.path.join(self.sessions_dir, f"user_{user_id}")
     
     def cleanup_pending(self, user_id: int):
-        for ext in (".session", ".session-journal"):
+        # MUST include -wal/-shm: leftover SQLite WAL files lock/corrupt the
+        # pending session and make every subsequent send_code fail.
+        for ext in (".session", ".session-journal", ".session-wal", ".session-shm"):
             path = os.path.join(self.pending_dir, f"user_{user_id}{ext}")
             try:
                 if os.path.exists(path):
                     os.remove(path)
             except Exception:
-                                pass
+                pass
     
     def session_exists(self, user_id: int) -> bool:
         session_path = self.get_final_session_path(user_id) + ".session"
@@ -397,7 +399,7 @@ class AuthManager:
                     settings=CodeSettings(),
                 )
             ),
-            timeout=10.0,
+            timeout=25.0,
         )
 
     async def send_code(self, user_id: int, phone: str, force_sms: bool = False, pair_index: int = None) -> Tuple[Client, str, dict]:
@@ -423,14 +425,15 @@ class AuthManager:
                         api_id=credential.api_id,
                         api_hash=credential.api_hash,
                         phone_number=phone,
-                        device_model=fp.get("device_model", "Vento Client"),
-                        app_version=fp.get("app_version", "Vento Userbot v3.0"),
-                        system_version=fp.get("system_version", "Windows 11 Pro 24H2"),
+                        device_model=fp.get("device_model", "Samsung SM-A136B"),
+                        app_version=fp.get("app_version", "11.8.4"),
+                        system_version=fp.get("system_version", "Android 14"),
                         lang_pack=fp.get("lang_pack", ""),
                         lang_code="en",
                         system_lang_code="en",
+                        ipv6=False,
                     )
-                    await asyncio.wait_for(client.connect(), timeout=10.0)
+                    await asyncio.wait_for(client.connect(), timeout=25.0)
                     
                     sent = await self._invoke_send_code(client, phone, force_sms)
                     code_sent = True
@@ -452,6 +455,17 @@ class AuthManager:
                 except (PhoneNumberInvalid, PhoneNumberBanned, ApiIdInvalid) as e:
                     last_error = e
                     break
+                except (PhoneMigrate, NetworkMigrate) as e:
+                    # DC migration — Pyrogram handles reconnect internally,
+                    # but if it surfaces here, retry with same credential.
+                    logger.info(
+                        "[SEND_CODE_FAILOVER] api_id=%s DC migration (%s) — qayta urinilmoqda",
+                        credential.api_id, type(e).__name__,
+                    )
+                    last_error = e
+                    # Don't break — let the loop retry with same credential
+                    # by not incrementing attempt (handled by continue)
+                    continue
                 except FloodWait as e:
                     last_error = e
                     logger.warning(
@@ -474,15 +488,14 @@ class AuthManager:
                 finally:
                     if client is not None and not code_sent:
                         try:
-                            if client.is_connected:
-                                await client.disconnect()
+                            await client.disconnect()
                         except Exception:
                             pass
-                    if not code_sent and attempt < total:
                         try:
                             self.session_manager.cleanup_pending(user_id)
                         except Exception:
                             pass
+                    if not code_sent and attempt < total:
                         await asyncio.sleep(1.0)
             
             if last_error is None:
@@ -524,6 +537,7 @@ class AuthManager:
                 error_msg = default_settings.messages.get("sms_blocked", "SMS yuborish bloklangan.")
                 raise ValidationError(error_msg)
             else:
+                err_msg = str(e) or type(e).__name__
                 raise ValidationError(f"❌ Kod yuborishda xatolik: {err_msg}")
     
     async def resend_code(self, client: Client, phone: str, phone_code_hash: str, force_sms: bool = False) -> Tuple[bool, str, Optional[str], dict, int]:
@@ -770,7 +784,8 @@ class LoginService:
             await self.state_manager.cleanup_session(user_id)
             self.session_manager.cleanup_pending(user_id)
             logger.error(f"Unexpected error during phone submission for user {user_id}: {e}")
-            return False, f"Xatolik yuz berdi: {e}", None, None
+            reason = str(e) or type(e).__name__
+            return False, f"Xatolik yuz berdi: {reason}", None, None
     
     def _mask_phone_number(self, phone: str) -> str:
         if len(phone) < 8:

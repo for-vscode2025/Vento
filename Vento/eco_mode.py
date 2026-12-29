@@ -10,8 +10,8 @@ LIMITS_DEFAULT = {
     "workers": 4,
     "db_min": 2,
     "db_max": 10,
-    "max_concurrent_sessions": 9999,
-    "max_sessions_per_user": 9999,
+    "max_concurrent_sessions": 2000,
+    "max_sessions_per_user": 100,
     "queue_max_concurrent": 2,
     "load_update_interval": 10.0,
     "session_idle_ttl": 900.0,
@@ -22,8 +22,8 @@ LIMITS_ECO_MODE = {
     "workers": 2,
     "db_min": 1,
     "db_max": 5,
-    "max_concurrent_sessions": 9999,
-    "max_sessions_per_user": 9999,
+    "max_concurrent_sessions": 1000,
+    "max_sessions_per_user": 50,
     "queue_max_concurrent": 1,
     "load_update_interval": 20.0,
     "session_idle_ttl": 600.0,
@@ -34,8 +34,8 @@ LIMITS_MAX = {
     "workers": 8,
     "db_min": 3,
     "db_max": 20,
-    "max_concurrent_sessions": 9999,
-    "max_sessions_per_user": 9999,
+    "max_concurrent_sessions": 2000,
+    "max_sessions_per_user": 100,
     "queue_max_concurrent": 3,
     "load_update_interval": 5.0,
     "session_idle_ttl": 1800.0,
@@ -178,7 +178,7 @@ def get_limits(eco: bool = True) -> dict:
         if os.getenv("VENTO_DB_MIN", "").strip().isdigit():
             out["db_min"] = max(1, min(out["db_max"], int(os.getenv("VENTO_DB_MIN").strip())))
         if os.getenv("VENTO_MAX_SESSIONS", "").strip().isdigit():
-            out["max_concurrent_sessions"] = max(5, min(100, int(os.getenv("VENTO_MAX_SESSIONS").strip())))
+            out["max_concurrent_sessions"] = max(5, min(2000, int(os.getenv("VENTO_MAX_SESSIONS").strip())))
     except Exception:
         pass
     return out
@@ -205,7 +205,7 @@ def get_limits_by_mode(mode: str) -> dict:
         if os.getenv("VENTO_DB_MIN", "").strip().isdigit():
             out["db_min"] = max(1, min(out["db_max"], int(os.getenv("VENTO_DB_MIN").strip())))
         if os.getenv("VENTO_MAX_SESSIONS", "").strip().isdigit():
-            out["max_concurrent_sessions"] = max(5, min(100, int(os.getenv("VENTO_MAX_SESSIONS").strip())))
+            out["max_concurrent_sessions"] = max(5, min(2000, int(os.getenv("VENTO_MAX_SESSIONS").strip())))
     except Exception:
         pass
     return out

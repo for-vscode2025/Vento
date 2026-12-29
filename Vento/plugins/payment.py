@@ -1,4 +1,5 @@
 from pyrogram import Client, filters
+from pyrogram.enums import ParseMode
 from pyrogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
@@ -9,57 +10,236 @@ from pyrogram.types import (
     WebAppInfo
 )
 from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, MINI_APP_URL
-from database import get_promo_code, use_promo_code
+from database import (
+    get_promo_code, use_promo_code, get_penalty, mark_penalty_paid,
+    SUBSCRIPTION_PLANS, VC_BUNDLES, can_buy_subscription, get_user_plan_tier,
+    get_user_subscription, grant_plan, buy_vc_bundle,
+    has_noads, grant_noads, get_bio_state,
+    get_plan_configs, get_plan_config, get_enabled_plans, get_plan_stars, is_plan_enabled,
+)
 import logging
 from datetime import datetime
 import time
 
 logger = logging.getLogger(__name__)
 
+async def _plans_kb(uid: int, can_buy: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if can_buy:
+        configs = await get_plan_configs()
+        # Subscription plans (plus, pro, max, ultra)
+        for key in ("plus", "pro", "max", "ultra"):
+            cfg = configs.get(key)
+            if not cfg or not cfg.get("enabled", True):
+                continue
+            stars = int(cfg.get("stars", 0))
+            name = cfg.get("name", key.title())
+            days_label = cfg.get("days_label", "")
+            vc_bonus = int(cfg.get("vc_bonus", 0))
+            mult = int(cfg.get("mult", 1))
+            mult_str = f" 🔥{mult}x" if mult > 1 else ""
+            rows.append([InlineKeyboardButton(
+                f"⭐ {name} — {days_label} / {stars}⭐ (+{vc_bonus}🪙){mult_str}",
+                callback_data=f"plan_buy_{key}"
+            )])
+        rows.append([InlineKeyboardButton("💳 Karta orqali (Tez kunda)", callback_data="card_soon")])
+    else:
+        rows.append([InlineKeyboardButton("🔒 Faol obuna mavjud — muddati tugagach yangilanadi", callback_data="ignore_click")])
+    # NoAds button (always visible if enabled)
+    noads_cfg = await get_plan_config("noads")
+    if noads_cfg and noads_cfg.get("enabled", True):
+        noads_stars = int(noads_cfg.get("stars", 50))
+        rows.append([InlineKeyboardButton(f"🚫 NoAds ({noads_cfg.get('days_label', '1 oylik')} — {noads_stars}⭐)", callback_data="noads_buy")])
+    rows += [
+        [InlineKeyboardButton("🪙 VenCoin sotib olish", callback_data="vc_shop")],
+        [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+async def _plans_text(uid: int, can_buy: bool) -> str:
+    tier = await get_user_plan_tier(uid)
+    plan = SUBSCRIPTION_PLANS.get(tier)
+    if can_buy:
+        status = "Tarif tanlang — Stars orqali to'lov bir zumda:"
+    elif plan:
+        exp = await get_user_subscription(uid)
+        exp_s = time.strftime("%d.%m.%Y", time.localtime(int(exp))) if exp else "—"
+        status = f"🔒 **{plan['name']}** tarifingiz faol (gacha {exp_s}) — muddati tugagach yangilaysiz."
+    else:
+        status = "🔒 Faol obuna mavjud."
+
+    configs = await get_plan_configs()
+    lines = ["⭐️ **Obuna tariflari**\n\n", "Botdan to'liq foydalanish uchun tarif tanlang:\n\n"]
+    for key in ("plus", "pro", "max", "ultra"):
+        cfg = configs.get(key)
+        if not cfg or not cfg.get("enabled", True):
+            continue
+        name = cfg.get("name", key.title())
+        days_label = cfg.get("days_label", "")
+        stars = int(cfg.get("stars", 0))
+        vc_bonus = int(cfg.get("vc_bonus", 0))
+        mult = int(cfg.get("mult", 1))
+        mult_str = f" · 🔥{mult}x" if mult > 1 else ""
+        lines.append(f"• **{name}** — {days_label} · {stars}⭐ · +{vc_bonus}🪙{mult_str}\n")
+
+    # NoAds line
+    noads_cfg = configs.get("noads")
+    if noads_cfg and noads_cfg.get("enabled", True):
+        noads_stars = int(noads_cfg.get("stars", 50))
+        noads_days = noads_cfg.get("days_label", "1 oylik")
+        lines.append(f"\n🚫 **NoAds** — {noads_days} · {noads_stars}⭐ (reklamasiz)\n")
+
+    lines.append(f"\n{status}")
+    return "".join(lines)
+
+
+async def send_plans_offer(client: Client, chat_id: int):
+    """Send plans storefront to a chat (used on unsubscribed /start)."""
+    try:
+        can_buy = await can_buy_subscription(chat_id)
+        if not can_buy:
+            return
+        text = await _plans_text(chat_id, True)
+        kb = await _plans_kb(chat_id, True)
+        kb.keyboard.append([InlineKeyboardButton("� Bosh menyu", callback_data="menu_main")])
+        await client.send_message(chat_id, text, reply_markup=kb, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        logger.debug(f"send_plans_offer({chat_id}): {e}")
+
+
 @Client.on_callback_query(filters.regex("^menu_payment$"))
 async def payment_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
     logger.info(f"[PAYMENT] menu_payment callback received from user {uid}")
 
-    admin_link = "Admin"
-    admin_url = None
-    try:
-        info = await client.get_users(SUPER_ADMIN_ID)
-        if info.username:
-            admin_link = f"@{info.username}"
-            admin_url = f"https://t.me/{info.username}"
-    except:
-        pass
+    can_buy = await can_buy_subscription(uid)
+    text = await _plans_text(uid, can_buy)
+    keyboard_buttons = (await _plans_kb(uid, can_buy)).keyboard
 
-    # Build keyboard - only add buttons with valid URLs
-    keyboard_buttons = [
-        [InlineKeyboardButton("🎟️ Promokodim bor", callback_data="payment_promo_input")],
-    ]
-    
-    # Add Mini App button only if MINI_APP_URL is valid
-    if MINI_APP_URL and MINI_APP_URL.startswith(("http://", "https://")):
-        keyboard_buttons.append([InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{MINI_APP_URL}/subscription"))])
-    
-    keyboard_buttons.append([InlineKeyboardButton("⭐️ Chatda Stars bilan to'lash", callback_data=f"pay_stars_{uid}")])
-    
-    if admin_url:
-        keyboard_buttons.append([InlineKeyboardButton("💬 Admin bilan bog'lanish", url=admin_url)])
+    # Add Mini App button only if MINI_APP_URL is a valid HTTPS URL (dynamic read — tunnel may update it)
+    try:
+        import config as _config
+        _mini_url = (getattr(_config, "MINI_APP_URL", "") or "").strip()
+    except Exception:
+        _mini_url = ""
+    if _mini_url.startswith("https://"):
+        keyboard_buttons.append([InlineKeyboardButton("📱 Mini App orqali to'lash", web_app=WebAppInfo(url=f"{_mini_url}/subscription"))])
+
     keyboard_buttons.append([InlineKeyboardButton("🏠 Bosh menyu", callback_data="menu_main")])
 
     try:
-        await cq.message.edit_text(
-            "⭐️ **Obuna sotib olish**\n\n"
-            "Botdan to'liq foydalanish uchun **1 oylik obuna** xarid qiling.\n\n"
-            "💰 Narx: **100 Telegram Stars (XTR)**\n\n"
-            "Stars bilan to'lash uchun quyidagi tugmani bosing.\n"
-            "Muammo bo'lsa, admin bilan bog'lanish.",
-            reply_markup=InlineKeyboardMarkup(keyboard_buttons)
-        )
+        await cq.message.edit_text(text, reply_markup=InlineKeyboardMarkup(keyboard_buttons), parse_mode=ParseMode.HTML)
         await cq.answer()
         logger.info(f"[PAYMENT] menu_payment callback completed successfully for user {uid}")
     except Exception as e:
         logger.error(f"[PAYMENT] menu_payment callback error for user {uid}: {e}")
         await cq.answer("❌ Xatolik yuz berdi", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^plan_buy_(plus|pro|max|ultra)$"))
+async def plan_buy_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    tier = cq.matches[0].group(1)
+    if not await can_buy_subscription(uid):
+        await cq.answer("🔒 Sizda allaqachon faol tarif mavjud!", show_alert=True)
+        return
+    # Check if plan is enabled and get dynamic price
+    cfg = await get_plan_config(tier)
+    if not cfg or not cfg.get("enabled", True):
+        await cq.answer("❌ Bu tarif hozircha o'chirilgan.", show_alert=True)
+        return
+    stars = int(cfg.get("stars", 0))
+    name = cfg.get("name", tier.title())
+    days_label = cfg.get("days_label", "")
+    vc_bonus = int(cfg.get("vc_bonus", 0))
+    mult = int(cfg.get("mult", 1))
+    try:
+        await client.get_users(uid)
+        await client.send_invoice(
+            chat_id=uid,
+            title=f"⭐️ {name} — {days_label}",
+            description=f"{days_label} obuna · +{vc_bonus} VenCoin bonus · 🔥{mult}x streak",
+            payload=f"plan_{tier}",
+            currency="XTR",
+            prices=[LabeledPrice(f"⭐️ {name} tarif", stars)],
+        )
+        await cq.answer("To'lov fakturasi yuborildi!")
+    except Exception as e:
+        logger.error(f"plan invoice failed for {uid}: {e}")
+        await cq.answer(f"❌ Xatolik: {e}", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^vc_shop$"))
+async def vc_shop_callback(client: Client, cq: CallbackQuery):
+    rows = [
+        [InlineKeyboardButton(f"{b['label']} — {b['stars']}⭐", callback_data=f"vc_pack_{k}")]
+        for k, b in VC_BUNDLES.items()
+    ]
+    rows.append([InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")])
+    await cq.message.edit_text(
+        "🪙 **VenCoin to'plamlari**\n\nHar qanday vaqtda sotib olinadi (obuna shart emas):",
+        reply_markup=InlineKeyboardMarkup(rows), parse_mode=ParseMode.HTML,
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^vc_pack_(\d+)$"))
+async def vc_pack_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    key = cq.matches[0].group(1)
+    bundle = VC_BUNDLES.get(key)
+    if not bundle:
+        await cq.answer("❌ To'plam topilmadi.", show_alert=True)
+        return
+    try:
+        await client.get_users(uid)
+        await client.send_invoice(
+            chat_id=uid,
+            title=f"🪙 {bundle['label']}",
+            description=f"{bundle['vc']} VenCoin balansingizga qo'shiladi.",
+            payload=f"vc_{key}",
+            currency="XTR",
+            prices=[LabeledPrice(f"🪙 {bundle['vc']} VenCoin", int(bundle["stars"]))],
+        )
+        await cq.answer("To'lov fakturasi yuborildi!")
+    except Exception as e:
+        logger.error(f"vc invoice failed for {uid}: {e}")
+        await cq.answer(f"❌ Xatolik: {e}", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^noads_buy$"))
+async def noads_buy_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    if await has_noads(uid):
+        await cq.answer("✅ Sizda allaqachon NoAds faol!", show_alert=True)
+        return
+    # Check if NoAds plan is enabled and get dynamic price
+    cfg = await get_plan_config("noads")
+    if not cfg or not cfg.get("enabled", True):
+        await cq.answer("❌ NoAds hozircha o'chirilgan.", show_alert=True)
+        return
+    stars = int(cfg.get("stars", 50))
+    days_label = cfg.get("days_label", "1 oylik")
+    try:
+        await client.get_users(uid)
+        await client.send_invoice(
+            chat_id=uid,
+            title=f"🚫 NoAds — {days_label} (Reklamasiz)",
+            description=f"{days_label} davomida profilingiz bio'siga reklama qo'yilmaydi va VentoTag reklamasi ko'rsatilmaydi.",
+            payload="noads_30",
+            currency="XTR",
+            prices=[LabeledPrice(f"🚫 NoAds {days_label}", stars)],
+        )
+        await cq.answer("To'lov fakturasi yuborildi!")
+    except Exception as e:
+        logger.error(f"noads invoice failed for {uid}: {e}")
+        await cq.answer(f"❌ Xatolik: {e}", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^card_soon$"))
+async def card_soon_callback(client: Client, cq: CallbackQuery):
+    await cq.answer("💳 Karta orqali to'lov tez kunda qo'shiladi!", show_alert=True)
 
 
 # Promo code input state
@@ -231,6 +411,55 @@ async def pay_stars_promo_callback(client: Client, cq: CallbackQuery):
 async def pre_checkout_handler(client: Client, pcq: PreCheckoutQuery):
     try:
         payload = pcq.invoice_payload
+        # ⚖️ Penalty fine payment: fine_<penalty_id>
+        if payload and payload.startswith("fine_"):
+            try:
+                pid = int(payload.split("_", 1)[1])
+                pen = await get_penalty(pid)
+            except Exception:
+                pen = None
+            if (pen and pen["status"] == "unpaid"
+                    and int(pen["user_id"]) == pcq.from_user.id
+                    and pcq.currency == "XTR"
+                    and pcq.total_amount == int(pen["amount_stars"])):
+                await pcq.answer(ok=True)
+            else:
+                await pcq.answer(ok=False, error_message="Jarima to'lov ma'lumotlari mos kelmadi.")
+            return
+        # 🚫 NoAds purchase: noads_30
+        if payload == "noads_30":
+            noads_cfg = await get_plan_config("noads")
+            expected = int(noads_cfg.get("stars", 50)) if noads_cfg else 50
+            if pcq.currency == "XTR" and pcq.total_amount == expected:
+                await pcq.answer(ok=True)
+            else:
+                await pcq.answer(ok=False, error_message="NoAds to'lov ma'lumotlari mos kelmadi.")
+            return
+        # ⭐ Plan purchase: plan_<tier>
+        if payload and payload.startswith("plan_"):
+            tier = payload.split("_", 1)[1]
+            cfg = await get_plan_config(tier)
+            if not cfg or not cfg.get("enabled", True):
+                await pcq.answer(ok=False, error_message="Bu tarif hozircha o'chirilgan.")
+                return
+            expected_stars = int(cfg.get("stars", 0))
+            if (pcq.currency == "XTR"
+                    and pcq.total_amount == expected_stars):
+                if await can_buy_subscription(pcq.from_user.id):
+                    await pcq.answer(ok=True)
+                else:
+                    await pcq.answer(ok=False, error_message="Sizda faol tarif mavjud.")
+            else:
+                await pcq.answer(ok=False, error_message="Tarif ma'lumotlari mos kelmadi.")
+            return
+        # 🪙 VenCoin bundle: vc_<key>
+        if payload and payload.startswith("vc_"):
+            bundle = VC_BUNDLES.get(payload.split("_", 1)[1])
+            if bundle and pcq.currency == "XTR" and pcq.total_amount == int(bundle["stars"]):
+                await pcq.answer(ok=True)
+            else:
+                await pcq.answer(ok=False, error_message="To'plam ma'lumotlari mos kelmadi.")
+            return
         if not payload or not payload.startswith("stars_payment_"):
             await pcq.answer(ok=False, error_message="Xato to'lov ma'lumoti.")
             return
@@ -311,6 +540,167 @@ async def successful_payment_handler(client: Client, message: Message):
         return
     
     payload = sp.invoice_payload
+
+    # ⚖️ Penalty fine payment: fine_<penalty_id>
+    if payload and payload.startswith("fine_"):
+        try:
+            pid = int(payload.split("_", 1)[1])
+        except ValueError:
+            return
+        pen = await get_penalty(pid)
+        if (pen and pen["status"] == "unpaid"
+                and int(pen["user_id"]) == user_id
+                and sp.total_amount == int(pen["amount_stars"])):
+            paid_pen = await mark_penalty_paid(pid, method="stars")
+            uid = int(paid_pen["user_id"])
+            _ts = time.strftime("%d.%m.%Y %H:%M")
+            try:
+                await message.reply_text(
+                    "✅ Jarima to'landi! Botdan qayta foydalanishingiz mumkin.",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+            # Audit receipt to issuer + support group
+            receipt = (
+                "⚖️ **Jarima Stars orqali to'landi**\n\n"
+                f"👤 {message.from_user.mention} `<code>{uid}</code>\n"
+                f"💰 {paid_pen['amount_stars']} ⭐ · Jarima #{pid}\n"
+                f"🧾 Charge: `{sp.telegram_payment_charge_id}`\n"
+                f"🕒 `{_ts}`"
+            )
+            try:
+                if paid_pen.get("issued_by_id"):
+                    await client.send_message(int(paid_pen["issued_by_id"]), receipt, parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+            try:
+                from database import get_system_stat
+                gid = await get_system_stat("support_group_id")
+                if gid:
+                    await client.send_message(int(gid), receipt, parse_mode=ParseMode.HTML)
+            except Exception:
+                pass
+        return
+
+    # 🚫 NoAds purchase: noads_30
+    if payload == "noads_30":
+        noads_cfg = await get_plan_config("noads")
+        expected_stars = int(noads_cfg.get("stars", 50)) if noads_cfg else 50
+        if sp.total_amount != expected_stars:
+            logger.warning(f"noads payment validation failed for {user_id}")
+            return
+        until = await grant_noads(user_id, 30)
+        exp_s = time.strftime("%d.%m.%Y", time.localtime(int(until))) if until else "—"
+        # Restore original bio via userbot session
+        try:
+            state = await get_bio_state(user_id)
+            if state["bio_ad_active"] and state["original_bio"]:
+                from session_manager import get_user_client, has_active_sessions
+                if has_active_sessions(user_id):
+                    uc = await get_user_client(user_id)
+                    await uc.update_profile(bio=state["original_bio"])
+                    from database import set_bio_ad_active, reset_bio_tamper
+                    await set_bio_ad_active(user_id, False)
+                    await reset_bio_tamper(user_id)
+        except Exception as e:
+            logger.warning(f"noads bio restore failed for {user_id}: {e}")
+        try:
+            await message.reply_text(
+                f"✅ **NoAds faollashtirildi!**\n\n"
+                f"📅 Gacha: {exp_s}\n"
+                f"🚫 30 kun davomida reklama bio'si va VentoTag reklamasi ko'rsatilmaydi.",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+        try:
+            from database import get_system_stat
+            gid = await get_system_stat("support_group_id")
+            if gid:
+                await client.send_message(int(gid),
+                    f"🚫 **NoAds sotildi**\n\n"
+                    f"👤 {message.from_user.mention} `<code>{user_id}</code>\n"
+                    f"💰 {expected_stars} ⭐ · 30 kun\n"
+                    f"🧾 `{sp.telegram_payment_charge_id}`\n"
+                    f"🕒 `{time.strftime('%d.%m.%Y %H:%M')}`",
+                    parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+        return
+
+    # ⭐ Subscription plan purchase: plan_<tier>
+    if payload and payload.startswith("plan_"):
+        tier = payload.split("_", 1)[1]
+        cfg = await get_plan_config(tier)
+        if not cfg or not cfg.get("enabled", True):
+            logger.warning(f"plan payment validation failed for {user_id}: {payload} (disabled)")
+            return
+        expected_stars = int(cfg.get("stars", 0))
+        if sp.total_amount != expected_stars:
+            logger.warning(f"plan payment validation failed for {user_id}: {payload}")
+            return
+        name = cfg.get("name", tier.title())
+        days_label = cfg.get("days_label", "")
+        vc_bonus = int(cfg.get("vc_bonus", 0))
+        mult = int(cfg.get("mult", 1))
+        expiry, _ = await grant_plan(user_id, tier)
+        exp_s = time.strftime("%d.%m.%Y", time.localtime(int(expiry))) if expiry else "—"
+        try:
+            await message.reply_text(
+                f"✅ **{name} tarifi faollashtirildi!**\n\n"
+                f"📅 Gacha: {exp_s}\n"
+                f"🪙 Bonus: +{vc_bonus} VenCoin\n"
+                f"🔥 Streak multiplikatori: {mult}x",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+        try:
+            from database import get_system_stat
+            gid = await get_system_stat("support_group_id")
+            if gid:
+                await client.send_message(int(gid),
+                    f"⭐ **Obuna sotildi: {name}**\n\n"
+                    f"👤 {message.from_user.mention} `<code>{user_id}</code>\n"
+                    f"💰 {expected_stars} ⭐ · {days_label}\n"
+                    f"🪙 +{vc_bonus} VenCoin bonus\n"
+                    f"🧾 `{sp.telegram_payment_charge_id}`\n"
+                    f"🕒 `{time.strftime('%d.%m.%Y %H:%M')}`",
+                    parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+        return
+
+    # 🪙 VenCoin bundle purchase: vc_<key>
+    if payload and payload.startswith("vc_"):
+        bundle = VC_BUNDLES.get(payload.split("_", 1)[1])
+        if not bundle or sp.total_amount != int(bundle["stars"]):
+            logger.warning(f"vc payment validation failed for {user_id}: {payload}")
+            return
+        await buy_vc_bundle(user_id, payload.split("_", 1)[1])
+        try:
+            await message.reply_text(
+                f"✅ **{bundle['vc']} VenCoin balansingizga qo'shildi!**\n💰 Balansni 🪙 VenCoin menyusida ko'ring.",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+        try:
+            from database import get_system_stat
+            gid = await get_system_stat("support_group_id")
+            if gid:
+                await client.send_message(int(gid),
+                    f"🪙 **VenCoin sotildi: {bundle['vc']}**\n\n"
+                    f"👤 {message.from_user.mention} `<code>{user_id}</code>\n"
+                    f"💰 {bundle['stars']} ⭐\n"
+                    f"🧾 `{sp.telegram_payment_charge_id}`\n"
+                    f"🕒 `{time.strftime('%d.%m.%Y %H:%M')}`",
+                    parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+        return
+
     if not payload or not payload.startswith("stars_payment_"):
         logger.warning(f"Payment validation failed for user {user_id}: invalid payload {payload}")
         return

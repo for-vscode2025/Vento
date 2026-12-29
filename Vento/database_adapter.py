@@ -229,8 +229,18 @@ class LoginDatabaseAdapter:
             return False
 
 
+_UTAG_COMMAND_TYPES = {"atag", "stop", "pause", "resume"}
+
+
 class UtagDatabaseAdapter:
-    
+
+    @staticmethod
+    def _validate_command_type(command_type: str) -> str:
+        ct = str(command_type or "").strip().lower()
+        if ct not in _UTAG_COMMAND_TYPES:
+            raise ValueError(f"Invalid utag command_type: {command_type!r}")
+        return ct
+
     @staticmethod
     async def save_timer(
         user_id: int, 
@@ -388,6 +398,7 @@ class UtagDatabaseAdapter:
     @staticmethod
     async def get_user_command_preference(user_id: int, command_type: str) -> str:
         try:
+            command_type = UtagDatabaseAdapter._validate_command_type(command_type)
             from database import get_db_connection
             
             async with get_db_connection() as db:
@@ -406,6 +417,7 @@ class UtagDatabaseAdapter:
     @staticmethod
     async def set_user_command_preference(user_id: int, command_type: str, command: str) -> bool:
         try:
+            command_type = UtagDatabaseAdapter._validate_command_type(command_type)
             from database import get_db_connection
             
             async with get_db_connection() as db:

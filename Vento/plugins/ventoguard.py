@@ -1,0 +1,1337 @@
+"""VentoGuard Security Module.
+
+Self-contained security system with SQLite storage for:
+- Account security audit (2FA, @SpamBot, Premium, 7-day notice)
+- Login alert monitoring (777000 + GetAuthorizations)
+- Anti-flood guard for outgoing messages
+- .apk virus shield with archive chat system
+"""
+import asyncio
+import aiosqlite
+import logging
+import os
+import time
+from datetime import datetime
+from typing import Optional, Dict, List, Tuple
+from pyrogram import Client, filters
+from pyrogram.enums import ParseMode
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from pyrogram.errors import (
+    HashInvalid,
+    FloodWait,
+    ChatWriteForbidden,
+    UserBannedInChannel,
+)
+from pyrogram.raw import functions
+from pyrogram.raw.types import account as account_types
+from pyrogram import ContinuePropagation
+
+logger = logging.getLogger(__name__)
+
+# Database path
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventoguard.db")
+os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+# Dangerous file extensions
+DANGEROUS_EXTENSIONS = {".apk", ".exe", ".bat", ".scr"}
+DANGEROUS_MIME_TYPES = {
+    "application/vnd.android.package-archive",
+    "application/x-msdownload",
+    "application/x-msdos-program",
+    "application/x-bat",
+    "application/x-sh",
+}
+
+# Anti-flood settings
+FLOOD_WINDOW_SECONDS = 30
+FLOOD_THRESHOLD = 5
+FLOOD_MESSAGE_CACHE: Dict[int, List[Tuple[str, float]]] = {}
+
+# Session alert tracking
+PENDING_LOGIN_ALERTS: Dict[int, Dict] = {}
+
+# 777000 message tracking
+SEEN_777000_MESSAGES: Dict[int, set] = {}
+
+
+async def _init_db():
+    """Initialize SQLite database with WAL mode."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA foreign_keys=ON")
+        
+        # Guard archive chat settings
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS guard_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+        
+        # User security stats
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS user_security_stats (
+                user_id INTEGER PRIMARY KEY,
+                caught_count INTEGER DEFAULT 0,
+                deleted_count INTEGER DEFAULT 0,
+                confirmed_virus_count INTEGER DEFAULT 0,
+                restored_count INTEGER DEFAULT 0,
+                last_audit_time INTEGER DEFAULT 0,
+                last_updated INTEGER DEFAULT 0
+            )
+        """)
+        
+        # Archived dangerous files
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS archived_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guard_id INTEGER UNIQUE,
+                user_id INTEGER NOT NULL,
+                archive_chat_id INTEGER NOT NULL,
+                archive_message_id INTEGER NOT NULL,
+                original_chat_id INTEGER,
+                original_message_id INTEGER,
+                file_name TEXT,
+                file_size INTEGER,
+                file_extension TEXT,
+                mime_type TEXT,
+                sender_name TEXT,
+                sender_username TEXT,
+                sender_id INTEGER,
+                archived_at INTEGER DEFAULT 0,
+                restored INTEGER DEFAULT 0,
+                confirmed_virus INTEGER DEFAULT 0
+            )
+        """)
+        
+        # Add guard_id column if not exists (for existing databases)
+        try:
+            await db.execute("ALTER TABLE archived_files ADD COLUMN guard_id INTEGER UNIQUE")
+        except Exception:
+            pass
+        
+        # Login alerts
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS login_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                auth_hash TEXT,
+                device_model TEXT,
+                platform TEXT,
+                ip TEXT,
+                country TEXT,
+                alert_time INTEGER DEFAULT 0,
+                acknowledged INTEGER DEFAULT 0,
+                revoked INTEGER DEFAULT 0
+            )
+        """)
+        
+        # Flood warnings
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS flood_warnings (
+                user_id INTEGER PRIMARY KEY,
+                last_warning_time INTEGER DEFAULT 0,
+                warning_count INTEGER DEFAULT 0
+            )
+        """)
+        
+        await db.commit()
+
+
+async def get_guard_archive_chat_id() -> Optional[int]:
+    """Get the guard archive chat ID."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT value FROM guard_settings WHERE key = 'archive_chat_id'"
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                try:
+                    return int(row[0])
+                except ValueError:
+                    return None
+    return None
+
+
+async def set_guard_archive_chat_id(chat_id: int) -> None:
+    """Set the guard archive chat ID."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO guard_settings (key, value) VALUES ('archive_chat_id', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = ?",
+            (str(chat_id), str(chat_id))
+        )
+        await db.commit()
+
+
+async def get_user_security_stats(user_id: int) -> Dict:
+    """Get user security statistics."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT caught_count, deleted_count, confirmed_virus_count, restored_count, last_audit_time "
+            "FROM user_security_stats WHERE user_id = ?",
+            (user_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                return {
+                    "caught_count": row[0] or 0,
+                    "deleted_count": row[1] or 0,
+                    "confirmed_virus_count": row[2] or 0,
+                    "restored_count": row[3] or 0,
+                    "last_audit_time": row[4] or 0,
+                }
+    return {
+        "caught_count": 0,
+        "deleted_count": 0,
+        "confirmed_virus_count": 0,
+        "restored_count": 0,
+        "last_audit_time": 0,
+    }
+
+
+async def increment_user_stat(user_id: int, stat: str) -> None:
+    """Increment a user security statistic."""
+    valid_stats = ["caught_count", "deleted_count", "confirmed_virus_count", "restored_count"]
+    if stat not in valid_stats:
+        return
+    
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(f"""
+            INSERT INTO user_security_stats (user_id, {stat}, last_updated)
+            VALUES (?, 1, ?)
+            ON CONFLICT(user_id) DO UPDATE SET {stat} = {stat} + 1, last_updated = ?
+        """, (user_id, int(time.time()), int(time.time())))
+        await db.commit()
+
+
+async def update_last_audit_time(user_id: int) -> None:
+    """Update the last audit time for a user."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO user_security_stats (user_id, last_audit_time, last_updated)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET last_audit_time = ?, last_updated = ?
+        """, (user_id, int(time.time()), int(time.time()), int(time.time()), int(time.time())))
+        await db.commit()
+
+
+async def get_global_stats() -> Dict:
+    """Get global security statistics."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("""
+            SELECT 
+                SUM(caught_count) as total_caught,
+                SUM(deleted_count) as total_deleted,
+                SUM(confirmed_virus_count) as total_confirmed,
+                SUM(restored_count) as total_restored,
+                COUNT(*) as total_users
+            FROM user_security_stats
+        """) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                return {
+                    "total_caught": row[0] or 0,
+                    "total_deleted": row[1] or 0,
+                    "total_confirmed": row[2] or 0,
+                    "total_restored": row[3] or 0,
+                    "total_users": row[4] or 0,
+                }
+    return {
+        "total_caught": 0,
+        "total_deleted": 0,
+        "total_confirmed": 0,
+        "total_restored": 0,
+        "total_users": 0,
+    }
+
+
+async def run_security_audit(user_client: Client, user_id: int) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    """
+    Run security audit on user's connected userbot client.
+    Returns formatted audit report and optional keyboard with deep link buttons.
+    """
+    report_lines = ["🛡 **VentoGuard Xavfsizlik Tekshiruvi**\n"]
+    
+    # 7-day fresh session notice
+    report_lines.append(
+        "⚠️ **7 Kunlik Xavfsizlik Eslatmasi:**\n"
+        "Telegram yangi ulangan sessiyalarni 7 kunlik (1 hafta) xavfsizlik kuzatuvi ostida saqlaydi. "
+        "Bu vaqt ichida eski sessiyalarni API orqali tugatish vaqtinchalik cheklangan bo'lishi mumkin. "
+        "Biroq, real-time login ogohlantirishlari va `.apk` virus himoyasi darhol 100% faol!\n"
+    )
+    
+    buttons = []
+    
+    try:
+        # 2FA Check
+        try:
+            password_result = await user_client.invoke(functions.account.GetPassword())
+            has_2fa = getattr(password_result, "has_password", False)
+            if has_2fa:
+                report_lines.append("✅ **2FA:** O'rnatilgan")
+            else:
+                report_lines.append("❌ **2FA:** O'rnatilmagan — zudlik bilan ikki bosqichli parol qo'ying!")
+                # Add 2FA deep link button
+                buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy")])
+                buttons.append([InlineKeyboardButton("🔄 Qayta tekshirish", callback_data="vg_run_audit")])
+        except Exception as e:
+            logger.warning(f"2FA check failed for {user_id}: {e}")
+            report_lines.append("⚠️ **2FA:** Tekshirib bo'lmadi")
+        
+        # Telegram Premium Check
+        try:
+            me = await user_client.get_me()
+            is_premium = getattr(me, "is_premium", False)
+            if is_premium:
+                report_lines.append("✅ **Telegram Premium:** Faol")
+            else:
+                report_lines.append("ℹ️ **Telegram Premium:** Faol emas")
+        except Exception as e:
+            logger.warning(f"Premium check failed for {user_id}: {e}")
+            report_lines.append("⚠️ **Telegram Premium:** Tekshirib bo'lmadi")
+        
+        # @SpamBot Check
+        try:
+            spambot = await user_client.get_chat("SpamBot")
+            spam_msg = await user_client.send_message("SpamBot", "/start")
+            await asyncio.sleep(2)
+            
+            async for msg in user_client.get_chat_history("SpamBot", limit=5):
+                if msg.from_user and msg.from_user.id == spambot.id:
+                    text = msg.text or ""
+                    if "Good news" in text or "no limits" in text.lower():
+                        report_lines.append("✅ **@SpamBot:** Spam cheklovi yo'q")
+                    elif "limited" in text.lower() or "restricted" in text.lower():
+                        # Try to extract expiry date
+                        expiry_text = ""
+                        for line in text.split('\n'):
+                            if "until" in line.lower() or "date" in line.lower():
+                                expiry_text = line.strip()
+                                break
+                        report_lines.append(f"❌ **@SpamBot:** Spam cheklovi bor! {expiry_text}")
+                    else:
+                        report_lines.append("⚠️ **@SpamBot:** Holat noaniq")
+                    break
+        except Exception as e:
+            logger.warning(f"@SpamBot check failed for {user_id}: {e}")
+            report_lines.append("⚠️ **@SpamBot:** Tekshirib bo'lmadi")
+        
+    except Exception as e:
+        logger.error(f"Security audit failed for {user_id}: {e}")
+        report_lines.append("❌ Xatolik yuz berdi")
+    
+    await update_last_audit_time(user_id)
+    
+    # Add back button if no other buttons
+    if not buttons:
+        buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="vg_dashboard")])
+    else:
+        buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="vg_dashboard")])
+    
+    return "\n".join(report_lines), InlineKeyboardMarkup(buttons) if buttons else None
+
+
+async def handle_777000_message(user_client: Client, user_id: int, message: Message) -> None:
+    """
+    Handle incoming message from 777000 (Telegram login alerts).
+    Fetch authorizations and send alert via main bot.
+    """
+    if user_id in SEEN_777000_MESSAGES:
+        if message.id in SEEN_777000_MESSAGES[user_id]:
+            return
+        SEEN_777000_MESSAGES[user_id].add(message.id)
+    else:
+        SEEN_777000_MESSAGES[user_id] = {message.id}
+    
+    try:
+        # Get authorizations
+        auths = await user_client.invoke(functions.account.GetAuthorizations())
+        if not auths.authorizations:
+            return
+        
+        # Get newest authorization
+        newest_auth = max(auths.authorizations, key=lambda a: getattr(a, "date_active", 0), default=None)
+        if not newest_auth:
+            return
+        
+        auth_hash = getattr(newest_auth, "hash", "")
+        device_model = getattr(newest_auth, "device_model", "Noma'lum")
+        platform = getattr(newest_auth, "platform", "Noma'lum")
+        ip = getattr(newest_auth, "ip", "Noma'lum")
+        country = getattr(newest_auth, "country", "Noma'lum")
+        
+        # Store in database
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                INSERT INTO login_alerts 
+                (user_id, auth_hash, device_model, platform, ip, country, alert_time, acknowledged, revoked)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+            """, (user_id, str(auth_hash), device_model, platform, ip, country, int(time.time())))
+            await db.commit()
+        
+        # Store in memory for callback handling
+        PENDING_LOGIN_ALERTS[user_id] = {
+            "auth_hash": auth_hash,
+            "device_model": device_model,
+            "platform": platform,
+            "ip": ip,
+            "country": country,
+        }
+        
+        # Send alert via main bot (will be called from session_manager)
+        # This is a placeholder - actual bot message sending will be handled in session_manager
+        logger.info(f"Login alert for {user_id}: {device_model} ({platform}) from {ip}, {country}")
+        
+    except Exception as e:
+        logger.error(f"777000 message handling failed for {user_id}: {e}")
+
+
+async def revoke_session(user_client: Client, user_id: int, auth_hash: str) -> str:
+    """
+    Revoke a session using ResetAuthorization.
+    Returns result message.
+    """
+    try:
+        await user_client.invoke(functions.account.ResetAuthorization(hash=int(auth_hash)))
+        
+        # Mark as revoked in database
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                UPDATE login_alerts SET revoked = 1 
+                WHERE user_id = ? AND auth_hash = ?
+            """, (user_id, str(auth_hash)))
+            await db.commit()
+        
+        return "✅ Sessiya muvaffaqiyatli chiqarib yuborildi!"
+        
+    except HashInvalid:
+        return "Allaqachon Telegramdan chiqarib yuborilgan!"
+    
+    except Exception as e:
+        error_str = str(e).upper()
+        if "FRESH_RESET" in error_str or "RESET_AUTHORISATION_FORBIDDEN" in error_str:
+            return (
+                "⚠️ Telegram yangi sessiya xavfsizlik qulfi (7 kunlik) tufayli "
+                "masofadan sessiyani tugatish vaqtinchalik cheklangan.\n\n"
+                "🔧 **Yechim:** Telegram ilovasida **Sozlamalar → Qurilmalar** bo'limiga o'ting "
+                "va shu qurilmani shu yerda chiqarib yuboring."
+            )
+        logger.error(f"Session revocation failed for {user_id}: {e}")
+        return f"❌ Xatolik: {str(e)}"
+
+
+async def check_flood_risk(user_id: int, message_text: str) -> bool:
+    """
+    Check if outgoing message risks triggering spam limits.
+    Returns True if flood risk detected.
+    """
+    now = time.time()
+    
+    if user_id not in FLOOD_MESSAGE_CACHE:
+        FLOOD_MESSAGE_CACHE[user_id] = []
+    
+    # Clean old messages
+    FLOOD_MESSAGE_CACHE[user_id] = [
+        (text, ts) for text, ts in FLOOD_MESSAGE_CACHE[user_id]
+        if now - ts < FLOOD_WINDOW_SECONDS
+    ]
+    
+    # Add current message
+    FLOOD_MESSAGE_CACHE[user_id].append((message_text, now))
+    
+    # Check for identical messages
+    recent_messages = FLOOD_MESSAGE_CACHE[user_id]
+    identical_count = sum(1 for text, _ in recent_messages if text == message_text)
+    
+    if identical_count >= FLOOD_THRESHOLD:
+        # Check last warning time
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT last_warning_time, warning_count FROM flood_warnings WHERE user_id = ?",
+                (user_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                if row:
+                    last_warning = row[0] or 0
+                    warning_count = row[1] or 0
+                    if now - last_warning < 60:  # Don't spam warnings
+                        return True
+                else:
+                    warning_count = 0
+        
+        # Update warning stats
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                INSERT INTO flood_warnings (user_id, last_warning_time, warning_count)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET last_warning_time = ?, warning_count = warning_count + 1
+            """, (user_id, int(now), warning_count + 1, int(now)))
+            await db.commit()
+        
+        return True
+    
+    return False
+
+
+async def handle_dangerous_file(
+    user_client: Client,
+    bot_client: Client,
+    user_id: int,
+    message: Message,
+    file_name: str,
+    file_size: int,
+    mime_type: Optional[str]
+) -> None:
+    """
+    Handle dangerous file (.apk, .exe, etc.).
+    Archives it, deletes from chat, sends receipt to Saved Messages, sends alert to user.
+    """
+    archive_chat_id = await get_guard_archive_chat_id()
+    if not archive_chat_id:
+        logger.warning(f"No archive chat set for dangerous file handling")
+        return
+    
+    try:
+        # Archive the message
+        archived_msg = await user_client.copy_message(
+            archive_chat_id,
+            message.chat.id,
+            message.id
+        )
+        
+        archive_msg_id = archived_msg.id
+        
+        # Delete from original chat
+        try:
+            await message.delete()
+        except (ChatWriteForbidden, UserBannedInChannel) as e:
+            logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
+            # Notify user to delete manually
+            try:
+                await bot_client.send_message(
+                    user_id,
+                    "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
+                )
+            except Exception:
+                pass
+        
+        # Get sender info
+        sender_name = "Noma'lum"
+        sender_username = None
+        sender_id = None
+        if message.from_user:
+            sender_name = message.from_user.first_name or "Noma'lum"
+            sender_username = message.from_user.username
+            sender_id = message.from_user.id
+        
+        # Get chat info
+        chat_title = getattr(message.chat, "title", getattr(message.chat, "first_name", "Private DM"))
+        chat_id = message.chat.id
+        
+        # File extension
+        file_ext = os.path.splitext(file_name)[1].lower()
+        
+        # Human-readable file size
+        if file_size >= 1024 * 1024:
+            size_str = f"{file_size / (1024 * 1024):.2f} MB"
+        else:
+            size_str = f"{file_size / 1024:.2f} KB"
+        
+        # Generate unique guard_id (starting from 1000)
+        async with aiosqlite.connect(DB_PATH) as db:
+            # Get next guard_id
+            async with db.execute("SELECT MAX(guard_id) FROM archived_files") as cursor:
+                row = await cursor.fetchone()
+                max_guard_id = row[0] if row and row[0] else 999
+                guard_id = max_guard_id + 1
+            
+            # Store in database with guard_id
+            await db.execute("""
+                INSERT INTO archived_files
+                (guard_id, user_id, archive_chat_id, archive_message_id, original_chat_id, original_message_id,
+                 file_name, file_size, file_extension, mime_type, sender_name, sender_username,
+                 sender_id, archived_at, restored, confirmed_virus)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+            """, (
+                guard_id, user_id, archive_chat_id, archive_msg_id, chat_id, message.id,
+                file_name, file_size, file_ext, mime_type, sender_name, sender_username,
+                sender_id, int(time.time())
+            ))
+            await db.commit()
+        
+        # Increment stats
+        await increment_user_stat(user_id, "caught_count")
+        await increment_user_stat(user_id, "deleted_count")
+        
+        # Send detailed receipt to Saved Messages
+        timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+        unknown_label = "Noma'lum"
+        sender_part = f" (@{sender_username})" if sender_username else ""
+        receipt_text = f"""🛡 **VentoGuard Xavfsizlik Hisobot**
+
+🆔 **Karantin ID:** #VG_{guard_id}
+📅 **Vaqt:** {timestamp}
+💬 **Chat:** {chat_title} (ID: {chat_id})
+👤 **Yuboruvchi:** {sender_name}{sender_part} (ID: {sender_id})
+📁 **Fayl nomi:** {file_name}
+📏 **Hajmi:** {size_str}
+🔧 **Format:** {file_ext} ({mime_type or unknown_label})
+
+⚠️ Bu fayl xavfli deb belgilandi va arxivlandi.
+Agar faylni tiklamoqchi bo'lsangiz, bot orqali murojaat qiling."""
+        
+        try:
+            await user_client.send_message("me", receipt_text)
+        except Exception as e:
+            logger.warning(f"Failed to send receipt to Saved Messages for {user_id}: {e}")
+        
+        # Send alert to user via bot with buttons
+        alert_text = f"""🚨 **Xavfli fayl topildi!**
+
+🆔 **Karantin ID:** #VG_{guard_id}
+Fayl: `{file_name}`
+Hajmi: {size_str}
+
+Bu fayl xavfli formatda ({file_ext}) va avtomatik o'chirildi.
+Arxivlangan nusxasi saqlanmoqda."""
+        
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🙏 Rahmat (virus deb tasdiqlash)", callback_data=f"vg_confirm_virus_{guard_id}")],
+            [InlineKeyboardButton("📦 Bu virus emas (tiklash)", callback_data=f"vg_restore_file_{guard_id}")],
+        ])
+        
+        try:
+            await bot_client.send_message(user_id, alert_text, reply_markup=kb)
+        except Exception as e:
+            logger.warning(f"Failed to send alert to {user_id}: {e}")
+        
+    except Exception as e:
+        logger.error(f"Dangerous file handling failed for {user_id}: {e}")
+
+
+async def restore_archived_file(
+    user_client: Client,
+    bot_client: Client,
+    user_id: int,
+    guard_id: int
+) -> str:
+    """
+    Restore an archived file back to the user by guard_id.
+    """
+    archive_chat_id = await get_guard_archive_chat_id()
+    if not archive_chat_id:
+        return "❌ Arxiv chat sozlanmagan"
+    
+    try:
+        # Get archive info
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT archive_message_id, restored, user_id FROM archived_files WHERE guard_id = ?",
+                (guard_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                if not row:
+                    return "❌ Arxiv yozuvi topilmadi"
+                archive_message_id = row[0]
+                if row[1]:
+                    return "ℹ️ Bu fayl allaqachon tiklangan"
+                owner_user_id = row[2]
+        
+        # Verify ownership (owner can restore any, users only their own)
+        from config import is_owner
+        if user_id != owner_user_id and not is_owner(user_id):
+            return "❌ Siz faqat o'z fayllaringizni tiklashingiz mumkin"
+        
+        # Copy message back to user (strip forward header by copying, not forwarding)
+        await user_client.copy_message(user_id, archive_chat_id, archive_message_id)
+        
+        # Mark as restored
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                UPDATE archived_files SET restored = 1 
+                WHERE guard_id = ?
+            """, (guard_id,))
+            await db.commit()
+        
+        # Update archive message with restoration note
+        try:
+            await user_client.edit_message_text(
+                archive_chat_id,
+                archive_message_id,
+                f"✅ Tiklandi! (#VG_{guard_id})"
+            )
+        except Exception:
+            pass
+        
+        # Increment stats
+        await increment_user_stat(owner_user_id, "restored_count")
+        
+        return f"✅ Fayl muvaffaqiyatly tiklandi! (#VG_{guard_id})"
+        
+    except Exception as e:
+        logger.error(f"File restoration failed for {user_id}: {e}")
+        return f"❌ Xatolik: {str(e)}"
+
+
+async def confirm_virus(user_id: int, guard_id: int) -> str:
+    """
+    Confirm that a file is indeed a virus by guard_id.
+    """
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT user_id FROM archived_files WHERE guard_id = ?",
+                (guard_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                if not row:
+                    return "❌ Arxiv yozuvi topilmadi"
+                owner_user_id = row[0]
+        
+        # Verify ownership
+        if user_id != owner_user_id:
+            return "❌ Siz faqat o'z fayllaringizni tasdiqlashingiz mumkin"
+        
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                UPDATE archived_files SET confirmed_virus = 1 
+                WHERE guard_id = ?
+            """, (guard_id,))
+            await db.commit()
+        
+        await increment_user_stat(user_id, "confirmed_virus_count")
+        return f"✅ Tasdiqlandi! (#VG_{guard_id})"
+        
+    except Exception as e:
+        logger.error(f"Virus confirmation failed for {user_id}: {e}")
+        return f"❌ Xatolik: {str(e)}"
+
+
+async def get_quarantine_history(user_id: int, limit: int = 10) -> List[Dict]:
+    """
+    Get quarantine history for a user.
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            """SELECT guard_id, file_name, file_size, file_extension, 
+                      archived_at, restored, confirmed_virus 
+               FROM archived_files 
+               WHERE user_id = ? 
+               ORDER BY archived_at DESC 
+               LIMIT ?""",
+            (user_id, limit)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [
+                {
+                    "guard_id": row[0],
+                    "file_name": row[1],
+                    "file_size": row[2],
+                    "file_extension": row[3],
+                    "archived_at": row[4],
+                    "restored": row[5],
+                    "confirmed_virus": row[6],
+                }
+                for row in rows
+            ]
+
+
+async def restore_by_guard_id_command(user_client: Client, bot_client: Client, user_id: int, guard_id: int) -> str:
+    """
+    Restore file by guard_id via command (owner or owner of file).
+    """
+    return await restore_archived_file(user_client, bot_client, user_id, guard_id)
+
+
+async def revoke_session(user_client: Client, user_id: int, auth_hash: str) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+    """
+    Revoke a session using ResetAuthorization.
+    Returns result message and optional keyboard with deep link button.
+    """
+    try:
+        await user_client.invoke(functions.account.ResetAuthorization(hash=int(auth_hash)))
+        
+        # Mark as revoked in database
+        async with aiosqlite.connect(DB_PATH) as db:
+            await db.execute("""
+                UPDATE login_alerts SET revoked = 1 
+                WHERE user_id = ? AND auth_hash = ?
+            """, (user_id, str(auth_hash)))
+            await db.commit()
+        
+        return "✅ Sessiya muvaffaqiyatli chiqarib yuborildi!", None
+        
+    except HashInvalid:
+        return "Allaqachon Telegramdan chiqarib yuborilgan!", None
+    
+    except Exception as e:
+        error_str = str(e).upper()
+        if "FRESH_RESET" in error_str or "RESET_AUTHORISATION_FORBIDDEN" in error_str:
+            msg = (
+                "⚠️ Telegram yangi sessiya xavfsizlik qulfi (7 kunlik) tufayli "
+                "masofadan sessiyani tugatish vaqtinchalik cheklangan.\n\n"
+                "🔧 **Yechim:** Telegram ilovasida **Sozlamalar → Qurilmalar** bo'limiga o'ting "
+                "va shu qurilmani shu yerda chiqarib yuboring."
+            )
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("📱 Qurilmalarni ochish", url="tg://settings/devices")]
+            ])
+            return msg, kb
+        logger.error(f"Session revocation failed for {user_id}: {e}")
+        return f"❌ Xatolik: {str(e)}", None
+
+
+def is_dangerous_file(message: Message) -> Tuple[bool, Optional[str], Optional[int], Optional[str]]:
+    """
+    Check if a message contains a dangerous file.
+    Returns (is_dangerous, file_name, file_size, mime_type).
+    """
+    if not message.document:
+        return False, None, None, None
+    
+    file_name = message.document.file_name or ""
+    file_ext = os.path.splitext(file_name)[1].lower()
+    mime_type = message.document.mime_type
+    file_size = message.document.file_size or 0
+    
+    if file_ext in DANGEROUS_EXTENSIONS:
+        return True, file_name, file_size, mime_type
+    
+    if mime_type in DANGEROUS_MIME_TYPES:
+        return True, file_name, file_size, mime_type
+    
+    return False, None, None, None
+
+
+# Initialize database on module load
+async def init_ventoguard():
+    await _init_db()
+    logger.info("VentoGuard module initialized")
+
+
+# ===================== Command Handlers =====================
+
+@Client.on_message(filters.command("restore") & filters.private)
+async def restore_command_handler(client: Client, message: Message):
+    """Handle /restore {guard_id} command to restore quarantined files."""
+    uid = message.from_user.id
+    
+    # Parse guard_id from command
+    parts = message.text.split()
+    if len(parts) < 2:
+        await message.reply_text(
+            "❌ Foydalanish: `/restore {guard_id}`\n\nMasalan: `/restore VG_1001` yoki `/restore 1001`",
+            parse_mode="Markdown"
+        )
+        return
+    
+    guard_id_str = parts[1].strip()
+    # Remove VG_ prefix if present
+    if guard_id_str.upper().startswith("VG_"):
+        guard_id_str = guard_id_str[3:]
+    
+    try:
+        guard_id = int(guard_id_str)
+    except ValueError:
+        await message.reply_text("❌ Noto'g'ri guard_id format! Raqam bo'lishi kerak.")
+        return
+    
+    # Get user client
+    from session_manager import get_user_client
+    try:
+        user_client = await get_user_client(uid)
+    except Exception:
+        await message.reply_text("❌ Avval akkauntni ulang.")
+        return
+    
+    # Restore file
+    result = await restore_by_guard_id_command(user_client, client, uid, guard_id)
+    await message.reply_text(result)
+
+
+@Client.on_message(filters.private & filters.text & filters.regex("^🛡 VentoGuard$"), group=-8)
+async def ventoguard_menu_handler(client: Client, message: Message):
+    """Handle VentoGuard menu button with auto-scan."""
+    uid = message.from_user.id
+    
+    # Check if user has session
+    from session_manager import has_active_sessions
+    if not has_active_sessions(uid):
+        await message.reply_text(
+            "❌ Avval akkauntingizni ulang.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("📱 Akkaunt ulash", callback_data="do_link_account")
+            ]])
+        )
+        await message.stop_propagation()
+        return
+    
+    # Show loading message
+    loading_msg = await message.reply_text("⏳ Akkaunt xavfsizligi tekshirilmoqda, kutib turing...")
+    
+    # Show security audit menu
+    from session_manager import get_user_client
+    try:
+        user_client = await get_user_client(uid)
+    except Exception:
+        await loading_msg.edit_text("❌ Avval akkauntingizni ulang.")
+        await message.stop_propagation()
+        return
+    
+    # Run auto-scan checks
+    two_fa_status = "❌"
+    spambot_status = "❌"
+    premium_status = "❌"
+    fresh_session_notice = ""
+    
+    # Check 2FA
+    try:
+        password_info = await user_client.invoke(functions.account.GetPassword())
+        two_fa_status = "✅" if password_info.has_password else "❌"
+    except Exception:
+        pass
+    
+    # Check @SpamBot
+    try:
+        await user_client.send_message("SpamBot", "/start")
+        await asyncio.sleep(1.8)
+        async for msg in user_client.get_chat_history("SpamBot", limit=2):
+            if not msg.outgoing and msg.text:
+                # Normalize apostrophes
+                normalized_text = msg.text.replace("ʻ", "'").replace("'", "'").replace("'", "'").lower()
+                
+                # Check for clean status in all languages
+                clean_phrases = [
+                    # Uzbek
+                    "hech qanday cheklov yo'q",
+                    "xushxabarimiz bor",
+                    "erkin qushsiz",
+                    "cheklovlar yo'q",
+                    "cheklov yo'q",
+                    # Russian
+                    "хорошие новости",
+                    "ограничений нет",
+                    "свободны от любых ограничений",
+                    "нет ограничений",
+                    # English
+                    "good news",
+                    "no limits",
+                    "free as a bird",
+                    "currently no limits"
+                ]
+                
+                if any(phrase in normalized_text for phrase in clean_phrases):
+                    spambot_status = "✅"
+                break
+        await user_client.read_chat_history("SpamBot")
+    except Exception:
+        pass
+    
+    # Check Premium
+    try:
+        full_user = await user_client.invoke(functions.users.GetFullUser(id=uid))
+        premium_status = "✅" if full_user.full_user.premium else "❌"
+    except Exception:
+        pass
+    
+    # Check for fresh session (7-day notice)
+    try:
+        authorizations = await user_client.invoke(functions.account.GetAuthorizations())
+        if authorizations.authorizations:
+            import time
+            now = int(time.time())
+            for auth in authorizations.authorizations:
+                if auth.date_active and (now - auth.date_active) < 7 * 24 * 3600:
+                    fresh_session_notice = "\n⚠️ **7 kunlik yangi sessiya xavfsizlik qulfi faol!**"
+                    break
+    except Exception:
+        pass
+    
+    # Get quarantine stats
+    stats = await get_user_security_stats(uid)
+    
+    # Build checklist
+    lines = [
+        "🛡 **VentoGuard - Xavfsizlik Auditi**\n\n",
+        "**🔍 Xavfsizlik Tekshiruvi:**\n",
+        f"{two_fa_status} 2FA (ikki bosqichli parol)\n",
+        f"{spambot_status} @SpamBot tekshiruvi\n",
+        f"{premium_status} Telegram Premium\n",
+        fresh_session_notice,
+        "\n**📦 Karantin Statistikasi:**\n",
+        f"🚫 Bloklangan xavflar: {stats.get('caught_count', 0)}\n",
+        f"🗑️ O'chirilgan fayllar: {stats.get('deleted_count', 0)}\n",
+        f"🦠 Tasdiqlangan viruslar: {stats.get('confirmed_virus_count', 0)}\n",
+        f"♻️ Qayta tiklangan: {stats.get('restored_count', 0)}\n"
+    ]
+    
+    text = "".join(lines)
+    
+    # Build keyboard
+    buttons = [
+        [InlineKeyboardButton("🔐 2FA tekshirish", callback_data="vg_check_2fa")],
+        [InlineKeyboardButton("📛 @SpamBot tekshirish", callback_data="vg_check_spambot")],
+        [InlineKeyboardButton("📱 Qurilmalar ro'yxati", callback_data="vg_devices")],
+        [InlineKeyboardButton("🚫 Karantin fayllar", callback_data="vg_quarantine")],
+    ]
+    
+    # Add 2FA setup button if disabled
+    if two_fa_status == "❌":
+        buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy/two-step-verification")])
+    
+    buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
+    
+    keyboard = InlineKeyboardMarkup(buttons)
+    
+    await loading_msg.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+    await message.stop_propagation()
+
+
+# ===================== VentoGuard Callback Handlers =====================
+
+@Client.on_callback_query(filters.regex("^vg_check_2fa$"), group=-5)
+async def vg_check_2fa_callback(client: Client, query: CallbackQuery):
+    """Handle 2FA check button."""
+    from session_manager import get_user_client
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    try:
+        user_client = await get_user_client(uid)
+        password_info = await user_client.invoke(functions.account.GetPassword())
+        
+        if password_info.has_password:
+            text = "✅ **2FA yoqilgan**\n\n✅ Hisobingiz ikki bosqichli autentifikatsiya bilan himoyalangan."
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
+            ])
+        else:
+            text = "❌ **2FA o'chirilgan**\n\n⚠️ Hisobingiz himoyalanmagan! 2FA ni yoqish tavsiya etiladi."
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔐 2FA yoqish", url="tg://settings/privacy/two-step-verification")],
+                [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
+            ])
+        
+        await query.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    except Exception as e:
+        logger.error(f"2FA check failed for {uid}: {e}")
+        await query.message.edit_text(f"❌ Xatolik: {str(e)}")
+    
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_check_spambot$"), group=-5)
+async def vg_check_spambot_callback(client: Client, query: CallbackQuery):
+    """Handle @SpamBot check button."""
+    from session_manager import get_user_client
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    try:
+        user_client = await get_user_client(uid)
+        
+        # Check with @SpamBot
+        await user_client.send_message("SpamBot", "/start")
+        await asyncio.sleep(1.8)
+        response_text = None
+        async for msg in user_client.get_chat_history("SpamBot", limit=2):
+            if not msg.outgoing and msg.text:
+                response_text = msg.text
+                break
+        await user_client.read_chat_history("SpamBot")
+        
+        if response_text:
+            # Normalize apostrophes
+            normalized_text = response_text.replace("ʻ", "'").replace("'", "'").replace("'", "'").lower()
+            
+            # Check for clean status in all languages
+            clean_phrases = [
+                # Uzbek
+                "hech qanday cheklov yo'q",
+                "xushxabarimiz bor",
+                "erkin qushsiz",
+                "cheklovlar yo'q",
+                "cheklov yo'q",
+                # Russian
+                "хорошие новости",
+                "ограничений нет",
+                "свободны от любых ограничений",
+                "нет ограничений",
+                # English
+                "good news",
+                "no limits",
+                "free as a bird",
+                "currently no limits"
+            ]
+            
+            if any(phrase in normalized_text for phrase in clean_phrases):
+                text = "✅ **@SpamBot tekshiruvi (Cheklov yo'q)**\n\n✅ Hisobingiz spam ro'yxatida yo'q."
+            elif "limited" in normalized_text or "restricted" in normalized_text:
+                text = "⚠️ **Hisobingiz cheklangan**\n\n⚠️ @SpamBot hisobingizni cheklangan deb belgilagan."
+            else:
+                text = f"ℹ️ **@SpamBot javobi:**\n\n{response_text[:500]}"
+        else:
+            text = "❌ @SpamBot javob bermadi."
+        
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
+        ])
+        await query.message.edit_text(text, reply_markup=kb)
+    except Exception as e:
+        logger.error(f"SpamBot check failed for {uid}: {e}")
+        await query.message.edit_text(f"❌ Xatolik: {str(e)}")
+    
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_devices$"), group=-5)
+async def vg_devices_callback(client: Client, query: CallbackQuery):
+    """Handle devices list button."""
+    from session_manager import get_user_client
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    try:
+        user_client = await get_user_client(uid)
+        authorizations = await user_client.invoke(functions.account.GetAuthorizations())
+        
+        if not authorizations.authorizations:
+            text = "ℹ️ **Faol sessiyalar yo'q**"
+        else:
+            lines = ["📱 **Faol sessiyalar:**\n"]
+            for auth in authorizations.authorizations:
+                device = auth.device_model or "Noma'lum"
+                platform = auth.platform or "Noma'lum"
+                app = auth.app_name or "Telegram"
+                date = auth.date_active or 0
+                import time
+                date_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(date))
+                lines.append(f"• {device} ({platform}) - {app}\n  Oxgi faollik: {date_str}")
+            
+            text = "\n".join(lines)
+        
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📱 Qurilmalarni boshqarish", url="tg://settings/devices")],
+            [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
+        ])
+        
+        await query.message.edit_text(text, reply_markup=kb)
+    except Exception as e:
+        logger.error(f"Devices check failed for {uid}: {e}")
+        await query.message.edit_text(f"❌ Xatolik: {str(e)}")
+    
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_quarantine$"), group=-5)
+async def vg_quarantine_callback(client: Client, query: CallbackQuery):
+    """Handle quarantine files button."""
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    try:
+        history = await get_quarantine_history(uid, limit=20)
+        
+        if not history:
+            text = "📦 **Karantin tarixi bo'sh**\n\nHozircha karantinda fayl yo'q."
+        else:
+            lines = ["📦 **Karantin fayllari:**\n"]
+            for item in history:
+                guard_id = item["guard_id"]
+                file_name = item["file_name"] or "Noma'lum"
+                file_size = item["file_size"] or 0
+                restored = item["restored"]
+                confirmed = item["confirmed_virus"]
+                
+                status = "♻️ Tiklangan" if restored else ("🦠 Virus" if confirmed else "⚠️ Karantinda")
+                size_mb = round(file_size / (1024 * 1024), 2) if file_size else 0
+                
+                lines.append(f"**#VG_{guard_id}** {status}\n📄 {file_name}\n📊 {size_mb} MB\n")
+            
+            text = "\n".join(lines)
+        
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
+        ])
+        
+        await query.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
+    except Exception as e:
+        logger.error(f"Quarantine check failed for {uid}: {e}")
+        await query.message.edit_text(f"❌ Xatolik: {str(e)}")
+    
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_menu$"), group=-5)
+async def vg_menu_callback(client: Client, query: CallbackQuery):
+    """Handle back to VentoGuard menu."""
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    # Re-show VentoGuard menu
+    from session_manager import has_active_sessions, get_user_client
+    if not has_active_sessions(uid):
+        await query.message.edit_text("❌ Avval akkauntingizni ulang.")
+        return
+    
+    try:
+        user_client = await get_user_client(uid)
+    except Exception:
+        await query.message.edit_text("❌ Avval akkauntingizni ulang.")
+        return
+    
+    stats = await get_user_security_stats(uid)
+    
+    text = (
+        "🛡 **VentoGuard - Xavfsizlik Auditi**\n\n"
+        f"🚫 **Bloklangan xavflar:** {stats.get('caught_count', 0)}\n"
+        f"🗑️ **O'chirilgan fayllar:** {stats.get('deleted_count', 0)}\n"
+        f"🦠 **Tasdiqlangan viruslar:** {stats.get('confirmed_virus_count', 0)}\n"
+        f"♻️ **Qayta tiklangan:** {stats.get('restored_count', 0)}\n\n"
+        "Xavfsizlikni tekshirish uchun quyidagi tugmalardan foydalaning:"
+    )
+    
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔐 2FA tekshirish", callback_data="vg_check_2fa")],
+        [InlineKeyboardButton("📛 @SpamBot tekshirish", callback_data="vg_check_spambot")],
+        [InlineKeyboardButton("📱 Qurilmalar ro'yxati", callback_data="vg_devices")],
+        [InlineKeyboardButton("🚫 Karantin fayllar", callback_data="vg_quarantine")],
+        [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")],
+    ])
+    
+    await query.message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_back_main$"), group=-5)
+async def vg_back_main_callback(client: Client, query: CallbackQuery):
+    """Handle back to VentoGuard main dashboard."""
+    uid = query.from_user.id
+    
+    await query.answer()
+    
+    # Re-show VentoGuard menu with auto-scan
+    from session_manager import has_active_sessions, get_user_client
+    if not has_active_sessions(uid):
+        await query.message.edit_text("❌ Avval akkauntingizni ulang.")
+        return
+    
+    try:
+        user_client = await get_user_client(uid)
+    except Exception:
+        await query.message.edit_text("❌ Avval akkauntingizni ulang.")
+        return
+    
+    # Run auto-scan checks
+    two_fa_status = "❌"
+    spambot_status = "❌"
+    premium_status = "❌"
+    fresh_session_notice = ""
+    
+    # Check 2FA
+    try:
+        password_info = await user_client.invoke(functions.account.GetPassword())
+        two_fa_status = "✅" if password_info.has_password else "❌"
+    except Exception:
+        pass
+    
+    # Check @SpamBot
+    try:
+        await user_client.send_message("SpamBot", "/start")
+        await asyncio.sleep(1.8)
+        async for msg in user_client.get_chat_history("SpamBot", limit=2):
+            if not msg.outgoing and msg.text:
+                # Normalize apostrophes
+                normalized_text = msg.text.replace("ʻ", "'").replace("'", "'").replace("'", "'").lower()
+                
+                # Check for clean status in all languages
+                clean_phrases = [
+                    # Uzbek
+                    "hech qanday cheklov yo'q",
+                    "xushxabarimiz bor",
+                    "erkin qushsiz",
+                    "cheklovlar yo'q",
+                    "cheklov yo'q",
+                    # Russian
+                    "хорошие новости",
+                    "ограничений нет",
+                    "свободны от любых ограничений",
+                    "нет ограничений",
+                    # English
+                    "good news",
+                    "no limits",
+                    "free as a bird",
+                    "currently no limits"
+                ]
+                
+                if any(phrase in normalized_text for phrase in clean_phrases):
+                    spambot_status = "✅"
+                break
+        await user_client.read_chat_history("SpamBot")
+    except Exception:
+        pass
+    
+    # Check Premium
+    try:
+        full_user = await user_client.invoke(functions.users.GetFullUser(id=uid))
+        premium_status = "✅" if full_user.full_user.premium else "❌"
+    except Exception:
+        pass
+    
+    # Check for fresh session (7-day notice)
+    try:
+        authorizations = await user_client.invoke(functions.account.GetAuthorizations())
+        if authorizations.authorizations:
+            import time
+            now = int(time.time())
+            for auth in authorizations.authorizations:
+                if auth.date_active and (now - auth.date_active) < 7 * 24 * 3600:
+                    fresh_session_notice = "\n⚠️ **7 kunlik yangi sessiya xavfsizlik qulfi faol!**"
+                    break
+    except Exception:
+        pass
+    
+    # Get quarantine stats
+    stats = await get_user_security_stats(uid)
+    
+    # Build checklist
+    lines = [
+        "🛡 **VentoGuard - Xavfsizlik Auditi**\n\n",
+        "**🔍 Xavfsizlik Tekshiruvi:**\n",
+        f"{two_fa_status} 2FA (ikki bosqichli parol)\n",
+        f"{spambot_status} @SpamBot tekshiruvi\n",
+        f"{premium_status} Telegram Premium\n",
+        fresh_session_notice,
+        "\n**📦 Karantin Statistikasi:**\n",
+        f"🚫 Bloklangan xavflar: {stats.get('caught_count', 0)}\n",
+        f"🗑️ O'chirilgan fayllar: {stats.get('deleted_count', 0)}\n",
+        f"🦠 Tasdiqlangan viruslar: {stats.get('confirmed_virus_count', 0)}\n",
+        f"♻️ Qayta tiklangan: {stats.get('restored_count', 0)}\n"
+    ]
+    
+    text = "".join(lines)
+    
+    # Build keyboard
+    buttons = [
+        [InlineKeyboardButton("🔐 2FA tekshirish", callback_data="vg_check_2fa")],
+        [InlineKeyboardButton("📛 @SpamBot tekshirish", callback_data="vg_check_spambot")],
+        [InlineKeyboardButton("📱 Qurilmalar ro'yxati", callback_data="vg_devices")],
+        [InlineKeyboardButton("🚫 Karantin fayllar", callback_data="vg_quarantine")],
+    ]
+    
+    # Add 2FA setup button if disabled
+    if two_fa_status == "❌":
+        buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy/two-step-verification")])
+    
+    buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
+    
+    keyboard = InlineKeyboardMarkup(buttons)
+    
+    await query.message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+    await query.stop_propagation()

@@ -1,7 +1,7 @@
 TRANSLATIONS = {
     "uz": {
-        "start": "👋 Salom, {name}! 🎉\n\nQuyidagi bo'limlardan birini tanlang:",
-        "start_admin": "👋 Salom, {name}!\n\nXush kelibsiz! Admin-panel dostupli.",
+        "start": "👋 Salom, {name}!\n\n**Vento** — sizning shaxsiy yordamchingiz.\n🔍 Scraper, 💬 Chatlar, 🛡 Xavfsizlik, 🎵 Musiqa, 📺 TV va ko'p narsalar bitta botda!",
+        "start_admin": "👋 Salom, {name}!\n\nAdmin panelga xush kelibsiz!",
         "start_pending": "👋 Salom, {name}!\n\n⏳ **Akkauntingiz hali tasdiqlanmagan.**\n\nAdmin tasdiqlashini kuting yoki obuna sotib oling ",
         "login_welcome": "👋 Salom, {name}!\n\n**Vento Bot**ga xush kelibsiz.\n\nBotdan foydalanish uchun avval Telegram akkauntingizni ulashingiz kerak.\n\n📱 Raqamingizni xalqaro formatda yuboring:\n`+998901234567`",
         "cancel": "❌ Bekor qilish",

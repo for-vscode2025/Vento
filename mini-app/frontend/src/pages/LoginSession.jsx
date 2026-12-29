@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
+import { botApi } from '../api'
+import AppleEmoji, { RichEmoji } from '../components/AppleEmoji'
+import { LinkIcon, CheckIcon, CloseIcon } from '../components/icons'
 
 const POLL_INTERVAL = 3000
 
@@ -6,6 +9,18 @@ export default function LoginSession({ user, onConnected, onSkip }) {
   const [step, setStep] = useState('idle')
   const [errorMsg, setErrorMsg] = useState('')
   const [pollCount, setPollCount] = useState(0)
+  const [botUsername, setBotUsername] = useState(
+    () => import.meta.env.VITE_BOT_USERNAME || ''
+  )
+
+  useEffect(() => {
+    botApi.info()
+      .then(r => {
+        const un = r.data?.username
+        if (un) setBotUsername(un)
+      })
+      .catch(() => {})
+  }, [])
 
   const poll = useCallback(async () => {
     try {
@@ -88,8 +103,9 @@ export default function LoginSession({ user, onConnected, onSkip }) {
           borderRadius: 22,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           fontSize: 36, margin: '0 auto 16px',
-          boxShadow: '0 8px 32px rgba(108,99,255,0.35)'
-        }}>🔗</div>
+          boxShadow: '0 8px 32px rgba(108,99,255,0.35)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center'
+        }}><LinkIcon size={44} /></div>
         <h2 style={{ fontSize: 22, fontWeight: 800, marginBottom: 8 }}>
           Sessiya Ulash
         </h2>
@@ -118,7 +134,7 @@ export default function LoginSession({ user, onConnected, onSkip }) {
                 color: done ? '#fff' : active ? '#6c63ff' : 'rgba(255,255,255,0.3)',
                 transition: 'all 0.3s'
               }}>
-                {done ? '✓' : i + 1}
+                {done ? <CheckIcon size={16} /> : i + 1}
               </div>
               <div style={{ fontSize: 10, color: 'var(--text-muted)', lineHeight: 1.3 }}>{label}</div>
             </div>
@@ -130,7 +146,7 @@ export default function LoginSession({ user, onConnected, onSkip }) {
         <div style={{ animation: 'fadeIn 0.3s ease' }}>
           <div className="card" style={{ marginBottom: 16 }}>
             <div style={{ display: 'flex', gap: 12, marginBottom: 12 }}>
-              <div style={{ fontSize: 28 }}>🤖</div>
+              <div style={{ fontSize: 28 }}><AppleEmoji emoji="🤖" size={30} /></div>
               <div>
                 <div style={{ fontWeight: 600, marginBottom: 4 }}>Bot orqali ulanish</div>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
@@ -142,13 +158,13 @@ export default function LoginSession({ user, onConnected, onSkip }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {['🔒 100% xavfsiz — sessiya faqat sizning qurilmangizda', '⚡ Bir marta ulang, doim ishlaydi', '📱 Botda ko\'rsatmalarga amal qiling'].map((t, i) => (
                 <div key={i} style={{ display: 'flex', gap: 8, fontSize: 12, color: 'var(--text-muted)' }}>
-                  <span>{t}</span>
+                  <RichEmoji text={t} size={13} />
                 </div>
               ))}
             </div>
           </div>
           <button className="btn btn-primary" onClick={handleRequest} id="login-request-btn">
-            🔗 Sessiyani Ulash
+            <LinkIcon size={16} /> Sessiyani Ulash
           </button>
           {onSkip && (
             <button className="btn btn-ghost" onClick={onSkip} style={{ marginTop: 10 }} id="login-skip-btn">
@@ -172,12 +188,12 @@ export default function LoginSession({ user, onConnected, onSkip }) {
             border: '1px solid rgba(108,99,255,0.3)',
             marginBottom: 16, textAlign: 'center'
           }}>
-            <div style={{ fontSize: 40, marginBottom: 12 }}>📱</div>
+            <div style={{ fontSize: 40, marginBottom: 12 }}><AppleEmoji emoji="📱" size={44} /></div>
             <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 8 }}>
               Botni oching!
             </div>
             <p style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.5 }}>
-              <b style={{ color: '#fff' }}>@empire_family_bot</b> da "Sessiya Ulash" tugmasini bosing va ko'rsatmalarga amal qiling.
+              <b style={{ color: '#fff' }}>@{botUsername || 'bot'}</b> da "Sessiya Ulash" tugmasini bosing va ko'rsatmalarga amal qiling.
             </p>
             <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
               <div style={{
@@ -191,12 +207,12 @@ export default function LoginSession({ user, onConnected, onSkip }) {
             </div>
           </div>
           <a
-            href="https://t.me/empire_family_bot"
+            href={`https://t.me/${botUsername || ''}`}
             className="btn btn-primary"
             style={{ textDecoration: 'none', display: 'flex', marginBottom: 10 }}
             id="open-bot-btn"
           >
-            🤖 Botni Telegramda Ochish
+            <AppleEmoji emoji="🤖" size={16} /> Botni Telegramda Ochish
           </a>
           <button className="btn btn-ghost" onClick={() => setStep('idle')} id="login-back-btn">
             ← Orqaga
@@ -212,8 +228,9 @@ export default function LoginSession({ user, onConnected, onSkip }) {
             borderRadius: '50%',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 36, margin: '0 auto 16px',
-            boxShadow: '0 8px 24px rgba(34,197,94,0.3)'
-          }}>✓</div>
+            boxShadow: '0 8px 24px rgba(34,197,94,0.3)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center'
+          }}><CheckIcon size={36} /></div>
           <h3 style={{ fontSize: 20, fontWeight: 700, marginBottom: 8 }}>Sessiya Ulangan!</h3>
           <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 20 }}>
             Akkauntingiz muvaffaqiyatli ulandi. Barcha funksiyalar faol.
@@ -224,7 +241,7 @@ export default function LoginSession({ user, onConnected, onSkip }) {
             id="logout-session-btn"
             style={{ width: 'auto', padding: '10px 24px' }}
           >
-            🔓 Sessiyani Uzish
+            <CloseIcon size={15} /> Sessiyani Uzish
           </button>
         </div>
       )}
@@ -232,11 +249,11 @@ export default function LoginSession({ user, onConnected, onSkip }) {
       {step === 'error' && (
         <div style={{ animation: 'fadeIn 0.3s ease' }}>
           <div className="card" style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', textAlign: 'center', marginBottom: 16 }}>
-            <div style={{ fontSize: 32, marginBottom: 8 }}>⚠️</div>
+            <div style={{ fontSize: 32, marginBottom: 8 }}><AppleEmoji emoji="⚠️" size={36} /></div>
             <p style={{ fontSize: 14, color: 'var(--danger)' }}>{errorMsg}</p>
           </div>
           <button className="btn btn-primary" onClick={handleRequest} id="login-retry-btn">
-            🔄 Qayta Urinish
+            <AppleEmoji emoji="🔄" size={15} /> Qayta Urinish
           </button>
           {onSkip && (
             <button className="btn btn-ghost" onClick={onSkip} style={{ marginTop: 10 }}>

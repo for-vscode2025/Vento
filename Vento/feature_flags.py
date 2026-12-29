@@ -15,6 +15,13 @@ FEATURES = {
     "scraper": "🔍 Scraper",
     "massdm": "📨 Mass DM",
     "chat": "💬 Anonim chat",
+    "holidays": "🎉 Bayramlar",
+    "vencoin": "🪙 VenCoin",
+    "alarm": "⏰ Budilnik",
+    "weather": "🌤 Ob-havo",
+    "ai_support": "🤖 AI Yordamchi",
+    "auto_secretary": "🤵 Avto-kotib",
+    "translator": "🌐 Tarjimon",
 }
 
 
@@ -74,7 +81,7 @@ async def get_global_flag(feature: str) -> Optional[bool]:
         await _ensure_tables()
         async with get_db_connection() as db:
             row = await db.fetchrow(
-                "SELECT value FROM bot_settings WHERE key = $1",
+                "SELECT value FROM bot_settings WHERE key = ?",
                 _global_settings_key(feature),
             )
     except Exception as e:
@@ -102,7 +109,7 @@ async def get_user_flag(user_id: int, feature: str) -> Optional[bool]:
         await _ensure_tables()
         async with get_db_connection() as db:
             row = await db.fetchrow(
-                "SELECT enabled FROM user_feature_flags WHERE user_id = $1 AND feature = $2",
+                "SELECT enabled FROM user_feature_flags WHERE user_id = ? AND feature = ?",
                 user_id, feature,
             )
     except Exception as e:
@@ -133,10 +140,10 @@ async def set_user_feature(user_id: int, feature: str, enabled: bool) -> bool:
         async with get_db_connection() as db:
             await db.execute('''
                 INSERT INTO user_feature_flags (user_id, feature, enabled, updated_at)
-                VALUES ($1, $2, $3, $4)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT (user_id, feature)
-                DO UPDATE SET enabled = $3, updated_at = $4
-            ''', (user_id, feature, 1 if enabled else 0, int(time.time())))
+                DO UPDATE SET enabled = ?, updated_at = ?
+            ''', (user_id, feature, 1 if enabled else 0, int(time.time()), 1 if enabled else 0, int(time.time())))
     except Exception as e:
         logger.error(f"feature_flags: user flag yozilmadi ({user_id}/{feature}): {e}")
         return False
@@ -149,9 +156,9 @@ async def set_global_feature(feature: str, enabled: bool) -> bool:
         await _ensure_tables()
         async with get_db_connection() as db:
             await db.execute('''
-                INSERT INTO bot_settings (key, value) VALUES ($1, $2)
-                ON CONFLICT (key) DO UPDATE SET value = $2
-            ''', (_global_settings_key(feature), "1" if enabled else "0"))
+                INSERT INTO bot_settings (key, value) VALUES (?, ?)
+                ON CONFLICT (key) DO UPDATE SET value = ?
+            ''', (_global_settings_key(feature), "1" if enabled else "0", "1" if enabled else "0"))
     except Exception as e:
         logger.error(f"feature_flags: global flag yozilmadi ({feature}): {e}")
         return False
@@ -165,7 +172,7 @@ async def get_user_features(user_id: int) -> Dict[str, bool]:
         await _ensure_tables()
         async with get_db_connection() as db:
             rows = await db.fetch(
-                "SELECT feature, enabled FROM user_feature_flags WHERE user_id = $1",
+                "SELECT feature, enabled FROM user_feature_flags WHERE user_id = ?",
                 user_id,
             )
     except Exception as e:
@@ -215,7 +222,7 @@ async def get_bot_setting(key: str, default: Optional[str] = None) -> str:
         await _ensure_tables()
         async with get_db_connection() as db:
             row = await db.fetchrow(
-                "SELECT value FROM bot_settings WHERE key = $1",
+                "SELECT value FROM bot_settings WHERE key = ?",
                 key,
             )
     except Exception as e:
@@ -231,9 +238,9 @@ async def set_bot_setting(key: str, value: str) -> bool:
         await _ensure_tables()
         async with get_db_connection() as db:
             await db.execute('''
-                INSERT INTO bot_settings (key, value) VALUES ($1, $2)
-                ON CONFLICT (key) DO UPDATE SET value = $2
-            ''', (key, str(value)))
+                INSERT INTO bot_settings (key, value) VALUES (?, ?)
+                ON CONFLICT (key) DO UPDATE SET value = ?
+            ''', (key, str(value), str(value)))
     except Exception as e:
         logger.error(f"feature_flags: sozlama yozilmadi ({key}): {e}")
         return False
@@ -267,7 +274,7 @@ async def can_manage_features(user_id: int) -> bool:
         await _ensure_tables()
         async with get_db_connection() as db:
             row = await db.fetchrow(
-                "SELECT value FROM bot_settings WHERE key = $1",
+                "SELECT value FROM bot_settings WHERE key = ?",
                 _manager_key(user_id),
             )
     except Exception as e:
@@ -284,9 +291,9 @@ async def set_feature_manager(user_id: int, allowed: bool) -> bool:
         await _ensure_tables()
         async with get_db_connection() as db:
             await db.execute('''
-                INSERT INTO bot_settings (key, value) VALUES ($1, $2)
-                ON CONFLICT (key) DO UPDATE SET value = $2
-            ''', (_manager_key(user_id), "1" if allowed else "0"))
+                INSERT INTO bot_settings (key, value) VALUES (?, ?)
+                ON CONFLICT (key) DO UPDATE SET value = ?
+            ''', (_manager_key(user_id), "1" if allowed else "0", "1" if allowed else "0"))
     except Exception as e:
         logger.error(f"feature_flags: manager ruxsat yozilmadi ({user_id}): {e}")
         return False

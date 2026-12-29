@@ -1,0 +1,16 @@
+[Unit]
+Description=VentoAPI Developer Portal Bot + API Gateway (:8095)
+After=network.target
+
+[Service]
+Type=simple
+User=ventouser
+WorkingDirectory=/home/ventouser/Vento-final/VentoAPI
+Environment="PATH=/home/ventouser/Vento-final/VentoAPI/.venv/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/home/ventouser/Vento-final/VentoAPI/.venv/bin/python bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

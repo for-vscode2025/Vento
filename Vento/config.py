@@ -8,7 +8,20 @@ except ImportError:
     pass
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.getenv("VENTO_DATA_DIR", os.path.join(BASE_DIR, "data"))
+
+
+def _resolve_data_dir() -> str:
+    """Persistent data dir: Railway volume > VENTO_DATA_DIR > local data/."""
+    volume = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if volume:
+        return os.path.join(volume, "vento")
+    vdata = os.getenv("VENTO_DATA_DIR", "").strip()
+    if vdata:
+        return vdata
+    return os.path.join(BASE_DIR, "data")
+
+
+DATA_DIR = _resolve_data_dir()
 SESSIONS_DIR = os.path.join(DATA_DIR, "sessions")
 DATABASE_DIR = os.path.join(DATA_DIR, "database")
 DB_PATH = os.path.join(DATABASE_DIR, "bot_database.db")
@@ -48,6 +61,8 @@ ADMIN_REPORT_CHAT_ID = _int_env("ADMIN_REPORT_CHAT_ID", required=False, default=
 OWNER_ID = SUPER_ADMIN_ID
 ADMIN_IDS = [SUPER_ADMIN_ID] + ([SECOND_ADMIN_ID] if SECOND_ADMIN_ID else [])
 MINI_APP_URL = os.getenv("MINI_APP_URL", "")
+VENTOGHOST_URL = os.getenv("VENTOGHOST_URL", "")
+VENTOAPI_URL = os.getenv("VENTOAPI_URL", "")
 
 config = {
     "API_ID": API_ID,
@@ -148,6 +163,21 @@ async def can_clear_db(user_id: int) -> bool:
 async def can_manage_users(user_id: int) -> bool:
     return await has_permission(user_id, "can_manage_users")
 
+async def can_manage_promo(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_promo")
+
+async def can_manage_penalty(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_penalty")
+
+async def can_manage_vencoin(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_vencoin")
+
+async def can_manage_alarm(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_alarm")
+
+async def can_manage_ai(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_ai")
+
 async def can_add_admin(user_id: int) -> bool:
     return await has_permission(user_id, "can_add_admin")
 
@@ -159,6 +189,30 @@ async def can_use_owner_ux(user_id: int) -> bool:
 
 async def can_manage_xp(user_id: int) -> bool:
     return await has_permission(user_id, "can_manage_xp")
+
+async def can_manage_paybot(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_paybot")
+
+async def can_manage_pricing(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_pricing")
+
+async def can_manage_broadcast(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_broadcast")
+
+async def can_manage_paylog(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_paylog")
+
+async def can_manage_calculator(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_calculator")
+
+async def can_manage_calc_api(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_calc_api")
+
+async def can_manage_ventoghost(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_ventoghost")
+
+async def can_manage_ventoapi(user_id: int) -> bool:
+    return await has_permission(user_id, "can_manage_ventoapi")
 
 user_states = {}
 login_data = {}

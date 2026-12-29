@@ -79,13 +79,14 @@ async def send_completion_notification(
     show_completion: bool,
     elapsed_time: float = 0.0,
     settings: dict = None,
+    promo_line: str = "",
 ) -> None:
     if not show_completion:
         return
-    
+
     # Determine branding based on speed mode
     brand_prefix = "⚡️ VSuperTag" if (settings and is_supertag_mode(settings)) else "⏳ VentoTag"
-    
+
     if elapsed_time > 0:
         minutes = int(elapsed_time // 60)
         seconds = int(elapsed_time % 60)
@@ -96,6 +97,8 @@ async def send_completion_notification(
         text = f"{brand_prefix} yakunlandi! Jami: {tagged_count} ta user tag qilindi. Ketgan vaqt: {time_str}"
     else:
         text = f"{brand_prefix} yakunlandi! Jami: {tagged_count} ta user tag qilindi"
+    if promo_line:
+        text += f"\n\n{promo_line}"
     try:
         msg = await client.send_message(chat_id, text)
         if delete_timer > 0:

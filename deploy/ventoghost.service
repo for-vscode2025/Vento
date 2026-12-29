@@ -1,0 +1,16 @@
+[Unit]
+Description=VentoGhost Anonim Bot
+After=network.target
+
+[Service]
+Type=simple
+User=ventouser
+WorkingDirectory=/home/ventouser/Vento-final/VentoGhost
+Environment="PATH=/home/ventouser/Vento-final/VentoGhost/.venv/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/home/ventouser/Vento-final/VentoGhost/.venv/bin/python bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

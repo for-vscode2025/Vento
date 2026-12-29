@@ -2,10 +2,21 @@ import axios from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
 
-function getInitData() {
-  if (typeof window !== 'undefined' && window.Telegram?.WebApp?.initData) {
-    return window.Telegram.WebApp.initData
-  }
+export function getInitData() {
+  if (typeof window === 'undefined') return ''
+  const fromSdk = window.Telegram?.WebApp?.initData
+  if (fromSdk) return fromSdk
+  // Fallback: initData forwarded by parent for nested iframes (iOS simulator apps)
+  try {
+    const stored = localStorage.getItem('tg_init_data')
+    if (stored) return stored
+  } catch {}
+  // Fallback: Telegram Desktop sometimes only exposes initData via URL hash
+  try {
+    const hash = window.location.hash || ''
+    const m = hash.match(/tgWebAppData=([^&]+)/)
+    if (m) return decodeURIComponent(m[1])
+  } catch {}
   return import.meta.env.VITE_DEV_INIT_DATA || ''
 }
 
@@ -30,6 +41,8 @@ export const subscriptionApi = {
   get: () => api.get('/subscription/'),
   getHistory: () => api.get('/subscription/history'),
   createInvoice: () => api.post('/subscription/pay'),
+  getPlans: () => api.get('/subscription/plans'),
+  createInvoiceFor: (type, key) => api.post('/subscription/create-invoice', { type, key }),
 }
 
 export const commandsApi = {
@@ -60,4 +73,53 @@ export const loginApi = {
   logout:  ()  => api.delete('/login/session'),
 }
 
+export const dashboardApi = {
+  get: () => api.get('/dashboard'),
+}
+
+export const checkinApi = {
+  claim: () => api.post('/checkin'),
+  buyFreeze: () => api.post('/buy-freeze'),
+}
+
+export const giftsApi = {
+  catalog: () => api.get('/gifts/catalog'),
+  my: () => api.get('/gifts/my'),
+  send: (receiver, gift_id, message) =>
+    api.post('/gifts/send', { receiver, gift_id, message }),
+  convert: (gift_id) => api.post('/gifts/convert', { gift_id }),
+}
+
+export const vencoinApi = {
+  transfer: (receiver, amount) =>
+    api.post('/vencoin/transfer', { receiver, amount }),
+  settings: () => api.get('/vencoin/settings'),
+}
+
+export const profileApi = {
+  saveBirthday: (birthday, first_name, last_name) =>
+    api.post('/profile/birthday', { birthday, first_name, last_name }),
+}
+
+export const privacyApi = {
+  toggle: (flag, value) => api.post('/privacy/toggle', { flag, value }),
+}
+
+export const communityApi = {
+  stats: () => api.get('/stats'),
+}
+
+export const botApi = {
+  info: () => api.get('/bot-info'),
+}
+
 export default api
+
+export const promoApi = {
+  redeem: (code) => api.post('/promo/redeem', { code }),
+}
+
+export const questsApi = {
+  list: () => api.get('/quests'),
+  claim: (quest_id) => api.post('/quests/claim', { quest_id }),
+}

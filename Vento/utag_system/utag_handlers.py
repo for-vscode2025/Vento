@@ -1,7 +1,8 @@
-from pyrogram import Client, filters, ContinuePropagation
+from pyrogram import Client, filters, ContinuePropagation, raw
 from pyrogram.types import Message, CallbackQuery
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from pyrogram.enums import MessageEntityType
+from pyrogram.enums import MessageEntityType, ChatMemberStatus, ChatMembersFilter
+from pyrogram.errors import PeerIdInvalid
 import html
 
 from utag_system.utag_config import UtagSettings, UtagConstants, default_settings
@@ -12,6 +13,77 @@ from error_handler import handle_errors
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def get_raw_channel_id(chat_id: int) -> int:
+    """
+    Extract the raw channel_id from Pyrogram's marked ID format.
+    For supergroups/channels (-100XXXXXXX): strips the -100 prefix
+    For basic groups (-XXXXXXX): removes the negative sign
+    For user IDs (positive): returns as-is
+    """
+    chat_str = str(chat_id)
+    if chat_str.startswith("-100"):
+        return int(chat_str[4:])  # Strip -100 prefix
+    elif chat_str.startswith("-"):
+        return abs(chat_id)  # Basic group
+    else:
+        return chat_id  # User ID (shouldn't happen for channels)
+
+
+async def ensure_peer_resolved(client: Client, chat_id: int, access_hash: int = None) -> bool:
+    """
+    Ensure the peer (chat) is resolved in the session cache to avoid PEER_ID_INVALID errors.
+    First tries direct resolution, then scans dialogs if needed.
+    If access_hash is provided, uses InputPeerChannel for instant resolution and persists to storage.
+    Returns True if peer was successfully resolved, False otherwise.
+    """
+    # Normalize positive chat_id to Pyrogram's marked format
+    if chat_id > 0:
+        logger.warning(f"[UTAG_PEER] Positive chat_id detected, normalizing: {chat_id} -> -100{chat_id}")
+        chat_id = int(f"-100{chat_id}")
+
+    try:
+        # If access_hash is provided, use InputPeerChannel for instant resolution
+        if access_hash:
+            try:
+                raw_channel_id = get_raw_channel_id(chat_id)
+                peer = raw.types.InputPeerChannel(channel_id=raw_channel_id, access_hash=access_hash)
+                # Test the peer by invoking a simple call
+                await client.invoke(raw.functions.channels.GetFullChannel(channel=peer))
+                logger.info(f"[UTAG_PEER] Instant resolution with access_hash succeeded for chat_id={chat_id}")
+
+                # Explicitly persist peer to Pyrogram's storage to prevent CHANNEL_INVALID on send_message
+                try:
+                    await client.storage.update_peers([(chat_id, access_hash, "channel", None)])
+                    logger.debug(f"[UTAG_PEER] Peer persisted to storage: chat_id={chat_id}")
+                except Exception as storage_err:
+                    logger.warning(f"[UTAG_PEER] Failed to persist peer to storage: {storage_err}")
+
+                return True
+            except Exception as hash_err:
+                logger.warning(f"[UTAG_PEER] Access hash resolution failed for chat_id={chat_id}: {hash_err}, falling back to standard resolution")
+
+        # Try direct resolution first
+        await client.resolve_peer(chat_id)
+        logger.debug(f"[UTAG_PEER] Direct resolve succeeded for chat_id={chat_id}")
+        return True
+    except (PeerIdInvalid, KeyError) as e:
+        logger.warning(f"[UTAG_PEER] Direct resolve failed for chat_id={chat_id}: {e}, scanning dialogs...")
+        try:
+            # Scan dialogs to force Pyrogram to cache the access_hash
+            async for dialog in client.get_dialogs(limit=200):
+                if dialog.chat.id == chat_id:
+                    logger.info(f"[UTAG_PEER] Found chat in dialogs: chat_id={chat_id}")
+                    # Try get_chat to ensure it's fully cached
+                    await client.get_chat(chat_id)
+                    return True
+        except Exception as scan_err:
+            logger.error(f"[UTAG_PEER] Dialog scan failed for chat_id={chat_id}: {scan_err}")
+        return False
+    except Exception as e:
+        logger.error(f"[UTAG_PEER] Unexpected error resolving peer chat_id={chat_id}: {e}")
+        return False
 
 
 def _convert_entities_to_html(message: Message) -> str:
@@ -305,7 +377,25 @@ class UtagHandlers:
             
         members = []
         try:
-            async for member in user_client.get_chat_members(chat_id):
+            # Ensure peer is resolved to avoid PEER_ID_INVALID
+            if not await ensure_peer_resolved(user_client, chat_id):
+                logger.error(f"[UTAG] Failed to resolve peer for chat_id={chat_id}")
+                await message.reply_text("❌ Sizning akkauntingiz bu guruhda a'zo emas.")
+                return
+
+            # Check userbot's role in the group before fetching members
+            try:
+                my_member = await user_client.get_chat_member(chat_id, "me")
+                is_admin = my_member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+                logger.info(f"[UTAG] Userbot role check: is_admin={is_admin}, status={my_member.status}")
+            except Exception as status_err:
+                logger.error(f"[UTAG] Failed to check userbot membership: {status_err}")
+                await message.reply_text("❌ Sizning akkauntingiz bu guruhda a'zo emas.")
+                return
+
+            # Fetch members based on role: admins get all, regular members get only admins
+            member_filter = None if is_admin else ChatMembersFilter.ADMINISTRATORS
+            async for member in user_client.get_chat_members(chat_id, filter=member_filter):
                 u = member.user
                 if u and not u.is_bot and u.username:
                     members.append(u.username)
@@ -317,7 +407,7 @@ class UtagHandlers:
                 await invalidate_user_client(user_id)
                 await message.reply_text("❌ **Sizning Telegram akkauntingiz sessiyasi bekor qilingan! (AUTH_KEY_UNREGISTERED)**\n\nBotga qayta kirish uchun **/start** tugmasini bosing.")
                 return
-            await message.reply_text("❌ Guruh a'zolarini o'qib bo'lmadi. Bot guruhda adminligini yoki a'zolar yopiq emasligini tekshiring.")
+            await message.reply_text("❌ Guruh a'zolarini o'qib bo'lmadi. Sizning akkauntingiz guruhda a'zo ekanligini tekshiring.")
             return
             
         if not members:

@@ -8,7 +8,10 @@ from pathlib import Path
 VENTO_ROOT = Path(__file__).parent
 sys.path.insert(0, str(VENTO_ROOT))
 
-from session_manager import get_user_client_slot, get_active_slot, close_user_client_slot
+from session_manager import (
+    get_user_client_slot, get_active_slot, close_user_client_slot,
+    has_slot_session, is_dead_session_error, invalidate_dead_session,
+)
 from database import get_all_users, get_user_database_stats
 from config import SESSIONS_DIR, API_ID, API_HASH
 
@@ -25,6 +28,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 async def refresh_user_session(user_id: int) -> bool:
+    slot = None
     try:
         logger.info(f"User {user_id} sessiyasini refresh qilmoqda...")
 
@@ -39,6 +43,9 @@ async def refresh_user_session(user_id: int) -> bool:
             logger.info(f"User {user_id} uchun {dialog_count} ta dialog yuklandi")
         except Exception as e:
             logger.warning(f"User {user_id} dialoglarni yuklashda xatolik: {e}")
+            if is_dead_session_error(e):
+                await invalidate_dead_session(user_id, slot, reason=f"refresh_dialogs:{type(e).__name__}")
+                return False
 
         await close_user_client_slot(user_id, slot)
         logger.info(f"User {user_id} sessiyasi muvaffaqiyatli refresh qilindi")
@@ -46,6 +53,10 @@ async def refresh_user_session(user_id: int) -> bool:
         return True
 
     except Exception as e:
+        if is_dead_session_error(e):
+            await invalidate_dead_session(user_id, slot, reason=f"refresh:{type(e).__name__}")
+        elif "sessiya tugagan" in str(e).lower() and not has_slot_session(user_id, get_active_slot(user_id)):
+            logger.info(f"User {user_id} sessiyasi bekor qilingan — fayllar tozalandi")
         logger.error(f"User {user_id} sessiyasini refresh qilishda xatolik: {e}")
         return False
 

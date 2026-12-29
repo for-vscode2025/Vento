@@ -63,7 +63,9 @@ async def _restart(session):
                 delay = min(delay * 2, 30)
                 continue
 
-            if session.is_connected.is_set():
+            ev = getattr(session, "is_connected", None) or getattr(session, "is_started", None)
+            is_up = ev.is_set() if hasattr(ev, "is_set") else bool(ev)
+            if is_up:
                 log.warning("[recovery] %s: Session recovered after %d attempt(s).", session.client.name, attempt)
                 return
 

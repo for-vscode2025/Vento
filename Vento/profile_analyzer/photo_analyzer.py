@@ -2,6 +2,7 @@ import logging
 import hashlib
 import asyncio
 import io
+import threading
 from typing import Optional, Dict, Any
 from PIL import Image
 import cv2
@@ -22,16 +23,22 @@ class PhotoAnalyzer:
         self._face_detector = None
         self._gender_classifier = None
         self._ml_init_attempted = False
+        self._ml_lock = threading.Lock()
+        self._max_photo_bytes = 15 * 1024 * 1024
 
     def _get_ml_models(self):
+        if self._face_detector is not None or self._gender_classifier is not None:
+            return self._face_detector, self._gender_classifier
         if not self._ml_init_attempted:
-            self._ml_init_attempted = True
-            try:
-                from .ml import FaceDetector, GenderClassifier
-                self._face_detector = FaceDetector()
-                self._gender_classifier = GenderClassifier()
-            except Exception as e:
-                logger.warning(f"Failed to initialize photo ML models: {e}")
+            with self._ml_lock:
+                if not self._ml_init_attempted:
+                    self._ml_init_attempted = True
+                    try:
+                        from .ml import FaceDetector, GenderClassifier
+                        self._face_detector = FaceDetector()
+                        self._gender_classifier = GenderClassifier()
+                    except Exception as e:
+                        logger.warning(f"Failed to initialize photo ML models: {e}")
         return self._face_detector, self._gender_classifier
 
     def compute_image_hash(self, image_bytes: bytes) -> str:
@@ -117,9 +124,12 @@ class PhotoAnalyzer:
             )
 
         try:
+            if len(photo_bytes) > self._max_photo_bytes:
+                return {"ok": False, "reason": "photo_too_large"}
+
             image_hash = self.compute_image_hash(photo_bytes)
-            
-            if self.check_memory_pressure():
+
+            if await asyncio.to_thread(self.check_memory_pressure):
                 logger.warning("Memory pressure high (>85%), skipping photo ML analysis")
                 return AnalyzerResult(
                     signal=0,
@@ -127,7 +137,7 @@ class PhotoAnalyzer:
                     details={"reason": "memory_pressure_skip", "hash": image_hash}
                 )
 
-            ml_res = self.analyze_photo_bytes(photo_bytes)
+            ml_res = await asyncio.to_thread(self.analyze_photo_bytes, photo_bytes)
             
             signal = 0
             if ml_res.get("ok"):

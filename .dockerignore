@@ -1,0 +1,23 @@
+.git
+.gitignore
+**/.venv
+**/__pycache__
+**/node_modules
+**/data
+**/*.session*
+**/*.db*
+**/*.sqlite*
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+_*.txt
+_*.json
+_vendor_*.zip
+"Pulse API Bot"
+_other
+Vento_backup_*
+deploy
+*.bat
+.DS_Store
+Thumbs.db

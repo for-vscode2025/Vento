@@ -1,11 +1,12 @@
 
-from pyrogram import Client, filters, ContinuePropagation, StopPropagation
+from pyrogram import Client, filters, ContinuePropagation, StopPropagation, raw, enums
+from pyrogram.handlers import RawUpdateHandler
 
 from pyrogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardRemove
 
 from pyrogram.errors import FloodWait, ChatWriteForbidden, UserBannedInChannel, PeerIdInvalid, AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked
 
-from pyrogram.enums import ParseMode, MessageEntityType
+from pyrogram.enums import ParseMode, MessageEntityType, ChatMemberStatus, ChatMembersFilter
 
 import asyncio
 import html
@@ -19,7 +20,7 @@ import re
 
 from config import user_states, stop_flags, pause_flags, SESSIONS_DIR, user_settings, user_custom_commands, is_owner, can_use_owner_ux
 
-from session_manager import get_user_client, invalidate_user_client
+from session_manager import get_user_client, invalidate_user_client, invalidate_dead_session
 
 from database import get_user_utag_commands, save_user_utag_command, add_utag_timer, get_utag_timer, get_user_utag_timers, update_utag_timer_last_sent, set_utag_timer_active, delete_utag_timer, get_all_active_utag_timers
 
@@ -41,6 +42,7 @@ from utag_system.utag_helpers import (
 
 
 logger = logging.getLogger(__name__)
+logger.info("[UTAG] UTAG plugin loaded and handlers registered")
 
 MAX_COMMAND_LENGTH = 15
 MAX_PARALLEL_UTAG = utag_service.settings.max_parallel_utag
@@ -53,6 +55,810 @@ TAG_MESSAGES = utag_service.message_selector.messages if hasattr(utag_service, '
 active_utag_processes = {}
 user_utag_processes = {}
 utag_process_tasks = {}
+
+
+def get_raw_channel_id(chat_id: int) -> int:
+    """
+    Extract the raw channel_id from Pyrogram's marked ID format.
+    For supergroups/channels (-100XXXXXXX): strips the -100 prefix
+    For basic groups (-XXXXXXX): removes the negative sign
+    For user IDs (positive): returns as-is
+    """
+    chat_str = str(chat_id)
+    if chat_str.startswith("-100"):
+        return int(chat_str[4:])  # Strip -100 prefix
+    elif chat_str.startswith("-"):
+        return abs(chat_id)  # Basic group
+    else:
+        return chat_id  # User ID (shouldn't happen for channels)
+
+
+async def ensure_peer_resolved(client: Client, chat_id: int, access_hash: int = None) -> bool:
+    """
+    Ensure the peer (chat) is resolved in the session cache to avoid PEER_ID_INVALID errors.
+    First tries direct resolution, then scans dialogs if needed.
+    If access_hash is provided, uses InputPeerChannel for instant resolution and persists to storage.
+    Returns True if peer was successfully resolved, False otherwise.
+    """
+    # Normalize positive chat_id to Pyrogram's marked format
+    if chat_id > 0:
+        logger.warning(f"[UTAG_PEER] Positive chat_id detected, normalizing: {chat_id} -> -100{chat_id}")
+        chat_id = int(f"-100{chat_id}")
+
+    try:
+        # If access_hash is provided, use InputPeerChannel for instant resolution
+        if access_hash:
+            try:
+                raw_channel_id = get_raw_channel_id(chat_id)
+                peer = raw.types.InputPeerChannel(channel_id=raw_channel_id, access_hash=access_hash)
+                # Test the peer by invoking a simple call
+                await client.invoke(raw.functions.channels.GetFullChannel(channel=peer))
+                logger.info(f"[UTAG_PEER] Instant resolution with access_hash succeeded for chat_id={chat_id}")
+
+                # Explicitly persist peer to Pyrogram's storage to prevent CHANNEL_INVALID on send_message
+                try:
+                    await client.storage.update_peers([(chat_id, access_hash, "channel", None)])
+                    logger.debug(f"[UTAG_PEER] Peer persisted to storage: chat_id={chat_id}")
+                except Exception as storage_err:
+                    logger.warning(f"[UTAG_PEER] Failed to persist peer to storage: {storage_err}")
+
+                return True
+            except Exception as hash_err:
+                logger.warning(f"[UTAG_PEER] Access hash resolution failed for chat_id={chat_id}: {hash_err}, falling back to standard resolution")
+
+        # Try direct resolution first
+        await client.resolve_peer(chat_id)
+        logger.debug(f"[UTAG_PEER] Direct resolve succeeded for chat_id={chat_id}")
+        return True
+    except (PeerIdInvalid, KeyError) as e:
+        logger.warning(f"[UTAG_PEER] Direct resolve failed for chat_id={chat_id}: {e}, scanning dialogs...")
+        try:
+            # Scan dialogs to force Pyrogram to cache the access_hash
+            async for dialog in client.get_dialogs(limit=200):
+                if dialog.chat.id == chat_id:
+                    logger.info(f"[UTAG_PEER] Found chat in dialogs: chat_id={chat_id}")
+                    # Try get_chat to ensure it's fully cached
+                    await client.get_chat(chat_id)
+                    return True
+        except Exception as scan_err:
+            logger.error(f"[UTAG_PEER] Dialog scan failed for chat_id={chat_id}: {scan_err}")
+        return False
+    except Exception as e:
+        logger.error(f"[UTAG_PEER] Unexpected error resolving peer chat_id={chat_id}: {e}")
+        return False
+
+
+def format_member_mention(member):
+    """Format member mention for tagging (HTML format)."""
+    if member["type"] == "username":
+        return f"@{member['username']}"
+    else:
+        # Use HTML format for users without username
+        import html
+        return f'<a href="tg://user?id={member["id"]}">{html.escape(member["first_name"])}</a>'
+
+
+async def register_utag_handler(client: Client, owner_id: int):
+    """Register UTAG command listener on userbot using RawUpdateHandler."""
+    client.loop = asyncio.get_running_loop()
+    logger.info(f"[UTAG] Attached handler to {type(client).__name__} for owner={owner_id}")
+    
+    async def _on_raw_update(client, update, users, chats):
+        logger.info(f"[UTAG_USERBOT] Raw update called for owner={owner_id}: update_type={type(update).__name__}")
+        try:
+            # Check for new message update (both regular chats and channels/supergroups)
+            if not isinstance(update, (raw.types.UpdateNewMessage, raw.types.UpdateNewChannelMessage)):
+                return
+            
+            msg = update.message
+            if not isinstance(msg, raw.types.Message):
+                return
+            
+            # Log all incoming messages for debugging
+            peer_type = type(msg.peer_id).__name__ if hasattr(msg, 'peer_id') else 'None'
+            message_text = getattr(msg, "message", "")
+            logger.info(f"[UTAG_USERBOT] Raw update received: peer_type={peer_type} has_message={bool(message_text)} text_preview={str(message_text)[:50]!r}")
+
+            # Skip outgoing messages (from userbot itself)
+            if getattr(msg, "out", False):
+                return
+
+            # Skip messages from bots
+            from_id = getattr(msg, "from_id", None)
+            if from_id:
+                if isinstance(from_id, raw.types.PeerUser):
+                    sender_id = from_id.user_id
+                    sender_user = users.get(sender_id) if users else None
+                    if sender_user and getattr(sender_user, "bot", False):
+                        logger.info(f"[UTAG_USERBOT] Skipping bot message from bot_id={sender_id}")
+                        return
+
+            # Check if group message
+            if not isinstance(msg.peer_id, (raw.types.PeerChat, raw.types.PeerChannel)):
+                return
+
+            # Extract raw channel_id/chat_id and convert to Pyrogram's marked ID format
+            raw_chat_id = msg.peer_id.chat_id if isinstance(msg.peer_id, raw.types.PeerChat) else msg.peer_id.channel_id
+            # Normalize to Pyrogram's marked ID: -100XXXXXXX for channels/supergroups, -XXXXXXX for basic groups
+            if isinstance(msg.peer_id, raw.types.PeerChannel):
+                chat_id = int(f"-100{raw_chat_id}")
+            else:  # PeerChat (basic group)
+                chat_id = -raw_chat_id
+
+            # Try to get access_hash from chats dictionary using raw_chat_id as key
+            access_hash = None
+            if chats and raw_chat_id in chats:
+                chat_data = chats[raw_chat_id]
+                if hasattr(chat_data, 'access_hash'):
+                    access_hash = chat_data.access_hash
+                    logger.info(f"[UTAG_USERBOT] Got access_hash from chats: {access_hash}")
+
+            if not access_hash:
+                logger.warning(f"[UTAG_USERBOT] No access_hash found for chat {chat_id} (raw_id={raw_chat_id})")
+            
+            # Extract message text
+            if not message_text:
+                return
+            
+            # Check for UTAG commands
+            text = str(message_text).strip()
+            if not (text.startswith(".") or text.startswith("/")):
+                return
+
+            parts = text[1:].split()
+            if not parts:
+                return
+
+            cmd = parts[0].lstrip('.').lower().split("@", 1)[0]
+
+            # Load custom commands
+            custom_cmds = await _load_custom_cmds(owner_id)
+            atag_cmd = custom_cmds.get("atag", "atag")
+            stop_cmd = custom_cmds.get("stop", "stop")
+            pause_cmd = custom_cmds.get("pause", "pause")
+            resume_cmd = custom_cmds.get("resume", "resume")
+            taymer_cmd = custom_cmds.get("taymer", "taymer")
+
+            logger.info(f"[UTAG_USERBOT] Command detected in group {chat_id}: cmd={cmd} text={text[:30]}")
+
+            # Get message ID for editing the command message
+            msg_id = getattr(msg, "id", None)
+
+            # Handle commands
+            if cmd == atag_cmd:
+                await _handle_atag_userbot(client, owner_id, chat_id, text, parts[1:], access_hash, msg_id)
+            elif cmd == stop_cmd:
+                await _handle_stop_userbot(client, owner_id, chat_id, access_hash, msg_id)
+            elif cmd == pause_cmd:
+                await _handle_pause_userbot(client, owner_id, chat_id, True, access_hash, msg_id)
+            elif cmd == resume_cmd:
+                await _handle_pause_userbot(client, owner_id, chat_id, False, access_hash, msg_id)
+            elif cmd == taymer_cmd:
+                await _handle_taymer_userbot(client, owner_id, chat_id, text, parts[1:], access_hash, msg_id)
+            
+        except Exception as e:
+            logger.error(f"[UTAG_USERBOT] Raw update handler error: {e}")
+    
+    client.add_handler(RawUpdateHandler(_on_raw_update))
+    logger.info(f"[UTAG] UTAG handler registered on userbot for owner={owner_id}")
+
+
+async def start_utag_sessions():
+    """Start userbot clients for all users with active sessions to enable UTAG."""
+    started_count = 0
+    try:
+        from session_manager import list_session_slots
+        from database import get_db_connection
+        
+        async with get_db_connection() as conn:
+            rows = await conn.fetch("SELECT user_id FROM users WHERE is_active = 1")
+            for row in rows:
+                user_id = row[0] if isinstance(row, (tuple, list)) else row.get("user_id")
+                if not user_id:
+                    continue
+                
+                # Check if user has session
+                slots = list_session_slots(user_id)
+                if not slots:
+                    continue
+                
+                try:
+                    from session_manager import get_user_client_slot
+                    logger.info(f"[UTAG] Booting userbot for uid={user_id}")
+                    client = await get_user_client_slot(user_id)
+                    # Force Telegram update stream activation
+                    try:
+                        await asyncio.wait_for(client.get_me(), timeout=5.0)
+                        await asyncio.wait_for(client.invoke(raw.functions.updates.GetState()), timeout=5.0)
+                    except Exception as e:
+                        logger.warning(f"[UTAG] Update stream activation failed for {user_id}: {e}")
+                    logger.info(f"[UTAG] Started userbot for UTAG user {user_id}")
+                    started_count += 1
+                except Exception as e:
+                    logger.warning(f"[UTAG] Failed to start userbot for {user_id}: {e}")
+    except Exception as e:
+        logger.error(f"[UTAG] Error starting UTAG sessions: {e}")
+    
+    logger.info(f"[UTAG] UTAG sessions started: {started_count}")
+
+
+async def _handle_atag_userbot(client, owner_id, chat_id, text, args, access_hash=None, msg_id=None):
+    """Handle .atag command from userbot."""
+    logger.info(f"[UTAG_USERBOT] Starting UTAG for owner={owner_id} chat={chat_id} access_hash={access_hash} msg_id={msg_id}")
+
+    session_file = os.path.join(SESSIONS_DIR, f"user_{owner_id}.session")
+    if not os.path.exists(session_file):
+        logger.warning(f"[UTAG_USERBOT] No session file for owner={owner_id}")
+        return
+
+    active_count = _count_user_processes(owner_id)
+    if active_count >= MAX_PARALLEL_UTAG:
+        logger.warning(f"[UTAG_USERBOT] Parallel limit reached for owner={owner_id}")
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=f"⚠️ Limit! Maksimal {MAX_PARALLEL_UTAG} ta guruhda UTAG ishlata olasiz."
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, f"⚠️ Limit! Maksimal {MAX_PARALLEL_UTAG} ta guruhda UTAG ishlata olasiz.")
+            else:
+                await client.send_message(chat_id, f"⚠️ Limit! Maksimal {MAX_PARALLEL_UTAG} ta guruhda UTAG ishlata olasiz.")
+        except:
+            pass
+        return
+
+    process_key = f"{owner_id}_{chat_id}"
+    if process_key in active_utag_processes:
+        logger.warning(f"[UTAG_USERBOT] Process already active for owner={owner_id} chat={chat_id}")
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message="⚠️ Bu guruhda UTAG allaqachon ishlamoqda!"
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, "⚠️ Bu guruhda UTAG allaqachon ishlamoqda!")
+            else:
+                await client.send_message(chat_id, "⚠️ Bu guruhda UTAG allaqachon ishlamoqda!")
+        except:
+            pass
+        return
+
+    _register_process(owner_id, chat_id)
+
+    tag_message = " ".join(args) if args else ""
+
+    # Get user's auto-delete timeout (default 2 seconds)
+    user_setting = user_settings.get(owner_id, {})
+    auto_delete = user_setting.get("utag_delete_timer", 2)
+
+    # INSTANT STATUS EDIT: Edit command message immediately before any expensive operations
+    from config import BOT_TOKEN
+    import requests
+    try:
+        bot_info = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getMe").json()
+        bot_username = bot_info.get("result", {}).get("username", "VentoBot")
+    except:
+        bot_username = "VentoBot"
+    start_msg = f"🚀 VentoTag boshlandi(@{bot_username})..."
+
+    start_message_id = None
+    if msg_id and access_hash:
+        # Use raw API to edit message with access_hash
+        peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+        result = await client.invoke(
+            raw.functions.messages.EditMessage(
+                peer=peer,
+                id=msg_id,
+                message=start_msg
+            )
+        )
+        if hasattr(result, 'updates') and result.updates:
+            for update in result.updates:
+                if isinstance(update, raw.types.UpdateEditMessage):
+                    start_message_id = update.message.id
+                    break
+    elif msg_id:
+        # Use high-level API to edit message
+        try:
+            edited_msg = await client.edit_message_text(chat_id, msg_id, start_msg)
+            start_message_id = edited_msg.id
+        except Exception as edit_err:
+            logger.warning(f"[UTAG_USERBOT] Failed to edit message, sending new one: {edit_err}")
+            msg = await client.send_message(chat_id, start_msg)
+            start_message_id = msg.id
+    else:
+        # Fallback: send new message if no msg_id
+        msg = await client.send_message(chat_id, start_msg)
+        start_message_id = msg.id
+
+    try:
+        members = []
+        # Check userbot's role in the group and fetch members accordingly
+        try:
+            # Ensure peer is resolved to avoid PEER_ID_INVALID (pass access_hash if available)
+            if not await ensure_peer_resolved(client, chat_id, access_hash):
+                logger.error(f"[UTAG_USERBOT] Failed to resolve peer for chat_id={chat_id}")
+                error_msg = "❌ Xatolik: Sizning akkauntingiz bu guruhda a'zo emas."
+                if msg_id and access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.EditMessage(
+                            peer=peer,
+                            id=msg_id,
+                            message=error_msg
+                        )
+                    )
+                elif msg_id:
+                    await client.edit_message_text(chat_id, msg_id, error_msg)
+                else:
+                    await client.send_message(chat_id, error_msg)
+                _unregister_process(owner_id, chat_id)
+                return
+
+            # Check userbot's membership status
+            try:
+                my_member = await client.get_chat_member(chat_id, "me")
+                is_admin = my_member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+                logger.info(f"[UTAG_USERBOT] Userbot role check: is_admin={is_admin}, status={my_member.status}")
+            except Exception as status_err:
+                logger.error(f"[UTAG_USERBOT] Failed to check membership status: {status_err}")
+                error_msg = "❌ Xatolik: Sizning akkauntingiz bu guruhda a'zo emas."
+                if msg_id and access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.EditMessage(
+                            peer=peer,
+                            id=msg_id,
+                            message=error_msg
+                        )
+                    )
+                elif msg_id:
+                    await client.edit_message_text(chat_id, msg_id, error_msg)
+                else:
+                    await client.send_message(chat_id, error_msg)
+                _unregister_process(owner_id, chat_id)
+                return
+
+            # Use raw GetParticipants if admin, fallback to regular method
+            if access_hash:
+                # Use raw_chat_id (positive) for InputPeerChannel
+                raw_chat_id = get_raw_channel_id(chat_id)
+                peer = raw.types.InputPeerChannel(channel_id=raw_chat_id, access_hash=access_hash)
+                # Admins get all members, regular members get only admins
+                participant_filter = raw.types.ChannelParticipantsRecent() if is_admin else raw.types.ChannelParticipantsAdmins()
+                logger.info(f"[UTAG_USERBOT] Fetching members with raw API: filter={type(participant_filter).__name__}, is_admin={is_admin}")
+                result = await client.invoke(
+                    raw.functions.channels.GetParticipants(
+                        channel=peer,
+                        filter=participant_filter,
+                        offset=0,
+                        limit=100,
+                        hash=0
+                    )
+                )
+                logger.info(f"[UTAG_USERBOT] Raw API returned {len(result.users)} users")
+                for user_chat in result.users:
+                    u = user_chat
+                    if not u or getattr(u, 'bot', False) or not getattr(u, 'first_name', None):
+                        continue
+
+                    if getattr(u, 'username', None):
+                        members.append({"type": "username", "username": u.username, "id": u.id, "first_name": u.first_name})
+                    else:
+                        members.append({"type": "html_mention", "id": u.id, "first_name": u.first_name})
+            else:
+                # Fallback to regular method if no access_hash
+                member_filter = None if is_admin else ChatMembersFilter.ADMINISTRATORS
+                logger.info(f"[UTAG_USERBOT] Fetching members with high-level API: filter={member_filter}, is_admin={is_admin}")
+                async for member in client.get_chat_members(chat_id, filter=member_filter):
+                    u = member.user
+                    if not u or u.is_bot or not u.first_name:
+                        continue
+
+                    if u.username:
+                        members.append({"type": "username", "username": u.username, "id": u.id, "first_name": u.first_name})
+                    else:
+                        members.append({"type": "html_mention", "id": u.id, "first_name": u.first_name})
+                logger.info(f"[UTAG_USERBOT] High-level API fetched {len(members)} members")
+
+            logger.info(f"[UTAG_USERBOT] Role-based fetch: is_admin={is_admin}, members_found={len(members)}")
+        except Exception as e:
+            logger.error(f"[UTAG_USERBOT] Failed to get members: {e}")
+            error_msg = "❌ Xatolik: Guruh a'zolarini topib bo'lmadi."
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=error_msg
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, error_msg)
+            else:
+                await client.send_message(chat_id, error_msg)
+            _unregister_process(owner_id, chat_id)
+            return
+
+        logger.info(f"[UTAG_USERBOT] Found {len(members)} members in chat {chat_id}, starting tagging loop")
+        
+        # Simple tagging (full functionality, not test/demo)
+        tagged = 0
+        for member in members:  # No limit - full functionality
+            try:
+                mention = format_member_mention(member)
+                # Use raw SendMessage for tagging too
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    # Parse HTML for proper entity rendering
+                    text_to_send = f"{mention} {tag_message}"
+                    parsed = await client.parser.parse(text_to_send, ParseMode.HTML)
+                    await client.invoke(
+                        raw.functions.messages.SendMessage(
+                            peer=peer,
+                            message=parsed["message"],
+                            entities=parsed.get("entities", []),
+                            random_id=client.rnd_id(),
+                            no_webpage=True
+                        )
+                    )
+                else:
+                    await client.send_message(chat_id, f"{mention} {tag_message}", parse_mode=ParseMode.HTML)
+                tagged += 1
+                await asyncio.sleep(1)
+            except Exception as e:
+                logger.error(f"[UTAG_USERBOT] Failed to tag member: {e}")
+        
+        # Auto-delete start message after user's timeout
+        if start_message_id:
+            await asyncio.sleep(auto_delete)
+            try:
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.DeleteMessages(
+                            id=[start_message_id],
+                            revoke=True
+                        )
+                    )
+                else:
+                    await client.delete_messages(chat_id, start_message_id)
+            except Exception as e:
+                logger.warning(f"[UTAG_USERBOT] Failed to delete start message: {e}")
+
+        # Send completion message
+        if access_hash:
+            peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+            await client.invoke(
+                raw.functions.messages.SendMessage(
+                    peer=peer,
+                    message=f"✅ VentoTag tugadi! {tagged} ta a'zo tag qilindi.",
+                    random_id=client.rnd_id()
+                )
+            )
+        else:
+            await client.send_message(chat_id, f"✅ VentoTag tugadi! {tagged} ta a'zo tag qilindi.")
+        
+    except Exception as e:
+        logger.error(f"[UTAG_USERBOT] UTAG error: {e}")
+        try:
+            error_msg = f"❌ Xatolik: {e}"
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=error_msg
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, error_msg)
+            else:
+                await client.send_message(chat_id, error_msg)
+        except:
+            pass
+    finally:
+        _unregister_process(owner_id, chat_id)
+
+
+async def _handle_stop_userbot(client, owner_id, chat_id, access_hash=None, msg_id=None):
+    """Handle .stop command from userbot."""
+    process_key = f"{owner_id}_{chat_id}"
+    process = active_utag_processes.get(process_key)
+    if not process:
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message="⚠️ Hozircha hech qanday jarayon ishlamayapti."
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, "⚠️ Hozircha hech qanday jarayon ishlamayapti.")
+            else:
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.SendMessage(
+                            peer=peer,
+                            message="⚠️ Hozircha hech qanday jarayon ishlamayapti.",
+                            random_id=client.rnd_id()
+                        )
+                    )
+                else:
+                    await client.send_message(chat_id, "⚠️ Hozircha hech qanday jarayon ishlamayapti.")
+        except:
+            pass
+        return
+
+    stop_key = process.get("stop_key")
+    if stop_key:
+        stop_flags[stop_key] = True
+
+    try:
+        if msg_id and access_hash:
+            peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+            await client.invoke(
+                raw.functions.messages.EditMessage(
+                    peer=peer,
+                    id=msg_id,
+                    message="⏳ VentoTag to'xtatilmoqda..."
+                )
+            )
+        elif msg_id:
+            await client.edit_message_text(chat_id, msg_id, "⏳ VentoTag to'xtatilmoqda...")
+        else:
+            if access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.SendMessage(
+                        peer=peer,
+                        message="⏳ VentoTag to'xtatilmoqda...",
+                        random_id=client.rnd_id()
+                    )
+                )
+            else:
+                await client.send_message(chat_id, "⏳ VentoTag to'xtatilmoqda...")
+    except:
+        pass
+
+    _unregister_process(owner_id, chat_id)
+
+
+async def _handle_pause_userbot(client, owner_id, chat_id, pause, access_hash=None, msg_id=None):
+    """Handle .pause/.resume command from userbot."""
+    process_key = f"{owner_id}_{chat_id}"
+    process = active_utag_processes.get(process_key)
+    if not process:
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message="⚠️ Hozircha hech qanday jarayon ishlamayapti."
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, "⚠️ Hozircha hech qanday jarayon ishlamayapti.")
+            else:
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.SendMessage(
+                            peer=peer,
+                            message="⚠️ Hozircha hech qanday jarayon ishlamayapti.",
+                            random_id=client.rnd_id()
+                        )
+                    )
+                else:
+                    await client.send_message(chat_id, "⚠️ Hozircha hech qanday jarayon ishlamayapti.")
+        except:
+            pass
+        return
+    
+    stop_key = process.get("stop_key")
+    if pause:
+        pause_flags[stop_key] = True
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message="⏸️ VentoTag pauza qilindi."
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, "⏸️ VentoTag pauza qilindi.")
+            else:
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.SendMessage(
+                            peer=peer,
+                            message="⏸️ VentoTag pauza qilindi.",
+                            random_id=client.rnd_id()
+                        )
+                    )
+                else:
+                    await client.send_message(chat_id, "⏸️ VentoTag pauza qilindi.")
+        except:
+            pass
+    else:
+        pause_flags.pop(stop_key, None)
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message="▶️ VentoTag davom ettirildi."
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, "▶️ VentoTag davom ettirildi.")
+            else:
+                if access_hash:
+                    peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                    await client.invoke(
+                        raw.functions.messages.SendMessage(
+                            peer=peer,
+                            message="▶️ VentoTag davom ettirildi.",
+                            random_id=client.rnd_id()
+                        )
+                    )
+                else:
+                    await client.send_message(chat_id, "▶️ VentoTag davom ettirildi.")
+        except:
+            pass
+
+
+async def _handle_taymer_userbot(client, owner_id, chat_id, text, args, access_hash=None, msg_id=None):
+    """Handle .taymer command from userbot to schedule UTAG timers."""
+    logger.info(f"[UTAG_USERBOT] Handling taymer command for owner={owner_id} chat={chat_id}")
+
+    # Parse timer command: .taymer <message> <interval> <repeat_count>
+    if len(args) < 2:
+        error_msg = "❌ Format noto'g'ri.\n\nMisol:\n`.taymer salom 60 5`\n(message interval repeat_count)"
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=error_msg
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, error_msg)
+            else:
+                await client.send_message(chat_id, error_msg)
+        except:
+            pass
+        return
+
+    # Parse arguments
+    # Format: .taymer <message> <interval> [repeat_count]
+    # Interval is the last number, repeat_count is optional
+    try:
+        # Find the interval (last numeric argument)
+        interval = None
+        repeat_count = 1
+        message_parts = []
+
+        for i, arg in enumerate(args):
+            if arg.isdigit():
+                interval = int(arg)
+                # Check if next arg is also a number (repeat_count)
+                if i + 1 < len(args) and args[i + 1].isdigit():
+                    repeat_count = int(args[i + 1])
+                    message_parts = args[:i]
+                else:
+                    message_parts = args[:i]
+                break
+
+        if interval is None:
+            raise ValueError("Interval not found")
+
+        if interval < 1 or interval > 86400:
+            raise ValueError("Interval must be between 1 and 86400 seconds")
+
+        if repeat_count < 1 or repeat_count > 1000:
+            raise ValueError("Repeat count must be between 1 and 1000")
+
+        message_text = " ".join(message_parts).strip() if message_parts else None
+        if not message_text:
+            raise ValueError("Message text is required")
+
+        # Convert interval to minutes for database
+        interval_minutes = interval // 60 if interval >= 60 else 1
+
+        # Save timer to database
+        await add_utag_timer(owner_id, chat_id, message_text, interval_minutes, repeat_count)
+
+        # Edit trigger message to confirm
+        confirm_msg = f"⏱️ Taymer o'rnatildi: {interval} sekund, {repeat_count} marta"
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=confirm_msg
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, confirm_msg)
+            else:
+                await client.send_message(chat_id, confirm_msg)
+        except:
+            pass
+
+        # Auto-delete the confirmation message using utag_delete_timer
+        try:
+            from config import user_settings
+            delete_timer = user_settings.get(owner_id, {}).get("utag_delete_timer", 2)
+            if delete_timer > 0:
+                await asyncio.sleep(delete_timer)
+                try:
+                    if msg_id and access_hash:
+                        peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                        await client.invoke(
+                            raw.functions.messages.DeleteMessages(
+                                peer=peer,
+                                id=[msg_id],
+                                revoke=True
+                            )
+                        )
+                    elif msg_id:
+                        await client.delete_messages(chat_id, msg_id)
+                except:
+                    pass
+        except:
+            pass
+
+        logger.info(f"[UTAG_USERBOT] Timer set for owner={owner_id} chat={chat_id} interval={interval} repeat={repeat_count}")
+
+    except Exception as e:
+        logger.error(f"[UTAG_USERBOT] Timer setup error: {e}")
+        error_msg = f"❌ Xatolik: {e}"
+        try:
+            if msg_id and access_hash:
+                peer = raw.types.InputPeerChannel(channel_id=get_raw_channel_id(chat_id), access_hash=access_hash)
+                await client.invoke(
+                    raw.functions.messages.EditMessage(
+                        peer=peer,
+                        id=msg_id,
+                        message=error_msg
+                    )
+                )
+            elif msg_id:
+                await client.edit_message_text(chat_id, msg_id, error_msg)
+            else:
+                await client.send_message(chat_id, error_msg)
+        except:
+            pass
 
 
 def _is_group_chat(cq) -> bool:
@@ -290,7 +1096,7 @@ async def _list_active_processes(user_id: int) -> str:
     return "\n".join(lines)
 
 
-@Client.on_message(filters.text & filters.private & ~filters.command(["start", "cancel"]), group=-3)
+@Client.on_message(filters.text & filters.private & ~filters.command(["start", "cancel"]) & ~filters.bot, group=-3)
 async def private_group_command_warning_handler(client: Client, message: Message):
     if not message.from_user:
         raise ContinuePropagation
@@ -324,8 +1130,9 @@ async def private_group_command_warning_handler(client: Client, message: Message
     raise ContinuePropagation
 
 
-@Client.on_message(filters.text & filters.group, group=-3)
+@Client.on_message(filters.text & filters.group & ~filters.bot, group=-8)
 async def custom_utag_command_handler(client: Client, message: Message):
+    logger.info(f"[UTAG_DEBUG] Handler entered | chat_id={message.chat.id} | text={message.text[:50]!r}")
 
     if not message.from_user or not message.chat:
         logger.warning("[UTAG_DEBUG] STEP 1: RETURN - no from_user or no chat")
@@ -713,7 +1520,17 @@ async def custom_utag_command_handler(client: Client, message: Message):
     
     # Determine the appropriate start message based on speed mode (SuperTag vs Standard)
     start_message = get_utag_start_message(settings)
-    
+
+    # NoAds propagation: append VentoTag promo if user doesn't have NoAds
+    try:
+        from database import has_noads as _has_noads
+        if not await _has_noads(eff_id):
+            _me = client.me or await client.get_me()
+            _bu = getattr(_me, "username", None) or "bot"
+            start_message += f"\n\nVentoTag (@{_bu}) ishga tushdi!"
+    except Exception:
+        pass
+
     try:
         if owner_override:
             try:
@@ -732,38 +1549,53 @@ async def custom_utag_command_handler(client: Client, message: Message):
     
     members = []
     logger.info("[UTAG_DEBUG] STEP 8: before get_chat_members()")
-    
+
     try:
-        await user_client.resolve_peer(chat_id)
-        logger.info(f"[UTAG_DEBUG] STEP 8.5: peer resolved for chat_id={chat_id}")
-    except Exception as e:
-        error_str = str(e).upper()
-        if "CHANNEL_INVALID" in error_str or "CHANNEL_PRIVATE" in error_str:
-            logger.info(f"[UTAG_DEBUG] User not member of group or group not found (peer resolution) | chat_id={chat_id}")
+        # Ensure peer is resolved to avoid PEER_ID_INVALID
+        if not await ensure_peer_resolved(user_client, chat_id):
+            logger.error(f"[UTAG_DEBUG] Failed to resolve peer for chat_id={chat_id}")
             if owner_override:
                 logger.info("[UTAG_DEBUG] peer resolution failed for override target (silent)")
                 raise ContinuePropagation
             await message.reply_text(
-                "❌ **Sizning userbot sessiyangiz guruhda access yo'q!**\n\n"
-                "Siz o'zingiz guruhda bo'lishingiz mumkin, lekin botning userbot akkaunti guruhda emas.\n\n"
-                "🔧 **Yechim:**\n"
-                "1. Botga qayta kiring va 'Akkauntni qayta ulash' tugmasini bosing\n"
-                "2. Yoki sessiyani yangilang (log out log in)\n\n"
-                "Bu muammo odatda sessiya eskirganda yoki keyinroq guruhga qo'shilganda yuz beradi."
+                "❌ **Sizning akkauntingiz bu guruhda a'zo emas!**\n\n"
+                "Guruhga qo'shiling va qayta urinib ko'ring."
             )
             raise ContinuePropagation
+        logger.info(f"[UTAG_DEBUG] STEP 8.5: peer resolved for chat_id={chat_id}")
+    except ContinuePropagation:
+        raise
+    except Exception as e:
         logger.debug(f"[UTAG_DEBUG] STEP 8.5: peer resolution skipped for chat_id={chat_id}: {e}")
-    
+
     try:
+        # Check userbot's role in the group before fetching members
+        try:
+            my_member = await user_client.get_chat_member(chat_id, "me")
+            is_admin = my_member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+            logger.info(f"[UTAG_DEBUG] Userbot role check: is_admin={is_admin}, status={my_member.status}")
+        except Exception as status_err:
+            logger.error(f"[UTAG_DEBUG] Failed to check userbot membership: {status_err}")
+            if owner_override:
+                logger.info("[UTAG_DEBUG] membership check failed for override target (silent)")
+                raise ContinuePropagation
+            await message.reply_text(
+                "❌ **Sizning akkauntingiz bu guruhda a'zo emas!**\n\n"
+                "Guruhga qo'shiling va qayta urinib ko'ring."
+            )
+            raise ContinuePropagation
+
         member_count = 0
         bots_count = 0
         no_username_count = 0
         sample_logged = False
-        
-        async for member in user_client.get_chat_members(chat_id):
+
+        # Fetch members based on role: admins get all, regular members get only admins
+        member_filter = None if is_admin else ChatMembersFilter.ADMINISTRATORS
+        async for member in user_client.get_chat_members(chat_id, filter=member_filter):
             member_count += 1
             u = member.user
-            
+
             if not sample_logged and member_count <= 3 and u:
                 logger.debug(
                     f"[UTAG_DIAG] Sample member {member_count} | "
@@ -774,20 +1606,21 @@ async def custom_utag_command_handler(client: Client, message: Message):
                 )
                 if member_count == 3:
                     sample_logged = True
-            
+
             if not u or u.is_bot or not u.first_name:
                 if u and u.is_bot:
                     bots_count += 1
                 continue
-            
+
             if u.username:
                 members.append({"type": "username", "username": u.username, "id": u.id, "first_name": u.first_name})
             else:
                 no_username_count += 1
                 members.append({"type": "html_mention", "id": u.id, "first_name": u.first_name})
-        
+
         logger.info(
             f"[UTAG_DIAG] Member statistics | "
+            f"is_admin={is_admin} | "
             f"total={member_count} | "
             f"with_username={sum(1 for m in members if m['type'] == 'username')} | "
             f"without_username={no_username_count} | "
@@ -804,6 +1637,7 @@ async def custom_utag_command_handler(client: Client, message: Message):
         if "AUTH_KEY_UNREGISTERED" in error_str or "AUTH_KEY_INVALID" in error_str or "401" in error_str or "SESSION_EXPIRED" in error_str or "SESSION_REVOKED" in error_str or isinstance(e, (AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked)):
             logger.warning(f"[UTAG] AuthKeyUnregistered / session expired for user {eff_id} in chat {chat_id}: {e}")
             await invalidate_user_client(eff_id)
+            await invalidate_dead_session(eff_id, reason=f"utag:{type(e).__name__}")
             if not owner_override:
                 await message.reply_text(
                     "❌ **Sizning Telegram akkauntingiz sessiyasi bekor qilingan! (AUTH_KEY_UNREGISTERED)**\n\n"
@@ -1057,19 +1891,17 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
                 break
             except Exception as e:
                 error_str = str(e).upper()
-                # Bot block/delete holatini tekshirish
-                if any(kw in error_str for kw in ["PEER_ID_INVALID", "BOT_BLOCKED", "BOT_KICKED", "USER_DEACTIVATED", "USER_BANNED"]):
+                # Check for user account restrictions
+                if any(kw in error_str for kw in ["PEER_ID_INVALID", "USER_DEACTIVATED", "USER_BANNED"]):
                     logger.warning(
-                        f"[UTAG] Bot blocked/deleted or user deactivated in group {chat_id}: {e}"
+                        f"[UTAG] User account deactivated or restricted in group {chat_id}: {e}"
                     )
                     try:
                         await client.send_message(
                             user_id,
-                            "❌ **Bot ushbu guruhda block qilingan yoki o'chirib yuborilgan!**\n\n"
-                            "Telegram guruhidan bot chiqarib yuborilgan yoki bot block qilingan.\n\n"
-                            "🔧 **Yechim:**\n"
-                            "1. Botni guruhga qayta qo'shing\n"
-                            "2. Botga admin huquqini bering"
+                            "❌ **Sizning akkauntingiz ushbu guruhda cheklangan!**\n\n"
+                            "Sizning Telegram akkauntingiz guruhda cheklangan yoki deaktivatsiya qilingan.\n\n"
+                            "🔧 **Yechim:** Guruh adminlaridan akkauntingizdagi cheklovlarni olib tashlashni so'rang."
                         )
                     except Exception:
                         pass
@@ -1124,9 +1956,21 @@ async def run_utag_process(client: Client, process_key: str, user_client: Client
         
         # Get settings for consistent branding in completion notification
         p_settings = user_settings.get(user_id, {})
-        
+
+        # NoAds propagation: append VentoTag promo on completion if user lacks NoAds and active free trial
+        _promo_line = ""
+        try:
+            from database import has_noads as _has_noads2, is_active_free_trial as _is_active_free_trial
+            if not await _has_noads2(user_id) and not await _is_active_free_trial(user_id):
+                _me2 = client.me or await client.get_me()
+                _bu2 = getattr(_me2, "username", None) or "bot"
+                _promo_line = f"VentoTag (@{_bu2}) yakunlandi!"
+        except Exception:
+            pass
+
         await send_completion_notification(
-            user_client, chat_id, tagged_count, delete_timer, show_completion, elapsed_time, p_settings
+            user_client, chat_id, tagged_count, delete_timer, show_completion, elapsed_time, p_settings,
+            promo_line=_promo_line,
         )
     finally:
         stop_flags.pop(stop_key, None)
@@ -2214,7 +3058,7 @@ async def utag_timer_add_callback(client: Client, cq: CallbackQuery):
         "⏰ **Yangi Taymer Qo'shish**\n\n"
         "Avval guruh username yoki havolasini yuboring:\n"
         "Masalan: `@guruhim` yoki `https://t.me/guruhim`\n\n"
-        "⚠️ Bot ushbu guruhda admin bo'lishi kerak!",
+        "⚠️ Sizning akkauntingiz (userbot) ushbu guruhda a'zo bo'lishi kerak!",
         [[InlineKeyboardButton("❌ Bekor qilish", callback_data="utag_timer_menu")]]
     )
     await cq.answer()
@@ -3791,7 +4635,7 @@ async def utag_save_resume_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-@Client.on_message(filters.private & filters.text & ~filters.command(["start", "cancel"]), group=-6)
+@Client.on_message(filters.private & filters.text & ~filters.command(["start", "cancel"]) & ~filters.bot, group=-6)
 
 async def utag_state_handler(client: Client, message: Message):
 

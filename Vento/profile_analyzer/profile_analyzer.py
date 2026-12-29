@@ -101,7 +101,7 @@ class ProfileAnalyzer:
         
         if self.config.analyzers.get("name", True):
             try:
-                name_result = self.name_analyzer.analyze(name)
+                name_result = await asyncio.to_thread(self.name_analyzer.analyze, name)
                 signals["name"] = name_result.signal
                 details["name_analysis"] = name_result.details
             except Exception as e:
@@ -110,7 +110,7 @@ class ProfileAnalyzer:
         
         if self.config.analyzers.get("username", True):
             try:
-                username_result = self.username_analyzer.analyze(username)
+                username_result = await asyncio.to_thread(self.username_analyzer.analyze, username)
                 signals["username"] = username_result.signal
                 details["username_analysis"] = username_result.details
             except Exception as e:
@@ -119,7 +119,7 @@ class ProfileAnalyzer:
         
         if self.config.analyzers.get("bio", True):
             try:
-                bio_result = self.bio_analyzer.analyze(bio)
+                bio_result = await asyncio.to_thread(self.bio_analyzer.analyze, bio)
                 signals["bio"] = bio_result.signal
                 details["bio_analysis"] = bio_result.details
             except Exception as e:

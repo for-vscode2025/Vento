@@ -1,0 +1,16 @@
+[Unit]
+Description=Vento Main Bot + Mini App (FastAPI :8080)
+After=network.target
+
+[Service]
+Type=simple
+User=ventouser
+WorkingDirectory=/home/ventouser/Vento-final/Vento
+Environment="PATH=/home/ventouser/Vento-final/Vento/.venv/bin"
+Environment="PYTHONUNBUFFERED=1"
+ExecStart=/home/ventouser/Vento-final/Vento/.venv/bin/python main.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

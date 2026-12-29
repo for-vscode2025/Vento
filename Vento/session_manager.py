@@ -1,12 +1,15 @@
 import os
 import json
+import re
 import asyncio
 import time
 import logging
+from collections import OrderedDict
 from pyrogram import Client
 from pyrogram.errors import AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked
 from config import API_ID, API_HASH, SESSIONS_DIR, BASE_DIR
 from task_supervisor import schedule_guarded
+from plugins.auto_secretary import register_auto_secretary_handler
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +59,11 @@ def record_session_api(user_id: int, api_id: int, api_hash: str, slot: int = 0) 
     except Exception as e:
         logger.warning(f"record_session_api saqlanmadi ({user_id}): {e}")
 
-_user_clients = {}
+_user_clients = OrderedDict()
 _client_last_used = {}
 _cleanup_task = None
 _user_locks = {}
+_user_locks_ts = {}
 
 try:
     from eco_mode import get_limits_by_mode
@@ -74,9 +78,10 @@ try:
     _ECO_LIMITS = get_limits_by_mode(_mode)
 except Exception:
     _ECO_LIMITS = {"session_idle_ttl": 600.0}
-# Session cheklovi yo'q - istagancha odam login qilishi mumkin
-MAX_CONCURRENT_SESSIONS = 9999
-MAX_SESSIONS_PER_USER = 9999
+# Capped session cache: LRU eviction prevents unbounded RAM growth
+MAX_CONCURRENT_SESSIONS = 2000
+MAX_SESSIONS_PER_USER = 100
+_MAX_USER_LOCKS = 4000
 
 
 def _accounts_path(user_id: int) -> str:
@@ -306,7 +311,13 @@ async def ensure_slot0_metadata(user_id: int) -> bool:
 
 
 def has_active_sessions(user_id: int) -> bool:
-    return bool(list_session_slots(user_id))
+    slots = list_session_slots(user_id)
+    if not slots:
+        # Evict orphaned cached clients whose session files are gone/revoked
+        for key in [k for k in _user_clients if k[0] == user_id]:
+            evict_cached_client(user_id, key[1])
+        return False
+    return True
 
 
 ACCOUNT_CONFIRM_TTL = 600
@@ -354,9 +365,196 @@ async def invalidate_user_client(user_id: int, slot: int = None):
         _client_last_used.pop(key, None)
         if client and getattr(client, "is_connected", False):
             try:
+                # Stop dispatcher to prevent task leak warnings
+                if getattr(client, "dispatcher", None) and getattr(client.dispatcher, "is_started", False):
+                    try:
+                        await client.dispatcher.stop()
+                    except Exception:
+                        pass
                 await asyncio.wait_for(client.disconnect(), timeout=5.0)
             except Exception:
                 pass
+
+
+_DEAD_SESSION_NOTIFIED = {}
+_DEAD_SESSION_THROTTLE = 86400  # 24h per user
+
+_DEAD_SESSION_ERROR_NAMES = {
+    "AuthKeyUnregistered", "AuthKeyInvalid", "AuthKeyDuplicated",
+    "SessionRevoked", "SessionExpired", "UserDeactivated", "UserDeactivatedBan",
+}
+_DEAD_SESSION_ERROR_KEYS = (
+    "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "AUTH_KEY_DUPLICATED",
+    "SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED",
+)
+
+
+def is_dead_session_error(exc) -> bool:
+    """True for revoked/expired/deactivated userbot session errors."""
+    try:
+        if type(exc).__name__ in _DEAD_SESSION_ERROR_NAMES:
+            return True
+    except Exception:
+        pass
+    try:
+        s = str(exc).upper()
+        return any(k in s for k in _DEAD_SESSION_ERROR_KEYS)
+    except Exception:
+        return False
+
+
+def _session_owner_from_client(client) -> int | None:
+    """Best-effort owner user_id from a Pyrogram user client (session name 'user_<id>...')."""
+    try:
+        for attr in ("session", "name", "session_name"):
+            raw = getattr(client, attr, None)
+            if raw is None:
+                continue
+            s = str(raw)
+            m = re.search(r"user_(\d+)", s)
+            if m:
+                return int(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
+async def invalidate_dead_session(
+    user_id: int,
+    slot: int = None,
+    bot_client=None,
+    reason: str = "unknown",
+) -> bool:
+    """Central dead-session cleanup for revoked/expired userbot sessions.
+
+    - Evicts & disconnects the cached client.
+    - Deletes the .session (+ -wal/-shm/-journal) files so
+      has_active_sessions() no longer reports a dead session.
+    - Sends a throttled one-time DM via bot_client.
+    Note: there is no dedicated session-status table — the session
+    files themselves are the status (users.is_active = subscription).
+    """
+    try:
+        user_id = int(user_id)
+    except Exception:
+        return False
+    if slot is None:
+        try:
+            slot = get_active_slot(user_id)
+        except Exception:
+            slot = 0
+    try:
+        slot = int(slot or 0)
+    except Exception:
+        slot = 0
+
+    # 1) evict + disconnect cached client for this slot
+    try:
+        await invalidate_user_client(user_id, slot)
+    except Exception:
+        try:
+            evict_cached_client(user_id, slot)
+        except Exception:
+            pass
+
+    try:
+        _pending_account_confirmations.pop(user_id, None)
+    except Exception:
+        pass
+
+    # 2) delete session files -> has_active_sessions() reports correctly
+    removed = False
+    for ext in (".session", ".session-journal", ".session-wal", ".session-shm"):
+        p = _session_name(user_id, slot) + ext
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+                removed = True
+        except Exception as e:
+            logger.warning(f"invalidate_dead_session: {p} o'chirilmadi: {e}")
+
+    logger.warning(f"[DEAD_SESSION] user={user_id} slot={slot} reason={reason} files_removed={removed}")
+
+    # 3) throttled one-time DM notification
+    try:
+        if bot_client is None:
+            try:
+                from config import bot_client as _bc
+                bot_client = _bc
+            except Exception:
+                bot_client = None
+        if bot_client is not None:
+            now = time.time()
+            if now - _DEAD_SESSION_NOTIFIED.get(user_id, 0) > _DEAD_SESSION_THROTTLE:
+                _DEAD_SESSION_NOTIFIED[user_id] = now
+                try:
+                    await bot_client.send_message(
+                        user_id,
+                        "⚠️ Sizning Telegram sessiyangiz bekor qilingan "
+                        "(yoki qurilmalardan chiqarilgan). Bot funksiyalaridan "
+                        "foydalanish uchun akkauntingizni qayta ulang!",
+                    )
+                except Exception as e:
+                    logger.debug(f"invalidate_dead_session DM failed {user_id}: {e}")
+    except Exception:
+        pass
+
+    return True
+
+
+_session_verify_cache = {}
+_SESSION_VERIFY_TTL = 120.0  # positive results cached 2 min
+
+
+async def verify_session_alive(user_id: int, slot: int = None, timeout: float = 15.0) -> bool:
+    """Real session check: file exists AND client.connect() succeeds.
+
+    Dead-session errors trigger invalidate_dead_session() cleanup.
+    Transient/network errors keep the previous answer (file exists => alive)
+    so brief Telegram outages don't falsely report 'not connected'.
+    """
+    try:
+        user_id = int(user_id)
+    except Exception:
+        return False
+    if slot is None:
+        try:
+            slot = get_active_slot(user_id)
+        except Exception:
+            slot = 0
+    try:
+        slot = int(slot or 0)
+    except Exception:
+        slot = 0
+
+    key = (user_id, slot)
+    now = time.time()
+    if now - _session_verify_cache.get(key, 0) < _SESSION_VERIFY_TTL:
+        return True
+
+    if not has_slot_session(user_id, slot):
+        _session_verify_cache.pop(key, None)
+        return False
+
+    try:
+        await asyncio.wait_for(get_user_client_slot(user_id, slot), timeout=timeout)
+    except Exception as e:
+        if is_dead_session_error(e):
+            try:
+                await invalidate_dead_session(user_id, slot, reason=f"verify:{type(e).__name__}")
+            except Exception:
+                pass
+            _session_verify_cache.pop(key, None)
+            return False
+        # "sessiya tugagan" generic or transient — re-check file state
+        if not has_slot_session(user_id, slot):
+            _session_verify_cache.pop(key, None)
+            return False
+        # transient failure (network etc.) — don't punish a live session
+        return True
+
+    _session_verify_cache[key] = now
+    return True
 
 
 def move_session_to_final(user_id: int, slot: int = 0) -> bool:
@@ -394,7 +592,43 @@ def get_user_lock(user_id: int, slot: int = 0) -> asyncio.Lock:
     key = (user_id, slot)
     if key not in _user_locks:
         _user_locks[key] = asyncio.Lock()
+        _user_locks_ts[key] = time.time()
     return _user_locks[key]
+
+
+def _evict_lru_client() -> tuple:
+    """Pop the least-recently-used cached client. Returns its key or None."""
+    while _user_clients:
+        key, client = _user_clients.popitem(last=False)
+        _client_last_used.pop(key, None)
+        if client is not None:
+            return key, client
+    return None, None
+
+
+async def _disconnect_client(client) -> None:
+    if client and getattr(client, "is_connected", False):
+        try:
+            # Stop dispatcher to prevent task leak warnings
+            if getattr(client, "dispatcher", None) and getattr(client.dispatcher, "is_started", False):
+                try:
+                    await client.dispatcher.stop()
+                except Exception:
+                    pass
+            await asyncio.wait_for(client.disconnect(), timeout=5.0)
+        except Exception:
+            pass
+
+
+def _purge_stale_locks() -> None:
+    """Drop locks for users with no active/last-known session to bound memory."""
+    if len(_user_locks) <= _MAX_USER_LOCKS:
+        return
+    for key in [k for k in _user_locks if k not in _client_last_used and k not in _user_clients]:
+        _user_locks.pop(key, None)
+        _user_locks_ts.pop(key, None)
+        if len(_user_locks) <= _MAX_USER_LOCKS:
+            break
 
 async def cleanup_idle_clients():
     while True:
@@ -427,6 +661,12 @@ async def cleanup_idle_clients():
                     _client_last_used.pop(key, None)
                     if client and client.is_connected:
                         try:
+                            # Stop dispatcher to prevent task leak warnings
+                            if getattr(client, "dispatcher", None) and getattr(client.dispatcher, "is_started", False):
+                                try:
+                                    await client.dispatcher.stop()
+                                except Exception:
+                                    pass
                             await client.disconnect()
                             logger.info(f"Idle sessiya yopildi: user={user_id} slot={slot}")
                         except Exception:
@@ -442,6 +682,7 @@ async def cleanup_idle_clients():
                 gc.collect()
             except Exception:
                 pass
+        _purge_stale_locks()
 
 def _client_fingerprint() -> dict:
     import os
@@ -506,12 +747,13 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
         raise Exception("sessiya tugagan")
 
     try:
-        from eco_mode import get_mode, get_limits_by_mode
-        _mode = await get_mode()
-        # Session cheklovi yo'q
-        _max_sess = 9999
+        from eco_mode import get_limits as _eco_lim, is_eco_sync as _eco_sync
+        _lim = _eco_lim(_eco_sync())
+        _max_sess = int(_lim.get("max_concurrent_sessions") or MAX_CONCURRENT_SESSIONS)
+        _max_per_user = int(_lim.get("max_sessions_per_user") or MAX_SESSIONS_PER_USER)
     except Exception:
         _max_sess = MAX_CONCURRENT_SESSIONS
+        _max_per_user = MAX_SESSIONS_PER_USER
 
     key = (user_id, slot)
     user_lock = get_user_lock(user_id, slot)
@@ -520,26 +762,124 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
 
         client = _user_clients.get(key)
         if client is not None and client.is_connected:
+            _user_clients.move_to_end(key)
             return client
 
-        if client is None and len(_user_clients) >= _max_sess:
-            raise Exception(f"⚠️ Serverda hozircha ko'p sessiya ochiq! Iltimos, keyinroq urinib ko'ring.")
+        if client is None:
+            user_session_count = sum(1 for k in _user_clients if k[0] == user_id)
+            if user_session_count >= _max_per_user:
+                raise Exception(f"Maksimal sessiya limiti ({_max_per_user}) ga yetdingiz.")
+            while len(_user_clients) >= _max_sess:
+                victim_key, victim = _evict_lru_client()
+                if victim_key is None:
+                    break
+                await _disconnect_client(victim)
+                logger.info(f"LRU sessiya evict qilindi: user={victim_key[0]} slot={victim_key[1]}")
+            if len(_user_clients) >= _max_sess:
+                raise Exception(f"⚠️ Serverda hozircha ko'p sessiya ochiq! Iltimos, keyinroq urinib ko'ring.")
 
         client = _build_user_client(user_id, slot)
         _user_clients[key] = client
+        _user_clients.move_to_end(key)
+
+        # Register auto-secretary handler for this userbot BEFORE connect
+        # (pyrotgfork dispatcher workers are initialized during client.connect())
+        try:
+            await register_auto_secretary_handler(client, user_id)
+        except Exception as e:
+            logger.warning(f"Failed to register auto-secretary for user {user_id}: {e}")
+
+        # Register UTAG handler for this userbot BEFORE connect
+        try:
+            from plugins.utag import register_utag_handler
+            logger.info(f"[UTAG_SESSION] Attempting to register UTAG handler for user {user_id}")
+            await register_utag_handler(client, user_id)
+            logger.info(f"[UTAG_SESSION] UTAG handler registered successfully for user {user_id}")
+        except Exception as e:
+            logger.warning(f"Failed to register UTAG handler for user {user_id}: {e}")
 
         try:
             await asyncio.wait_for(client.connect(), timeout=10.0)
-        except (AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked):
+        except (AuthKeyUnregistered, AuthKeyDuplicated, SessionExpired, SessionRevoked) as e:
             _user_clients.pop(key, None)
             _client_last_used.pop(key, None)
+            # deferred — invalidate_dead_session re-acquires this user's lock
+            schedule_guarded("DeadSession", invalidate_dead_session(user_id, slot, reason=type(e).__name__))
             raise Exception("sessiya tugagan")
         except Exception as e:
             _user_clients.pop(key, None)
             _client_last_used.pop(key, None)
+            if is_dead_session_error(e):
+                schedule_guarded("DeadSession", invalidate_dead_session(user_id, slot, reason=type(e).__name__))
             if "sessiya" in str(e).lower() or "session" in str(e).lower():
                 raise Exception("sessiya tugagan")
             raise e
+
+        # Start dispatcher to enable update handlers
+        if getattr(client, "dispatcher", None) and not getattr(client.dispatcher, "is_started", False):
+            await client.dispatcher.start()
+
+        # Register VentoGuard handlers for this userbot session
+        try:
+            from plugins.ventoguard import init_ventoguard
+            await init_ventoguard()
+        except Exception as e:
+            logger.warning(f"Failed to initialize VentoGuard: {e}")
+        
+        try:
+            from plugins.ventoguard import (
+                handle_777000_message,
+                is_dangerous_file,
+                handle_dangerous_file,
+                check_flood_risk,
+            )
+            from pyrogram import filters
+            from config import bot_client as _bot_client
+            
+            # Register 777000 login alert handler
+            @client.on_message(filters.user(777000))
+            async def ventoguard_777000_handler(c, message):
+                try:
+                    await handle_777000_message(c, user_id, message)
+                except Exception as e:
+                    logger.error(f"VentoGuard 777000 handler error: {e}")
+            
+            # Register dangerous file handler
+            @client.on_message(filters.document)
+            async def ventoguard_dangerous_file_handler(c, message):
+                try:
+                    is_dangerous, file_name, file_size, mime_type = is_dangerous_file(message)
+                    if is_dangerous and file_name:
+                        await handle_dangerous_file(c, _bot_client, user_id, message, file_name, file_size, mime_type)
+                except Exception as e:
+                    logger.error(f"VentoGuard dangerous file handler error: {e}")
+            
+            # Register outgoing message flood guard
+            @client.on_message(filters.outgoing)
+            async def ventoguard_flood_guard_handler(c, message):
+                try:
+                    if message.text:
+                        if await check_flood_risk(user_id, message.text):
+                            try:
+                                await _bot_client.send_message(
+                                    user_id,
+                                    "⚠️ Spam xavfi: qisqa vaqtda bir xil xabarlar ko'p yuborilmoqda! Iltimos, sekinroq yuboring."
+                                )
+                            except Exception:
+                                pass
+                except Exception as e:
+                    logger.error(f"VentoGuard flood guard error: {e}")
+            
+            logger.info(f"VentoGuard handlers registered for user {user_id}")
+        except Exception as e:
+            logger.warning(f"Failed to register VentoGuard handlers for user {user_id}: {e}")
+
+        # Register chat analytics handlers for this userbot session
+        try:
+            from plugins.chat_analytics import register_analytics_handlers
+            await register_analytics_handlers(client, user_id)
+        except Exception as e:
+            logger.warning(f"Failed to register analytics for user {user_id}: {e}")
 
         return client
 
@@ -663,7 +1003,7 @@ async def get_archived_user_client(user_id: int) -> Client:
         api_id=api_id,
         api_hash=api_hash,
         workdir=BASE_DIR,
-        no_updates=True,
+        no_updates=False,
         device_model=fp["device_model"],
         app_version=fp["app_version"],
         system_version=fp["system_version"]
@@ -682,4 +1022,17 @@ async def get_archived_user_client(user_id: int) -> Client:
         except Exception:
             pass
         raise e
+
+    # Start dispatcher to enable update handlers
+    if getattr(client, "dispatcher", None) and not getattr(client.dispatcher, "is_started", False):
+        await client.dispatcher.start()
+
+    # Register auto-secretary handler for this archived userbot
+    try:
+        await register_auto_secretary_handler(client, user_id)
+    except Exception as e:
+        logger.warning(f"Failed to register auto-secretary for archived user {user_id}: {e}")
+
     return client
+
+

@@ -1,204 +1,282 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
+import { botApi } from '../api'
+import AppleEmoji, { RichEmoji } from '../components/AppleEmoji'
+import AuroraBackground from '../components/AuroraBackground'
+import SnowCanvas from '../components/SnowCanvas'
+import { THEMES, THEME_ORDER, getTheme, applyTheme } from '../themes'
+
+const GUIDES = {
+  utag: {
+    icon: '🏷',
+    title: 'Aqlli Utag & Guruh vositalari',
+    intro: 'Guruh a\'zolarini toza, tartibli va xavfsiz tarzda chaqirish uchun:',
+    steps: [
+      'Botga kiring va guruhingizda admin qiling — Utag faqat adminlar uchun ishlaydi.',
+      'Chaqirish uchun buyruqni yuboring: a\'zolar ro\'yxati beriladi, ustiga yozing yoki tanlang.',
+      'Taymerlarni sozlang: har X daqiqada avtomatik chaqiruv yoki xabar.',
+      'Chaqiruv matnini o\'zingizcha sozlang — maxsus salomlashuv va formatlar qo\'shing.',
+    ],
+  },
+  audience: {
+    icon: '🔍',
+    title: 'Auditoriya & Xabarlar',
+    intro: 'Ochiq guruhlardan faol a\'zolarni topish va xabar yuborish:',
+    steps: [
+      'Bazalarni oching — ochiq guruhlar bo\'yicha a\'zolar ro\'yxati yig\'iladi.',
+      'Kerakli guruh yoki filtr bo\'yicha auditoriyani tanlang.',
+      'Xabar matnini yozing va rejalashtirilgan vaqtni belgilang.',
+      'Yuborish xavfsiz rejimda kechadi — to\'xtatish tugmasi har doim mavjud.',
+    ],
+  },
+  vencoin: {
+    icon: '🪙',
+    title: 'VenCoin & 3D Sovg\'alar',
+    intro: 'Kunlik bonuslar va do\'stlaringizga sovg\'a yuborish:',
+    steps: [
+      'Har kuni kiring — ketma-ketlik bonusingiz oshadi: +1 / +2 / +3 VenCoin.',
+      'Promokod va kunlik vazifalarni bajaring — qo\'shimcha VenCoin oling.',
+      'Sovg\'a katalogidan Rose, Cake, Diamond yoki Crown tanlang.',
+      'Do\'stingiz ID\'si va xabar yozib yuboring — sovg\'a 3D ko\'rinishda yetib boradi.',
+    ],
+  },
+  alarm: {
+    icon: '⏰',
+    title: 'Aqlli Budilnik & Ob-havo',
+    intro: 'Tongda uyg\'onish va ob-havo prognozi bir joyda:',
+    steps: [
+      'Budilnikda soat va takrorlanish (har kuni/haftada/bir marta) tanlang.',
+      'Vaqt yetganda Telegram qo\'ng\'irog\'ingiz chaqiradi — ovozli salom + tugmalar.',
+      'Snooze (+5 daqiqa) yoki-dismiss tugmalarini bosing.',
+      'Ob-havo: shahringizni tanlang — bugun va keyingi 2 kun prognozi, 07:30 da eslatma.',
+    ],
+  },
+  holidays: {
+    icon: '🎉',
+    title: 'Bayramlar & Vazifalar',
+    intro: 'Tug\'ilgan kun va bayramlarni hech qachon unutmang:',
+    steps: [
+      'Profilingizga tug\'ilgan kun sanangizni kiriting — +5 VenCoin bonus.',
+      'Do\'stlaringizning tug\'ilgan kunida avtomatik tabrik xabari yuboriladi.',
+      'O\'zbekiston bayramlari kunida maxsus tabriklar ko\'rsatiladi.',
+      'Kunlik vazifalarni bajaring — har biri bonus VenCoin beradi.',
+    ],
+  },
+}
+
+const PLANS = [
+  { name: 'Plus', days: 30, stars: 100, bonus: null },
+  { name: 'Pro', days: 90, stars: 250, bonus: '2x bonus' },
+  { name: 'Max', days: 180, stars: 500, bonus: '3x bonus' },
+  { name: 'Ultra', days: 365, stars: 900, bonus: '5x bonus' },
+]
 
 export default function LandingPage() {
-  const [activeTab, setActiveTab] = useState('massdm')
+  const [botUsername, setBotUsername] = useState(
+    () => import.meta.env.VITE_BOT_USERNAME || ''
+  )
+  const [snowOn, setSnowOn] = useState(true)
+  const [theme, setTheme] = useState(getTheme())
+  const [guide, setGuide] = useState(null)
   const tg = window.Telegram?.WebApp
 
-  const features = {
-    massdm: {
-      icon: '📨',
-      title: 'Mass DM (Aqlli Xabarnomalar)',
-      subtitle: 'Spambot va cheklovlar bilan ishlash tizimi',
-      details: [
-        {
-          title: '🤖 Spambot & Flood Himoyasi',
-          text: 'Telegram tomonidan FloodWait (cheklov) yuzaga kelganda, tizim buni avtomatik aniqlaydi va jarayonni vaqtincha pauza qiladi. Belgingan muddatdan so\'ng yana o\'zi davom etadi.'
-        },
-        {
-          title: '⚠️ Yuqori Xavf (High Risk) Nazorati',
-          text: 'Tizim xabarlarni yuborishda hisobingiz xavf ostida ekanini aniqlasa, "Auto-Stop" mexanizmi ishga tushadi va jarayonni zudlik bilan to\'xtatadi.'
-        },
-        {
-          title: '⏱️ Sozlanuvchan Kechikishlar',
-          text: 'Har bir yuboriladigan xabar orasiga tasodifiy sekundlar (delay) yoki soatbay kechikishlar qo\'shib, akkauntingizning tabiiyligini saqlashingiz mumkin.'
-        },
-        {
-          title: '📁 Moslashuvchan Kontent',
-          text: 'Xabarlarni matn, rasm yoki formatlangan ko\'rinishda (HTML parse) yuborish imkoniyati.'
-        }
-      ]
-    },
-    utag: {
-      icon: '🏷️',
-      title: 'Utag & Taymer Tizimi',
-      subtitle: 'Guruhlarda a\'zolarni tartibli tag qilish',
-      details: [
-        {
-          title: '⌨️ Custom Komandalar',
-          text: 'Default komandalar (/atag, /stop, /pause, /resume) o\'rniga o\'zingizga xos va maxfiy kalit so\'zlarni (masalan, .tayyor, .pauza) sozlang.'
-        },
-        {
-          title: '🛑 Avtomatik Xavfsiz To\'xtash',
-          text: 'Agar guruhda xabarlar ketma-ket o\'chishni boshlasa yoki bot huquqlari cheklansa (masalan, admin cheklovi), jarayon avtomatik tarzda to\'xtatiladi.'
-        },
-        {
-          title: '⏱️ Aqlli Avto-Taymerlar',
-          text: 'Guruh ichida har X daqiqada avtomatik o\'yinlar, xabarnomalar yoki ma\'lumotlar jo\'natib turuvchi taymerlarni masofadan sozlashingiz mumkin.'
-        },
-        {
-          title: '✨ Multi-Xabarlar',
-          text: 'Bitta guruhda bir vaqtning o\'zida bir nechta parallel taymer va taglash jarayonlarini ishga tushirish.'
-        }
-      ]
-    },
-    chat: {
-      icon: '💬',
-      title: 'Chat & Anonim Muloqot',
-      subtitle: 'Bot ichidagi integratsiyalashgan chat tizimi',
-      details: [
-        {
-          title: '👤 To\'g\'ridan-to\'g\'ri Muloqot',
-          text: 'Bot foydalanuvchilari bir-birlari bilan bot ichida xuddi Telegram chat kabi oson, xavfsiz va tezkor suhbatlasha oladilar.'
-        },
-        {
-          title: '🤫 Anonimlik Rejimi',
-          text: 'Xabarlarni to\'liq anonim ko\'rinishda boshqa foydalanuvchilarga yoki guruhga yuborish imkoniyati (/say anon).'
-        },
-        {
-          title: '🚫 Block & Mute Tizimi',
-          text: 'Sizga halal berayotgan foydalanuvchilarni block qilish yoki bildirishnomalarni vaqtincha mute (ovozsiz) qilib qo\'yish imkoniyatlari.'
-        },
-        {
-          title: '📩 Admin Bilan Aloqa',
-          text: 'Adminlar bilan to\'g\'ridan-to\'g\'ri bog\'lanish, shikoyat va takliflarni fayl/rasm ko\'rinishida yuborish.'
-        }
-      ]
-    },
-    others: {
-      icon: '⚡',
-      title: 'Boshqa Imkoniyatlar',
-      subtitle: 'Qo\'shimcha asboblar va boshqaruv',
-      details: [
-        {
-          title: '🔍 Guruhlar Scraperi',
-          text: 'Ochiq guruhlardagi barcha a\'zolarni (hatto yashirin bo\'lsa ham) skraping qilish va ularni kategoriyalangan bazalarga ajratish.'
-        },
-        {
-          title: '📣 Yangiliklar & E\'lonlar',
-          text: 'Botga kiritiladigan eng so\'nggi o\'zgarishlar, yangilanishlar logi va yangiliklar bo\'limi orqali doimiy xabardor bo\'lib turish.'
-        },
-        {
-          title: '💳 Stars To\'lovlari',
-          text: 'Telegram Stars tizimi orqali 100% xavfsiz va bir soniyada faollashadigan premium obuna tizimi.'
-        },
-        {
-          title: '🛠️ Premium Admin Panel',
-          text: 'Jami foydalanuvchilar, ularning obuna muddati, to\'lovlar tarixi va tizim statistikasini real-vaqtda boshqarish paneli.'
-        }
-      ]
+  useEffect(() => {
+    botApi.info()
+      .then(r => {
+        const un = r.data?.username
+        if (un) setBotUsername(un)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    const onState = (e) => setSnowOn(!!e.detail)
+    const onTheme = (e) => setTheme(e.detail)
+    window.addEventListener('vento:snow-state', onState)
+    window.addEventListener('vento:theme', onTheme)
+    return () => {
+      window.removeEventListener('vento:snow-state', onState)
+      window.removeEventListener('vento:theme', onTheme)
     }
+  }, [])
+
+  const toggleSnow = () => {
+    window.dispatchEvent(new CustomEvent('vento:snow-set', { detail: !snowOn }))
   }
+  const pickTheme = (id) => setTheme(applyTheme(id))
+  const botLink = `https://t.me/${botUsername || ''}`
+
+  const featureCards = [
+    { key: 'utag', icon: '🏷', title: 'Aqlli Utag & Guruh vositalari', text: "Guruh a'zolarini tezkor chaqirish, taymerlar va foydali chat vositalari." },
+    { key: 'audience', icon: '🔍', title: 'Auditoriya & Xabarlar', text: "Ochiq guruhlardan auditoriya yig'ish va rejalashtirilgan xabarlar yuborish." },
+    { key: 'vencoin', icon: '🪙', title: "VenCoin & 3D Sovg'alar", text: "Kunlik kirish bonuslari, do'stlarga 3D sovg'alar yuborish, Top-7 reyting va promokodlar." },
+    { key: 'alarm', icon: '⏰', title: 'Aqlli Budilnik & 🌤 Ob-havo', text: "Ertalabki ovozli uyg'otish qo'ng'iroqlari hamda O'zbekiston shaharlari bo'yicha kunlik ob-havo prognozi." },
+    { key: 'holidays', icon: '🎉', title: 'Bayramlar & Vazifalar', text: "Tug'ilgan kun va bayram tabriklari hamda qo'shimcha bonusli kunlik vazifalar." },
+  ]
 
   return (
-    <div className="page" style={{ padding: '30px 16px 50px', maxWidth: '800px', margin: '0 auto', width: '100%' }}>
-      <div style={{ textAlign: 'center', marginBottom: 28 }}>
-        <div style={{
-          width: 64, height: 64,
-          background: 'linear-gradient(135deg, #6c63ff, #a855f7)',
-          borderRadius: 20,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 32, margin: '0 auto 16px',
-          boxShadow: '0 8px 32px rgba(108,99,255,0.3)'
-        }}>⚡</div>
-        <h1 style={{ fontSize: 26, fontWeight: 800, background: 'linear-gradient(135deg, #6c63ff, #a855f7)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', letterSpacing: '-0.5px' }}>
-          Vento Assistant
-        </h1>
-        <p style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 6, lineHeight: '1.4' }}>
-          Telegram guruhlar, a'zolar va xabarnomalar bilan ishlash uchun professional yechimlar.
-        </p>
-      </div>
+    <div className="app">
+      <AuroraBackground theme={theme} />
+      <SnowCanvas enabled={snowOn} />
 
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(4, 1fr)',
-        gap: 6,
-        background: 'var(--card-bg)',
-        border: '1px solid var(--card-border)',
-        padding: 4,
-        borderRadius: 12,
-        marginBottom: 20,
-        maxWidth: '500px',
-        width: '100%',
-        margin: '0 auto 20px'
-      }}>
-        {Object.keys(features).map(key => (
-          <button
-            key={key}
-            onClick={() => setActiveTab(key)}
-            style={{
-              padding: '10px 0',
-              borderRadius: 8,
-              border: 'none',
-              background: activeTab === key ? 'linear-gradient(135deg, #6c63ff, #a855f7)' : 'transparent',
-              color: activeTab === key ? '#fff' : 'var(--text-muted)',
-              fontWeight: 600,
-              fontSize: 12,
-              cursor: 'pointer',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 4,
-              transition: 'all 0.2s'
-            }}
-          >
-            <span style={{ fontSize: 18 }}>{features[key].icon}</span>
-            <span style={{ fontSize: 10 }}>
-              {key === 'massdm' ? 'Mass DM' : key === 'utag' ? 'Utag' : key === 'chat' ? 'Chat' : 'Boshqa'}
-            </span>
-          </button>
-        ))}
-      </div>
-
-      <div style={{ animation: 'fadeIn 0.3s ease' }}>
-        <h2 style={{ fontSize: 18, fontWeight: 700, marginBottom: 4 }}>
-          {features[activeTab].title}
-        </h2>
-        <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 20 }}>
-          {features[activeTab].subtitle}
-        </p>
-
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-          gap: '16px',
-          marginBottom: '30px'
-        }}>
-          {features[activeTab].details.map((detail, idx) => (
-            <div key={idx} className="card" style={{ padding: '16px', margin: 0, background: 'rgba(255,255,255,0.03)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%' }}>
-              <div style={{ fontWeight: 600, fontSize: 14, color: '#fff', marginBottom: 6 }}>
-                {detail.title}
-              </div>
-              <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: '1.5' }}>
-                {detail.text}
-              </p>
-            </div>
-          ))}
+      {/* ===== floating atmosphere controls ===== */}
+      <div className="landing-topbar">
+        <button className={`snow-toggle ${snowOn ? 'on' : ''}`} onClick={toggleSnow}>
+          <AppleEmoji emoji="❄️" size={14} /> Qor
+        </button>
+        <div className="landing-theme-row">
+          {THEME_ORDER.map(id => {
+            const t = THEMES[id]
+            const active = theme === id
+            return (
+              <button
+                key={id}
+                className={`landing-theme-pill ${active ? 'active' : ''}`}
+                onClick={() => pickTheme(id)}
+                title={t.name}
+              >
+                <span className="lt-dot" style={{ background: t.preview }} />
+                {t.name}
+              </button>
+            )
+          })}
         </div>
       </div>
 
-      <div className="card card-gradient" style={{ textAlign: 'center', padding: '24px', maxWidth: '500px', margin: '0 auto' }}>
-        <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>Vento Assistant'ni Boshlang</h3>
-        <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 18, lineHeight: '1.4' }}>
-          Tizimdan foydalanish uchun Telegram botimizga kiring va boshqaruv buyruqlarini bering.
-        </p>
-        <a 
-          href={`https://t.me/${import.meta.env.VITE_BOT_USERNAME || 'empire_family_bot'}`}
-          className="btn btn-primary"
-          style={{ textDecoration: 'none' }}
-        >
-          🤖 Botni Telegramda ochish
-        </a>
+      <div className="page" style={{ padding: '130px 16px 50px', maxWidth: '860px', margin: '0 auto', width: '100%', position: 'relative', zIndex: 2 }}>
+        {/* ===== Hero ===== */}
+        <div className="card glass snow-target" style={{ textAlign: 'center', padding: '36px 24px', marginBottom: 20 }}>
+          <div style={{
+            width: 84, height: 84,
+            background: 'linear-gradient(135deg, #34d399, #22d3ee 55%, #a78bfa)',
+            borderRadius: 26,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            margin: '0 auto 18px', fontSize: 44,
+            boxShadow: '0 12px 40px rgba(52,211,153,0.35), inset 0 1px 0 rgba(255,255,255,0.5)',
+          }}>
+            <AppleEmoji emoji="⚡" size={44} />
+          </div>
+          <h1 style={{ fontSize: 28, fontWeight: 800, letterSpacing: '-0.5px', marginBottom: 10 }}>
+            <RichEmoji text="Vento — Telegram avtomatlashtirish va lifestyle yordamchisi" size={26} />
+          </h1>
+          <p style={{ color: 'var(--text-muted)', fontSize: 14, lineHeight: 1.55, maxWidth: 560, margin: '0 auto 22px' }}>
+            Guruhlar, auditoriya, sovg'alar, ob-havo va kundalik vazifalar —
+            barchasi bitta shinam Telegram botida jamlangan.
+          </p>
+          <a
+            href={botLink}
+            target={tg ? '_self' : '_blank'}
+            rel="noreferrer"
+            className="btn btn-primary"
+            style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 16, padding: '14px 28px' }}
+          >
+            ✈️ Telegramda ochish
+          </a>
+        </div>
+
+        {/* ===== Feature showcase ===== */}
+        <p className="section-title">Imkoniyatlar</p>
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+          gap: 14, marginBottom: 24,
+        }}>
+          {featureCards.map((f) => (
+            <button
+              key={f.key}
+              className="card glass-sm snow-target feature-card-btn"
+              onClick={() => setGuide(f.key)}
+              style={{ padding: '18px 16px', border: 'none', fontFamily: 'inherit' }}
+            >
+              <div style={{ fontSize: 26, marginBottom: 8 }}><AppleEmoji emoji={f.icon} size={26} /></div>
+              <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6, color: 'var(--text)' }}>
+                <RichEmoji text={f.title} size={13} />
+              </div>
+              <p style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.5, margin: 0 }}>
+                <RichEmoji text={f.text} size={13} />
+              </p>
+              <span className="guide-badge">Qanday ishlaydi? →</span>
+            </button>
+          ))}
+        </div>
+
+        {/* ===== Subscription plans ===== */}
+        <p className="section-title">Tarif Paketlari</p>
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gap: 14, marginBottom: 24,
+        }}>
+          {PLANS.map((p) => (
+            <div key={p.name} className="card glass snow-target" style={{ padding: '20px 16px', textAlign: 'center' }}>
+              <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 4 }}>{p.name}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 10 }}>{p.days} kun</div>
+              <div style={{ fontSize: 22, fontWeight: 800, marginBottom: 4 }}>⭐ {p.stars}</div>
+              {p.bonus
+                ? <div className="badge badge-success" style={{ marginBottom: 12 }}>{p.bonus}</div>
+                : <div style={{ height: 26 }} />}
+              <a
+                href={botLink}
+                target={tg ? '_self' : '_blank'}
+                rel="noreferrer"
+                className="btn btn-primary"
+                style={{ textDecoration: 'none', fontSize: 13, padding: '9px 14px', display: 'block' }}
+              >
+                Tanlash
+              </a>
+            </div>
+          ))}
+        </div>
+
+        {/* ===== Footer CTA ===== */}
+        <div className="card card-gradient snow-target" style={{ textAlign: 'center', padding: '24px' }}>
+          <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 6 }}>
+            <RichEmoji text="Boshlash uchun tayyormisiz?" size={16} />
+          </h3>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 16, lineHeight: 1.4 }}>
+            Botga kiring, profilingizni ulang va barcha imkoniyatlardan darhol foydalaning.
+          </p>
+          <a
+            href={botLink}
+            target={tg ? '_self' : '_blank'}
+            rel="noreferrer"
+            className="btn btn-primary"
+            style={{ textDecoration: 'none' }}
+          >
+            <RichEmoji text="✈️ Telegramda ochish" size={15} />
+          </a>
+        </div>
       </div>
+
+      {/* ===== Guide modal ===== */}
+      {guide && GUIDES[guide] && (
+        <div className="guide-overlay" onClick={() => setGuide(null)}>
+          <div className="guide-modal glass" onClick={(e) => e.stopPropagation()}>
+            <button className="guide-close" onClick={() => setGuide(null)}>✕</button>
+            <div style={{ fontSize: 30, marginBottom: 6 }}><AppleEmoji emoji={GUIDES[guide].icon} size={30} /></div>
+            <h3 style={{ fontSize: 17, fontWeight: 800, marginBottom: 4, paddingRight: 28 }}>
+              {GUIDES[guide].title}
+            </h3>
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14, lineHeight: 1.5 }}>
+              {GUIDES[guide].intro}
+            </p>
+            {GUIDES[guide].steps.map((s, i) => (
+              <div key={i} className="guide-step">
+                <span className="gs-num">{i + 1}</span>
+                <span>{s}</span>
+              </div>
+            ))}
+            <a
+              href={botLink}
+              target={tg ? '_self' : '_blank'}
+              rel="noreferrer"
+              className="btn btn-primary"
+              style={{ textDecoration: 'none', marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            >
+              ✈️ Botda sinab ko'rish
+            </a>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

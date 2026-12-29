@@ -1,0 +1,1100 @@
+"""VentoTV - Live football/TV streaming via RTMP relay.
+
+Features:
+- SQLite storage for RTMP settings and stream presets
+- FFmpeg -c copy zero-reencode relay to Telegram RTMP
+- Auto-restart on network drop
+- Admin broadcast controls
+- User viewing via News Channel and Mini App
+- 2-stage premiere flow (waiting room -> video -> auto-stop)
+- Video file upload support
+- YouTube URL resolution via yt-dlp
+"""
+import asyncio
+import aiosqlite
+import logging
+import os
+import subprocess
+from typing import Optional, List, Dict
+from datetime import datetime
+
+from pyrogram import Client, filters
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+
+logger = logging.getLogger(__name__)
+
+# Database path
+DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventotv.db")
+os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+# Global FFmpeg process reference
+_ffmpeg_process: Optional[subprocess.Popen] = None
+_ffmpeg_task: Optional[asyncio.Task] = None
+
+
+async def _init_db():
+    """Initialize SQLite database with WAL mode."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA foreign_keys=ON")
+        
+        # Settings table
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS tv_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            )
+        """)
+        
+        # Stream presets table
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS stream_presets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                stream_url TEXT NOT NULL,
+                stream_type TEXT NOT NULL,
+                file_id TEXT,
+                duration INTEGER DEFAULT 0,
+                created_at INTEGER DEFAULT (strftime('%s', 'now'))
+            )
+        """)
+        
+        # Insert default settings if not exist
+        await db.execute("""
+            INSERT OR IGNORE INTO tv_settings (key, value) VALUES
+            ('rtmp_server_url', ''),
+            ('rtmp_stream_key', ''),
+            ('active_match_title', ''),
+            ('active_source_url', ''),
+            ('stream_status', 'stopped'),
+            ('stream_stage', 'idle'),
+            ('active_preset_id', '0')
+        """)
+        
+        await db.commit()
+
+
+# ===================== Settings Management =====================
+
+async def get_tv_setting(key: str) -> str:
+    """Get a TV setting value."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT value FROM tv_settings WHERE key = ?",
+            (key,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row[0] if row else ""
+
+
+async def set_tv_setting(key: str, value: str) -> bool:
+    """Set a TV setting value."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO tv_settings (key, value) VALUES (?, ?)",
+            (key, value)
+        )
+        await db.commit()
+    return True
+
+
+async def get_rtmp_server_url() -> str:
+    return await get_tv_setting("rtmp_server_url")
+
+
+async def set_rtmp_server_url(url: str) -> bool:
+    return await set_tv_setting("rtmp_server_url", url)
+
+
+async def get_rtmp_stream_key() -> str:
+    return await get_tv_setting("rtmp_stream_key")
+
+
+async def set_rtmp_stream_key(key: str) -> bool:
+    return await set_tv_setting("rtmp_stream_key", key)
+
+
+async def get_active_match_title() -> str:
+    return await get_tv_setting("active_match_title")
+
+
+async def set_active_match_title(title: str) -> bool:
+    return await set_tv_setting("active_match_title", title)
+
+
+async def get_active_source_url() -> str:
+    return await get_tv_setting("active_source_url")
+
+
+async def set_active_source_url(url: str) -> bool:
+    return await set_tv_setting("active_source_url", url)
+
+
+async def get_stream_status() -> str:
+    return await get_tv_setting("stream_status")
+
+
+async def set_stream_status(status: str) -> bool:
+    return await set_tv_setting("stream_status", status)
+
+
+async def get_stream_stage() -> str:
+    return await get_tv_setting("stream_stage")
+
+
+async def set_stream_stage(stage: str) -> bool:
+    return await set_tv_setting("stream_stage", stage)
+
+
+async def get_active_preset_id() -> int:
+    return int(await get_tv_setting("active_preset_id") or "0")
+
+
+async def set_active_preset_id(preset_id: int) -> bool:
+    return await set_tv_setting("active_preset_id", str(preset_id))
+
+
+# ===================== Stream Presets Management =====================
+
+async def add_stream_preset(title: str, category: str, stream_url: str, stream_type: str, file_id: str = None, duration: int = 0) -> int:
+    """Add a stream preset."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "INSERT INTO stream_presets (title, category, stream_url, stream_type, file_id, duration) VALUES (?, ?, ?, ?, ?, ?)",
+            (title, category, stream_url, stream_type, file_id, duration)
+        )
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_stream_presets(category: str = None) -> List[Dict]:
+    """Get all stream presets, optionally filtered by category."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if category:
+            async with db.execute(
+                "SELECT id, title, category, stream_url, stream_type, file_id, duration FROM stream_presets WHERE category = ? ORDER BY title",
+                (category,)
+            ) as cursor:
+                rows = await cursor.fetchall()
+        else:
+            async with db.execute(
+                "SELECT id, title, category, stream_url, stream_type, file_id, duration FROM stream_presets ORDER BY title"
+            ) as cursor:
+                rows = await cursor.fetchall()
+        
+        return [
+            {
+                "id": row[0],
+                "title": row[1],
+                "category": row[2],
+                "stream_url": row[3],
+                "stream_type": row[4],
+                "file_id": row[5],
+                "duration": row[6]
+            }
+            for row in rows
+        ]
+
+
+async def delete_stream_preset(preset_id: int) -> bool:
+    """Delete a stream preset."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM stream_presets WHERE id = ?", (preset_id,))
+        await db.commit()
+    return True
+
+
+async def get_stream_preset(preset_id: int) -> Optional[Dict]:
+    """Get a single stream preset."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT id, title, category, stream_url, stream_type, file_id, duration FROM stream_presets WHERE id = ?",
+            (preset_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if row:
+                return {
+                    "id": row[0],
+                    "title": row[1],
+                    "category": row[2],
+                    "stream_url": row[3],
+                    "stream_type": row[4],
+                    "file_id": row[5],
+                    "duration": row[6]
+                }
+    return None
+
+
+# ===================== YouTube URL Resolution =====================
+
+async def resolve_youtube_url(url: str) -> Optional[str]:
+    """Resolve YouTube URL to direct stream URL using yt-dlp."""
+    try:
+        cmd = ["yt-dlp", "-g", "-f", "best", url]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        stdout, stderr = await proc.communicate()
+        
+        if proc.returncode == 0:
+            lines = stdout.decode().strip().split('\n')
+            if lines:
+                return lines[0]  # First line is the direct URL
+        logger.warning(f"yt-dlp failed: {stderr.decode()}")
+        return None
+    except Exception as e:
+        logger.error(f"Failed to resolve YouTube URL: {e}")
+        return None
+
+
+# ===================== FFmpeg RTMP Stream Manager =====================
+
+async def start_waiting_room() -> bool:
+    """Stage 1: Start lightweight FFmpeg with static waiting screen."""
+    global _ffmpeg_process, _ffmpeg_task
+    
+    if _ffmpeg_process and _ffmpeg_process.poll() is None:
+        logger.warning("FFmpeg process already running")
+        return False
+    
+    rtmp_server = await get_rtmp_server_url()
+    rtmp_key = await get_rtmp_stream_key()
+    
+    if not rtmp_server or not rtmp_key:
+        logger.error("RTMP server URL or stream key not configured")
+        return False
+    
+    await set_stream_stage("waiting")
+    await set_stream_status("starting")
+    
+    rtmp_target = f"{rtmp_server.rstrip('/')}/{rtmp_key}"
+    
+    # FFmpeg command with static waiting screen (lavfi) and silent audio
+    cmd = [
+        "ffmpeg",
+        "-re",
+        "-f", "lavfi",
+        "-i", "color=c=black:s=1280x720:d=1:r=30",
+        "-f", "lavfi",
+        "-i", "anullsrc",
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-tune", "zerolatency",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        "-f", "flv",
+        rtmp_target
+    ]
+    
+    try:
+        _ffmpeg_process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE
+        )
+        
+        await set_stream_status("running")
+        logger.info(f"FFmpeg waiting room started -> {rtmp_target}")
+        
+        # Start monitoring task
+        _ffmpeg_task = asyncio.create_task(_monitor_ffmpeg_process())
+        
+        return True
+    except Exception as e:
+        logger.error(f"Failed to start waiting room: {e}")
+        await set_stream_status("error")
+        await set_stream_stage("idle")
+        return False
+
+
+async def start_video_stream(preset_id: int) -> bool:
+    """Stage 2: Transition to actual video stream."""
+    global _ffmpeg_process, _ffmpeg_task
+    
+    preset = await get_stream_preset(preset_id)
+    if not preset:
+        logger.error(f"Preset {preset_id} not found")
+        return False
+    
+    # Stop current stream first
+    await stop_rtmp_stream()
+    
+    rtmp_server = await get_rtmp_server_url()
+    rtmp_key = await get_rtmp_stream_key()
+    
+    if not rtmp_server or not rtmp_key:
+        logger.error("RTMP server URL or stream key not configured")
+        return False
+    
+    await set_active_preset_id(preset_id)
+    await set_active_match_title(preset["title"])
+    await set_stream_stage("playing")
+    await set_stream_status("starting")
+    
+    rtmp_target = f"{rtmp_server.rstrip('/')}/{rtmp_key}"
+    
+    # Determine source
+    if preset["stream_type"] == "tg_video" and preset["file_id"]:
+        # For Telegram video files, we'd need to download first
+        # For now, use stream_url as fallback
+        source_url = preset["stream_url"]
+    else:
+        source_url = preset["stream_url"]
+    
+    # FFmpeg command for video streaming (no loop for movies/cartoons)
+    cmd = [
+        "ffmpeg",
+        "-re",
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "5",
+        "-i", source_url,
+        "-c", "copy",
+        "-f", "flv",
+        rtmp_target
+    ]
+    
+    try:
+        _ffmpeg_process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE
+        )
+        
+        await set_stream_status("running")
+        logger.info(f"FFmpeg video stream started: {preset['title']} -> {rtmp_target}")
+        
+        # Start monitoring task
+        _ffmpeg_task = asyncio.create_task(_monitor_ffmpeg_process(auto_stop=True))
+        
+        return True
+    except Exception as e:
+        logger.error(f"Failed to start video stream: {e}")
+        await set_stream_status("error")
+        await set_stream_stage("idle")
+        return False
+
+
+async def start_rtmp_stream(source_url: str, match_title: str = "") -> bool:
+    """Start FFmpeg RTMP relay process (legacy - for direct streaming)."""
+    global _ffmpeg_process, _ffmpeg_task
+    
+    if _ffmpeg_process and _ffmpeg_process.poll() is None:
+        logger.warning("FFmpeg process already running")
+        return False
+    
+    rtmp_server = await get_rtmp_server_url()
+    rtmp_key = await get_rtmp_stream_key()
+    
+    if not rtmp_server or not rtmp_key:
+        logger.error("RTMP server URL or stream key not configured")
+        return False
+    
+    await set_active_source_url(source_url)
+    await set_active_match_title(match_title)
+    await set_stream_stage("playing")
+    await set_stream_status("starting")
+    
+    rtmp_target = f"{rtmp_server.rstrip('/')}/{rtmp_key}"
+    
+    # FFmpeg command with auto-reconnect and -c copy (zero re-encode)
+    cmd = [
+        "ffmpeg",
+        "-re",  # Read input at native frame rate
+        "-reconnect", "1",
+        "-reconnect_streamed", "1",
+        "-reconnect_delay_max", "5",
+        "-i", source_url,
+        "-c", "copy",  # Zero re-encode (copy streams directly)
+        "-f", "flv",
+        rtmp_target
+    ]
+    
+    try:
+        _ffmpeg_process = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE
+        )
+        
+        await set_stream_status("running")
+        logger.info(f"FFmpeg RTMP stream started: {match_title} -> {rtmp_target}")
+        
+        # Start monitoring task
+        _ffmpeg_task = asyncio.create_task(_monitor_ffmpeg_process())
+        
+        return True
+    except Exception as e:
+        logger.error(f"Failed to start FFmpeg: {e}")
+        await set_stream_status("error")
+        await set_stream_stage("idle")
+        return False
+
+
+async def stop_rtmp_stream() -> bool:
+    """Stop FFmpeg RTMP relay process."""
+    global _ffmpeg_process, _ffmpeg_task
+    
+    if _ffmpeg_task:
+        _ffmpeg_task.cancel()
+        try:
+            await _ffmpeg_task
+        except asyncio.CancelledError:
+            pass
+        _ffmpeg_task = None
+    
+    if _ffmpeg_process:
+        try:
+            _ffmpeg_process.terminate()
+            _ffmpeg_process.wait(timeout=5)
+        except Exception:
+            try:
+                _ffmpeg_process.kill()
+                _ffmpeg_process.wait(timeout=5)
+            except Exception:
+                pass
+        _ffmpeg_process = None
+    
+    await set_stream_status("stopped")
+    await set_stream_stage("idle")
+    await set_active_preset_id(0)
+    logger.info("FFmpeg RTMP stream stopped")
+    return True
+
+
+async def _monitor_ffmpeg_process(auto_stop: bool = False):
+    """Monitor FFmpeg process and auto-restart on crash (or auto-stop for movies)."""
+    global _ffmpeg_process
+    
+    while True:
+        if _ffmpeg_process is None:
+            break
+        
+        return_code = _ffmpeg_process.poll()
+        if return_code is not None:
+            stage = await get_stream_stage()
+            
+            if auto_stop and stage == "playing":
+                # Auto-stop for movies/cartoons when FFmpeg exits naturally
+                logger.info("FFmpeg exited naturally (video ended), auto-stopping...")
+                await set_stream_status("stopped")
+                await set_stream_stage("idle")
+                await set_active_preset_id(0)
+                
+                # Notify admin
+                try:
+                    from config import bot_client as _bot_client
+                    from config import ADMIN_IDS
+                    if _bot_client and ADMIN_IDS:
+                        await _bot_client.send_message(
+                            ADMIN_IDS[0],
+                            "✅ Efir yakunlandi va avtomatik o'chirildi!"
+                        )
+                except Exception as e:
+                    logger.warning(f"Failed to notify admin: {e}")
+                break
+            else:
+                # Auto-restart for live streams
+                logger.warning(f"FFmpeg process exited with code {return_code}, attempting restart...")
+                await set_stream_status("restarting")
+                
+                source_url = await get_active_source_url()
+                match_title = await get_active_match_title()
+                
+                if source_url:
+                    await asyncio.sleep(5)
+                    await start_rtmp_stream(source_url, match_title)
+                else:
+                    await set_stream_status("stopped")
+                    await set_stream_stage("idle")
+                break
+        
+        await asyncio.sleep(5)
+
+
+async def get_current_stream_info() -> Dict:
+    """Get current stream information."""
+    status = await get_stream_status()
+    match_title = await get_active_match_title()
+    source_url = await get_active_source_url()
+    
+    return {
+        "status": status,
+        "match_title": match_title,
+        "source_url": source_url,
+        "is_live": status == "running"
+    }
+
+
+# ===================== Bot Menu Handler =====================
+
+async def ventotv_menu_handler(client: Client, message: Message):
+    """Handle VentoTV menu button click."""
+    from plugins.ventonews import get_news_channel_link
+    
+    stream_info = await get_current_stream_info()
+    channel_link = await get_news_channel_link()
+    
+    if stream_info["is_live"] and stream_info["match_title"]:
+        text = (
+            f"🔴 **JONLI EFIR (Yangiliklar kanalida)**\n\n"
+            f"📺 {stream_info['match_title']}\n\n"
+            f"Quyidagi platformalarda tomosha qilishingiz mumkin:"
+        )
+    else:
+        text = (
+            "📺 **VentoTV**\n\n"
+            "Hozircha jonli efir yo'q.\n\n"
+            "Tez orada yangiliklar kanalida jonli futbol o'yinlari va TV kanallar efirga uzatiladi!"
+        )
+    
+    buttons = []
+    
+    if channel_link:
+        buttons.append([
+            InlineKeyboardButton("🔴 Yangiliklar kanalida tomosha qilish", url=channel_link)
+        ])
+    
+    buttons.append([
+        InlineKeyboardButton("📱 Mini App (vOS) Pleyerda ochish", url="https://t.me/your_bot/ventotv")
+    ])
+    
+    buttons.append([
+        InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")
+    ])
+    
+    await message.reply_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode="Markdown"
+    )
+
+
+# ===================== Admin TV Management =====================
+
+async def admin_tv_menu(client: Client, cq: CallbackQuery):
+    """Show VentoTV admin management menu."""
+    from config import user_states
+    
+    stream_info = await get_current_stream_info()
+    stream_stage = await get_stream_stage()
+    rtmp_url = await get_rtmp_server_url()
+    rtmp_key = await get_rtmp_stream_key()
+    
+    # Mask stream key for security
+    masked_key = "***" if rtmp_key else ""
+    
+    status_label = "🟢 Jonli" if stream_info["is_live"] else "🔴 O'chiq"
+    stage_label = {
+        "idle": "⏸ Kutish",
+        "waiting": "⏳ Kutish xonasi",
+        "playing": "▶️ Efir"
+    }.get(stream_stage, "⏸ Kutish")
+    
+    # Get preset counts
+    presets = await get_stream_presets()
+    football_count = len([p for p in presets if p["category"] == "football"])
+    movies_count = len([p for p in presets if p["category"] == "movies"])
+    cartoons_count = len([p for p in presets if p["category"] == "cartoons"])
+    tv_count = len([p for p in presets if p["category"] == "tv"])
+    
+    lines = [
+        "📺 **VentoTV boshqaruvi**\n",
+        f"📊 Efir holati: {status_label} ({stage_label})",
+        "",
+        f"🔴 RTMP Server: `{rtmp_url}`" if rtmp_url else "🔴 RTMP Server: ⚠️ Sozlanmagan",
+        f"🔑 Stream Key: `{masked_key}`",
+        "",
+        f"⚽️ Futbol: {football_count} ta",
+        f"🎬 Kinolar: {movies_count} ta",
+        f"🧸 Multfilmlar: {cartoons_count} ta",
+        f"📺 TV Kanallar: {tv_count} ta",
+    ]
+    
+    if stream_info["is_live"] and stream_info["match_title"]:
+        lines.append(f"\n🔴 Hozirgi efir: {stream_info['match_title']}")
+    
+    buttons = [
+        [InlineKeyboardButton("🔧 RTMP Sozlamalari", callback_data="tv_admin_rtmp")],
+    ]
+    
+    # Force stop button (always available when stream is running)
+    if stream_info["is_live"]:
+        buttons.append([InlineKeyboardButton("⏹ Efirni hozir to'xtatish", callback_data="tv_admin_stop")])
+    
+    # Stage-specific buttons
+    if not stream_info["is_live"]:
+        buttons.append([InlineKeyboardButton("⏳ Kutish xonasini ochish", callback_data="tv_admin_waiting_room")])
+        buttons.append([InlineKeyboardButton("▶️ Videoni boshlash", callback_data="tv_admin_start_video")])
+    elif stream_stage == "waiting":
+        buttons.append([InlineKeyboardButton("▶️ Videoni boshlash", callback_data="tv_admin_start_video")])
+    
+    buttons.append([
+        InlineKeyboardButton("➕ Kanal qo'shish", callback_data="tv_admin_add_preset"),
+        InlineKeyboardButton("📋 Kanallar ro'yxati", callback_data="tv_admin_presets")
+    ])
+    buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
+    
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode="Markdown"
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_rtmp$"))
+async def tv_admin_rtmp_callback(client: Client, cq: CallbackQuery):
+    """Show RTMP settings."""
+    rtmp_url = await get_rtmp_server_url()
+    rtmp_key = await get_rtmp_stream_key()
+    
+    masked_key = "***" if rtmp_key else ""
+    
+    lines = [
+        "🔧 **RTMP Sozlamalari**\n",
+        f"🔴 RTMP Server: `{rtmp_url}`" if rtmp_url else "🔴 RTMP Server: ⚠️ Sozlanmagan",
+        f"🔑 Stream Key: `{masked_key}`",
+        "",
+        "RTMP server URL va stream keyni o'zgartirish uchun quyidagi formatda yuboring:\n\n"
+        "`rtmp_url|stream_key`\n\n"
+        "Masalan: `rtmp://a.rtmp.youtube.com/live2|abcd1234-abcd-1234-abcd-1234abcd1234`"
+    ]
+    
+    buttons = [
+        [InlineKeyboardButton("✏️ O'zgartirish", callback_data="tv_admin_set_rtmp")],
+        [InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")]
+    ]
+    
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons),
+        parse_mode="Markdown"
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_set_rtmp$"))
+async def tv_admin_set_rtmp_callback(client: Client, cq: CallbackQuery):
+    """Start RTMP settings input."""
+    from config import user_states
+    user_states[cq.from_user.id] = "tv_admin_set_rtmp"
+    
+    await cq.message.edit_text(
+        "✏️ **RTMP Sozlamalari**\n\n"
+        "RTMP server URL va stream keyni quyidagi formatda yuboring:\n\n"
+        "`rtmp_url|stream_key`\n\n"
+        "Masalan: `rtmp://a.rtmp.youtube.com/live2|abcd1234-abcd-1234-abcd-1234abcd1234`",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")
+        ]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_start$"))
+async def tv_admin_start_callback(client: Client, cq: CallbackQuery):
+    """Show stream preset selection for starting live stream."""
+    presets = await get_stream_presets()
+    
+    if not presets:
+        await cq.answer("❌ Avval kanal qo'shing!", show_alert=True)
+        return
+    
+    lines = ["▶️ **Jonli Efirni Boshlash**\n\nKanalni tanlang:"]
+    buttons = []
+    
+    for preset in presets:
+        category_emoji = {
+            "football": "⚽️",
+            "tv": "📺",
+            "series": "🎬"
+        }.get(preset["category"], "📺")
+        
+        buttons.append([
+            InlineKeyboardButton(
+                f"{category_emoji} {preset['title']}",
+                callback_data=f"tv_start_{preset['id']}"
+            )
+        ])
+    
+    buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")])
+    
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^tv_start_(\d+)$"))
+async def tv_start_preset_callback(client: Client, cq: CallbackQuery):
+    """Start stream from preset."""
+    preset_id = int(cq.matches[0].group(1))
+    preset = await get_stream_preset(preset_id)
+    
+    if not preset:
+        await cq.answer("❌ Kanal topilmadi", show_alert=True)
+        return
+    
+    success = await start_rtmp_stream(preset["stream_url"], preset["title"])
+    
+    if success:
+        await cq.answer(f"▶️ {preset['title']} efirga uzatilmoqda...", show_alert=True)
+    else:
+        await cq.answer("❌ Efirni boshlashda xatolik", show_alert=True)
+    
+    await admin_tv_menu(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_stop$"))
+async def tv_admin_stop_callback(client: Client, cq: CallbackQuery):
+    """Stop live stream (force-stop anytime)."""
+    await stop_rtmp_stream()
+    await cq.answer("⏹ Efir to'xtatildi", show_alert=True)
+    await admin_tv_menu(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_waiting_room$"))
+async def tv_admin_waiting_room_callback(client: Client, cq: CallbackQuery):
+    """Start waiting room stream."""
+    success = await start_waiting_room()
+    if success:
+        await cq.answer("⏳ Kutish xonasi ochildi", show_alert=True)
+    else:
+        await cq.answer("❌ Kutish xonasini ochishda xatolik", show_alert=True)
+    await admin_tv_menu(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_start_video$"))
+async def tv_admin_start_video_callback(client: Client, cq: CallbackQuery):
+    """Show preset selection for starting video stream."""
+    presets = await get_stream_presets()
+    
+    if not presets:
+        await cq.answer("❌ Avval kanal qo'shing!", show_alert=True)
+        return
+    
+    lines = ["▶️ **Videoni boshlash**\n\nKanalni tanlang:"]
+    buttons = []
+    
+    for preset in presets:
+        category_emoji = {
+            "football": "⚽️",
+            "movies": "🎬",
+            "cartoons": "🧸",
+            "tv": "📺"
+        }.get(preset["category"], "📺")
+        
+        buttons.append([
+            InlineKeyboardButton(
+                f"{category_emoji} {preset['title']}",
+                callback_data=f"tv_play_{preset['id']}"
+            )
+        ])
+    
+    buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")])
+    
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^tv_play_(\d+)$"))
+async def tv_play_preset_callback(client: Client, cq: CallbackQuery):
+    """Start video stream from preset."""
+    preset_id = int(cq.matches[0].group(1))
+    success = await start_video_stream(preset_id)
+    
+    if success:
+        await cq.answer("▶️ Video efirga uzatilmoqda...", show_alert=True)
+    else:
+        await cq.answer("❌ Videoni boshlashda xatolik", show_alert=True)
+    
+    await admin_tv_menu(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_add_preset$"))
+async def tv_admin_add_preset_callback(client: Client, cq: CallbackQuery):
+    """Start preset addition."""
+    from config import user_states
+    user_states[cq.from_user.id] = "tv_admin_add_preset_title"
+    
+    await cq.message.edit_text(
+        "➕ **Kanal qo'shish**\n\n"
+        "Kanal nomini yuboring:",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")
+        ]])
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^tv_admin_presets$"))
+async def tv_admin_presets_callback(client: Client, cq: CallbackQuery):
+    """Show all presets."""
+    presets = await get_stream_presets()
+    
+    if not presets:
+        await cq.answer("📋 Kanallar yo'q", show_alert=True)
+        return
+    
+    lines = ["📋 **Kanallar ro'yxati**\n"]
+    buttons = []
+    
+    for preset in presets:
+        category_emoji = {
+            "football": "⚽️",
+            "tv": "📺",
+            "series": "🎬"
+        }.get(preset["category"], "📺")
+        
+        lines.append(f"\n{category_emoji} {preset['title']}")
+        lines.append(f"   URL: {preset['stream_url'][:50]}...")
+        lines.append(f"   Turi: {preset['stream_type']}")
+        
+        buttons.append([
+            InlineKeyboardButton(f"🗑 {preset['title']}", callback_data=f"tv_del_{preset['id']}")
+        ])
+    
+    buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")])
+    
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup(buttons)
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^tv_del_(\d+)$"))
+async def tv_del_preset_callback(client: Client, cq: CallbackQuery):
+    """Delete preset."""
+    preset_id = int(cq.matches[0].group(1))
+    await delete_stream_preset(preset_id)
+    await cq.answer("🗑 Kanal o'chirildi", show_alert=True)
+    await tv_admin_presets_callback(client, cq)
+
+
+@Client.on_message(filters.private & ~filters.bot, group=-10)
+async def tv_admin_input_handler(client: Client, message: Message):
+    """Handle admin input for TV settings."""
+    from config import user_states
+    from pyrogram import ContinuePropagation
+    
+    uid = message.from_user.id
+    state = user_states.get(uid)
+    
+    if state == "tv_admin_set_rtmp":
+        raw = (message.text or "").strip()
+        if "|" in raw:
+            parts = raw.split("|", 1)
+            rtmp_url = parts[0].strip()
+            rtmp_key = parts[1].strip()
+            
+            await set_rtmp_server_url(rtmp_url)
+            await set_rtmp_stream_key(rtmp_key)
+            
+            user_states.pop(uid, None)
+            await message.reply_text(
+                f"✅ RTMP sozlandi!\n\n"
+                f"Server: `{rtmp_url}`\n"
+                f"Key: `***`",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")
+                ]]),
+                parse_mode="Markdown"
+            )
+        else:
+            await message.reply_text(
+                "❌ Noto'g'ri format. `rtmp_url|stream_key` formatida yuboring.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")
+                ]])
+            )
+        await message.stop_propagation()
+        return
+    
+    if state == "tv_admin_add_preset_title":
+        title = (message.text or "").strip()
+        if not title:
+            await message.reply_text("❌ Nom bo'sh bo'lishi mumkin emas.")
+            return
+        
+        user_states[uid] = f"tv_admin_add_preset_category|{title}"
+        await message.reply_text(
+            "Kategoriyani tanlang:\n\n"
+            "⚽️ Futbol\n"
+            "🎬 Kinolar\n"
+            "🧸 Multfilmlar\n"
+            "📺 TV Kanallar",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⚽️ Futbol", callback_data="tv_cat_football")],
+                [InlineKeyboardButton("🎬 Kinolar", callback_data="tv_cat_movies")],
+                [InlineKeyboardButton("🧸 Multfilmlar", callback_data="tv_cat_cartoons")],
+                [InlineKeyboardButton("📺 TV Kanallar", callback_data="tv_cat_tv")],
+                [InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")]
+            ])
+        )
+        await message.stop_propagation()
+        return
+    
+    if isinstance(state, str) and state.startswith("tv_admin_add_preset_category|"):
+        parts = state.split("|", 1)
+        title = parts[1] if len(parts) > 1 else ""
+        user_states[uid] = f"tv_admin_add_preset_url|{title}|{cq.data if hasattr(message, 'data') else ''}"
+        await message.reply_text(
+            "Stream URL manbasini yuboring:\n\n"
+            "Masalan: `https://example.com/stream.m3u8`",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")
+            ]])
+        )
+        await message.stop_propagation()
+        return
+    
+    if isinstance(state, str) and state.startswith("tv_admin_add_preset_url|"):
+        parts = state.split("|", 2)
+        title = parts[1] if len(parts) > 1 else ""
+        category = parts[2] if len(parts) > 2 else "tv"
+        url = (message.text or "").strip()
+        
+        # Handle YouTube URLs
+        if "youtube.com" in url or "youtu.be" in url:
+            await message.reply_text("🔄 YouTube URL aniqlanmoqda...")
+            resolved_url = await resolve_youtube_url(url)
+            if resolved_url:
+                url = resolved_url
+                await message.reply_text("✅ URL aniqlandi!")
+            else:
+                await message.reply_text("❌ URL aniqlab bo'lmadi. Boshqa URL yuboring.")
+                return
+        
+        if not url.startswith("http"):
+            await message.reply_text("❌ Noto'g'ri URL. http:// yoki https:// bilan boshlanadigan URL yuboring.")
+            return
+        
+        # Determine stream type
+        stream_type = "hls" if ".m3u8" in url else "embed"
+        
+        await add_stream_preset(title, category, url, stream_type)
+        user_states.pop(uid, None)
+        
+        await message.reply_text(
+            f"✅ Kanal qo'shildi!\n\n"
+            f"Nom: {title}\n"
+            f"Kategoriya: {category}\n"
+            f"URL: {url}",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")
+            ]])
+        )
+        await message.stop_propagation()
+        return
+    
+    raise ContinuePropagation
+
+
+@Client.on_callback_query(filters.regex("^tv_cat_(football|movies|cartoons|tv)$"))
+async def tv_category_callback(client: Client, cq: CallbackQuery):
+    """Handle category selection."""
+    from config import user_states
+    category = cq.matches[0].group(1)
+    uid = cq.from_user.id
+    state = user_states.get(uid)
+    
+    if isinstance(state, str) and state.startswith("tv_admin_add_preset_category|"):
+        parts = state.split("|", 1)
+        title = parts[1] if len(parts) > 1 else ""
+        user_states[uid] = f"tv_admin_add_preset_url|{title}|{category}"
+        
+        await cq.message.edit_text(
+            "Stream URL manbasini yuboring:\n\n"
+            "Masalan: `https://example.com/stream.m3u8`\n\n"
+            "Yoki video faylni yuboring (forward/upload):",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("❌ Bekor qilish", callback_data="admin_tv")
+            ]])
+        )
+    await cq.answer()
+
+
+@Client.on_message(filters.private & filters.video, group=-10)
+async def tv_admin_video_upload_handler(client: Client, message: Message):
+    """Handle video file upload for TV presets."""
+    from config import user_states
+    from pyrogram import ContinuePropagation
+    
+    uid = message.from_user.id
+    state = user_states.get(uid)
+    
+    if isinstance(state, str) and state.startswith("tv_admin_add_preset_url|"):
+        parts = state.split("|", 2)
+        title = parts[1] if len(parts) > 1 else ""
+        category = parts[2] if len(parts) > 2 else "tv"
+        
+        video = message.video
+        file_id = video.file_id
+        duration = video.duration or 0
+        
+        # Add preset with tg_video type
+        preset_id = await add_stream_preset(
+            title, category, "", "tg_video", file_id, duration
+        )
+        
+        user_states.pop(uid, None)
+        
+        await message.reply_text(
+            f"✅ Video qo'shildi!\n\n"
+            f"Nom: {title}\n"
+            f"Kategoriya: {category}\n"
+            f"Davomiylik: {duration} sekund",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")
+            ]])
+        )
+        await message.stop_propagation()
+        return
+    
+    raise ContinuePropagation
+
+
+@Client.on_message(filters.private & filters.text & filters.regex("^📺 VentoTV$"), group=-1)
+async def ventotv_menu_handler(client: Client, message: Message):
+    """Handle VentoTV menu button."""
+    uid = message.from_user.id
+    
+    try:
+        status = await get_stream_status()
+    except Exception:
+        status = "stopped"
+    
+    text = "📺 **VentoTV - Jonli Streaming**\n\n"
+    
+    if status == "running":
+        text += "🟢 **Jonli efir:** Faol\n\n"
+    else:
+        text += "🔴 **Jonli efir:** O'chiq\n\n"
+    
+    text += (
+        "Kategoriyalar:\n"
+        "⚽️ Futbol\n"
+        "🎬 Kinolar\n"
+        "🧸 Multfilmlar\n"
+        "📺 TV Kanallar\n\n"
+        "Jonli efirni kuzatish uchun yangiliklar kanaliga obuna bo'ling."
+    )
+    
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")],
+    ])
+    
+    await message.reply_text(text, reply_markup=keyboard, parse_mode="Markdown")
+    await message.stop_propagation()

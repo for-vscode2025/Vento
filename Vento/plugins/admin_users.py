@@ -12,7 +12,10 @@ from database import (
 )
 import os
 import time
+import logging
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 USERS_PER_PAGE = 10
 MEMBERS_PER_PAGE = 30
@@ -84,6 +87,56 @@ async def _build_profile_text(profile: dict) -> str:
     if expiry > 0:
         lines.append(f"📆 Obuna muddati: {_fmt_ts(expiry)}")
 
+    try:
+        import database as _db
+        vc = await _db.get_vencoin_profile(uid)
+        priv = await _db.get_privacy_settings(uid)
+        bday = await _db.get_user_birthday(uid)
+        streak_day = ((vc["streak_days"] - 1) % 7) + 1 if vc["streak_days"] > 0 else 0
+        age_str = ""
+        if bday and bday.get("birthday"):
+            try:
+                by = int(str(bday["birthday"]).split(".")[-1])
+                if len(str(by)) == 4:
+                    age_str = f" ({datetime.now().year - by} yosh)"
+            except Exception:
+                pass
+        bday_str = f"{bday['birthday']}{age_str}" if bday else "—"
+        lines += [
+            "\n🪙 **VenCoin & Faollik:**",
+            f"💰 Balans: **{_db.fmt_vc(vc['vencoin'])}** 🪙 | 🔥 Streak: {streak_day}-kun | ❄️ Freeze: {vc['streak_freezes']}",
+            f"🎂 Tug'ilgan kun: `{bday_str}`{' 🔒' if bday and bday.get('locked') else ''}",
+            f"🔒 Maxfiylik: 🎁{'✅' if priv['allow_gifts'] else '❌'} 🎉{'✅' if priv['notify_holidays'] else '❌'} 🎂{'✅' if priv['public_birthday'] else '❌'}",
+        ]
+    except Exception:
+        pass
+
+    # NoAds status
+    try:
+        from database import get_noads_status
+        noads = await get_noads_status(uid)
+        if noads.get("active"):
+            noads_status = f"✅ Faol ({noads.get('remaining_days', 0)} kun qoldi)"
+        elif noads.get("paused"):
+            noads_status = f"⏸ Pauza ({noads.get('remaining_days', 0)} kun qoldi)"
+        elif noads.get("remaining_seconds", 0) > 0:
+            noads_status = f"⏸ Pauza ({noads.get('remaining_days', 0)} kun qoldi)"
+        else:
+            noads_status = "❌ Yo'q"
+        tamper_count = noads.get("tamper_count", 0)
+        tamper_total = noads.get("tamper_total_seconds", 0)
+        avg_interval = "—"
+        if tamper_count > 1 and tamper_total > 0:
+            avg_interval = f"{tamper_total // tamper_count} soniya"
+        lines += [
+            "\n🚫 **NoAds holati:**",
+            f"  📊 Status: {noads_status}",
+            f"  🔧 Tamper: {tamper_count} marta",
+            f"  ⏱ O'rtacha interval: {avg_interval}",
+        ]
+    except Exception:
+        pass
+
     if profile["groups"]:
         lines.append("\n📁 **Bazalar ro'yxati:**")
         for g in profile["groups"][:5]:
@@ -125,7 +178,18 @@ def _profile_keyboard(uid: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton("📜 Oxirgi amallar", callback_data=f"adm_acts_{uid}"),
         ],
         [
-            InlineKeyboardButton("🔄 Yangilash", callback_data=f"adm_user_{uid}"),
+            InlineKeyboardButton("➕ VenCoin", callback_data=f"adm_vc_add_{uid}"),
+            InlineKeyboardButton("➖ VenCoin", callback_data=f"adm_vc_sub_{uid}"),
+        ],
+        [
+            InlineKeyboardButton("� NoAds +7 kun", callback_data=f"adm_noads_add_{uid}_7"),
+            InlineKeyboardButton("🚫 NoAds +30 kun", callback_data=f"adm_noads_add_{uid}_30"),
+        ],
+        [
+            InlineKeyboardButton("🚫 NoAds o'chirish", callback_data=f"adm_noads_remove_{uid}"),
+        ],
+        [
+            InlineKeyboardButton("� Yangilash", callback_data=f"adm_user_{uid}"),
             InlineKeyboardButton("🔙 Foydalanuvchilar", callback_data="adm_users_0"),
         ],
     ])
@@ -847,3 +911,117 @@ async def admin_acts_list_callback(client: Client, cq: CallbackQuery):
 
     await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(kb))
     await cq.answer()
+
+# ===================== Admin VenCoin adjust =====================
+
+@Client.on_callback_query(filters.regex(r"^adm_vc_(add|sub)_(\d+)$") & is_admin_cb)
+async def admin_vc_adjust_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    sign, target = cq.matches[0].group(1), int(cq.matches[0].group(2))
+    user_states[cq.from_user.id] = f"adm_vc_amt|{target}|{sign}"
+    await cq.message.reply_text(
+        f"🪙 User `{target}` uchun VenCoin miqdorini yuboring (musbat butun son):"
+    )
+    await cq.answer()
+
+
+@Client.on_message(filters.private & filters.text & is_admin_msg, group=-3)
+async def admin_vc_amount_handler(client: Client, message: Message):
+    uid = message.from_user.id
+    state = user_states.get(uid, "")
+    if not isinstance(state, str) or not state.startswith("adm_vc_amt|"):
+        raise ContinuePropagation
+    try:
+        _, target_s, sign = state.split("|")
+        target = int(target_s)
+    except (ValueError, IndexError):
+        user_states.pop(uid, None)
+        raise ContinuePropagation
+    text = (message.text or "").strip()
+    if not text.isdigit() or int(text) <= 0:
+        await message.reply_text("❌ Musbat butun son yuboring:")
+        return
+    amount = int(text)
+    import database as _db
+    if sign == "add":
+        await _db.add_vencoin(target, amount)
+        result = f"✅ **+{amount}** VenCoin qo'shildi."
+    else:
+        res = await _db.spend_vencoin(target, amount)
+        if res is None:
+            user_states.pop(uid, None)
+            await message.reply_text("❌ Foydalanuvchi balansi yetarli emas!")
+            return
+        result = f"✅ **-{amount}** VenCoin ayirildi."
+    user_states.pop(uid, None)
+    bal = await _db.get_vencoin_profile(target)
+    await message.reply_text(f"{result}\n\nUser `{target}` balansi: **{_db.fmt_vc(bal['vencoin'])}** 🪙")
+    try:
+        from utils.log_group import send_admin_log
+        await send_admin_log(
+            client, "system",
+            f"⚖️ Admin `{uid}` User `{target}` balansini o'zgartirdi: {result}"
+        )
+    except Exception:
+        pass
+
+
+# ===================== Admin NoAds management =====================
+
+@Client.on_callback_query(filters.regex(r"^adm_noads_add_(\d+)_(\d+)$") & is_admin_cb)
+async def admin_noads_add_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    target_id = int(cq.matches[0].group(1))
+    days = int(cq.matches[0].group(2))
+    from database import grant_noads, get_noads_status
+    until = await grant_noads(target_id, days)
+    status = await get_noads_status(target_id)
+    await cq.answer(f"✅ NoAds +{days} kun berildi!", show_alert=True)
+    try:
+        await client.send_message(
+            target_id,
+            f"🚫 **NoAds faollashtirildi!**\n\n"
+            f"Admin tomonidan **{days} kun** NoAds berildi.\n"
+            f"Qolgan vaqt: {status.get('remaining_days', 0)} kun",
+        )
+    except Exception:
+        pass
+    profile = await get_user_full_profile(target_id)
+    await cq.message.edit_text(
+        await _build_profile_text(profile),
+        reply_markup=_profile_keyboard(target_id)
+    )
+
+
+@Client.on_callback_query(filters.regex(r"^adm_noads_remove_(\d+)$") & is_admin_cb)
+async def admin_noads_remove_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_users(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    target_id = int(cq.matches[0].group(1))
+    # Clear NoAds state
+    try:
+        from database import get_db_connection, _ensure_noads_columns
+        await _ensure_noads_columns()
+        async with get_db_connection() as db:
+            await db.execute(
+                "UPDATE users SET noads_remaining_seconds = 0, noads_active_since = 0, noads_until = 0 WHERE user_id = ?",
+                (target_id,)
+            )
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"admin_noads_remove({target_id}): {e}")
+    await cq.answer("✅ NoAds o'chirildi!", show_alert=True)
+    try:
+        await client.send_message(target_id, "🚫 NoAds obunangiz admin tomonidan o'chirildi.")
+    except Exception:
+        pass
+    profile = await get_user_full_profile(target_id)
+    await cq.message.edit_text(
+        await _build_profile_text(profile),
+        reply_markup=_profile_keyboard(target_id)
+    )

@@ -423,7 +423,7 @@ active_scraper_processes = {}
 MAX_CONCURRENT_SCRAPERS = 5
 MAX_SCRAPER_PER_USER = 2
 
-@Client.on_message(filters.private & filters.text)
+@Client.on_message(filters.private & filters.text & ~filters.bot)
 async def scraper_link_handler(client: Client, message: Message):
     user_id = message.from_user.id
     state = user_states.get(user_id)
@@ -456,7 +456,7 @@ async def scraper_link_handler(client: Client, message: Message):
             await message.reply_text(
                 f"{e}",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔗 Akkauntni qayta ulash", callback_data="account_link")],
+                    [InlineKeyboardButton("🔗 Akkauntni qayta ulash", callback_data="do_link_account")],
                     [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")]
                 ])
             )
@@ -617,7 +617,7 @@ async def scrape_msg_callback(client: Client, callback_query: CallbackQuery):
         ])
     )
 
-@Client.on_message(filters.private & filters.text)
+@Client.on_message(filters.private & filters.text & ~filters.bot)
 async def scrape_msg_count_handler(client: Client, message: Message):
     user_id = message.from_user.id
     state = user_states.get(user_id, "")
@@ -961,7 +961,7 @@ async def scrape_girl_callback(client: Client, callback_query: CallbackQuery):
         await msg.edit_text(f"❌ {friendly_scrape_error(e)}")
 
 
-@Client.on_message(filters.command("add_to_baza"))
+@Client.on_message(filters.command("add_to_baza") & filters.private & ~filters.bot)
 async def add_to_baza_handler(client: Client, message: Message):
     from feature_flags import gate_feature
     if not await gate_feature(message, "scraper"):
@@ -994,7 +994,7 @@ async def add_to_baza_handler(client: Client, message: Message):
         await msg.edit_text("❌ Sessiya xatosi. Iltimos, akkauntingizni qayta ulang.")
 
 
-@Client.on_message(filters.private & filters.contact, group=-10)
+@Client.on_message(filters.private & filters.contact & ~filters.bot, group=-10)
 async def add_contact_to_baza_handler(client: Client, message: Message):
     from config import user_states
     from login_system import LoginState

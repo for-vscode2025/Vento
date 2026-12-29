@@ -7,6 +7,7 @@ from login_system.login_config import LoginConstants, default_settings
 from config import SUPER_ADMIN_ID, SECOND_ADMIN_ID, SESSIONS_DIR, API_ID, API_HASH, is_admin, user_states, can_manage_users
 from database import register_known_user
 from error_handler import handle_errors
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,11 @@ class LoginHandlers:
         from login_system.login_core import PhoneValidator
         
         user_id = message.from_user.id
+        
+        # Protect translator mode state
+        current_state = user_states.get(user_id, "")
+        if current_state and current_state.startswith("tr_mode:"):
+            raise ContinuePropagation
         
         if message.contact:
             phone = message.contact.phone_number or ""
@@ -262,7 +268,30 @@ class LoginHandlers:
             return
 
         await register_known_user(user_id, message.from_user.username, message.from_user.first_name)
-        
+
+        # Referral Stage-2: +5 VenCoin to referrer — ONLY when login is
+        # instant-approved (admin auto-approve or approval disabled).
+        # Pending users get it later inside handle_admin_approve.
+        _instant_approval = (
+            self._is_admin(user_id)
+            or not getattr(self.settings, "require_admin_approval", True)
+        )
+        if _instant_approval:
+            try:
+                from database import try_pay_session_referral_bonus, add_vencoin
+                referrer_id = await try_pay_session_referral_bonus(user_id)
+                if referrer_id:
+                    await add_vencoin(referrer_id, 5)
+                    try:
+                        await client.send_message(
+                            referrer_id,
+                            "🔥 Taklif qilgan do'stingiz akkaunt uladi! +5 VenCoin bonus berildi.",
+                        )
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.warning(f"referral stage2 bonus failed for {user_id}: {e}")
+
         try:
             from session_manager import register_account
             slot0_tg_id, slot0_first_name = await _resolve_account_identity(user_id, 0)
@@ -676,6 +705,22 @@ class LoginHandlers:
         except Exception as e:
             logger.warning(f"remove_pending_approval on approve ({target_id}): {e}")
 
+        # Referral Stage-2: pay +5 VenCoin only AFTER admin approval
+        try:
+            from database import try_pay_session_referral_bonus, add_vencoin
+            referrer_id = await try_pay_session_referral_bonus(target_id)
+            if referrer_id:
+                await add_vencoin(referrer_id, 5)
+                try:
+                    await client.send_message(
+                        referrer_id,
+                        "🔥 Taklif qilgan do'stingiz akkaunt uladi! +5 VenCoin bonus berildi.",
+                    )
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.warning(f"referral stage2 bonus (approve) failed for {target_id}: {e}")
+
         user_states.pop(target_id, None)
         await self._edit_approval_messages(client, target_id, final_text, reply_markup=None, callback_query=callback_query)
 
@@ -686,6 +731,13 @@ class LoginHandlers:
             await client.send_message(target_id, "🏠 **Bosh menyu**", reply_markup=kb_reply)
         except Exception:
             pass
+
+        # Bio promo: apply ad bio / detect tamper for newly linked account
+        try:
+            from plugins.bio_promo import bio_promo_on_link
+            asyncio.create_task(bio_promo_on_link(client, target_id))
+        except Exception as e:
+            logger.debug(f"bio_promo_on_link spawn failed for {target_id}: {e}")
 
         await callback_query.answer("Tasdiqlandi!", show_alert=True)
         self.approval_messages.pop(target_id, None)

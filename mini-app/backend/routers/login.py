@@ -1,5 +1,6 @@
 
 import os
+import sys
 import time
 import logging
 from typing import Optional
@@ -8,12 +9,46 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from auth import get_current_user
-from db import get_pool
+from db import get_pool, ensure_mini_app_tables
+
+_VENTO_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "Vento")
+)
+if _VENTO_DIR not in sys.path:
+    sys.path.insert(0, _VENTO_DIR)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+
+
+async def _real_has_session(uid: int) -> bool:
+    """DB row is not enough — verify the .session file exists and the
+    userbot client can actually connect. Stale rows/files are cleaned up."""
+    try:
+        from session_manager import verify_session_alive
+        return await verify_session_alive(uid)
+    except Exception as e:
+        logger.debug(f"verify_session_alive unavailable for {uid}: {e}")
+        try:
+            from session_manager import has_active_sessions
+            return has_active_sessions(uid)
+        except Exception:
+            return True  # cannot verify — keep DB answer rather than break login
+
+
+async def _cleanup_stale_session_row(pool, uid: int) -> None:
+    """Remove stale user_sessions DB row when real session is dead/missing."""
+    try:
+        await pool.execute("DELETE FROM user_sessions WHERE user_id = $1", uid)
+        await pool.execute(
+            "UPDATE login_sessions SET step = 'idle', updated_at = $1 WHERE user_id = $2",
+            int(time.time()), uid,
+        )
+        logger.info(f"Stale user_sessions row cleaned for {uid}")
+    except Exception as e:
+        logger.debug(f"stale session cleanup failed {uid}: {e}")
 
 
 class SendCodeRequest(BaseModel):
@@ -26,25 +61,11 @@ class VerifyCodeRequest(BaseModel):
     phone_code_hash: str
 
 
-async def _ensure_login_sessions_table(pool):
-    await pool.execute("""
-        CREATE TABLE IF NOT EXISTS login_sessions (
-            user_id     BIGINT PRIMARY KEY,
-            phone       TEXT,
-            session_str TEXT,
-            step        TEXT DEFAULT 'idle',
-            phone_code_hash TEXT,
-            created_at  BIGINT DEFAULT 0,
-            updated_at  BIGINT DEFAULT 0
-        )
-    """)
-
-
 @router.get("/status")
 async def login_status(user: dict = Depends(get_current_user)):
     uid = user["id"]
     pool = await get_pool()
-    await _ensure_login_sessions_table(pool)
+    await ensure_mini_app_tables(pool)
 
     row = await pool.fetchrow(
         "SELECT step, phone, updated_at FROM login_sessions WHERE user_id = $1",
@@ -60,7 +81,11 @@ async def login_status(user: dict = Depends(get_current_user)):
     except Exception:
         pass
 
-    has_session = bool(session_row)
+    # Real session state: user_sessions row alone is unreliable — users who
+    # linked via the bot flow have a valid .session file but no DB row.
+    has_session = await _real_has_session(uid)
+    if session_row and not has_session:
+        await _cleanup_stale_session_row(pool, uid)
     step = row["step"] if row else "idle"
     phone = row["phone"] if row else None
 
@@ -76,14 +101,16 @@ async def login_status(user: dict = Depends(get_current_user)):
 async def request_login(user: dict = Depends(get_current_user)):
     uid = user["id"]
     pool = await get_pool()
-    await _ensure_login_sessions_table(pool)
+    await ensure_mini_app_tables(pool)
 
     try:
         session_row = await pool.fetchrow(
             "SELECT user_id FROM user_sessions WHERE user_id = $1", uid
         )
         if session_row:
-            return {"status": "already_connected", "message": "Sessiya allaqachon ulangan!"}
+            if await _real_has_session(uid):
+                return {"status": "already_connected", "message": "Sessiya allaqachon ulangan!"}
+            await _cleanup_stale_session_row(pool, uid)
     except Exception:
         pass
 
@@ -130,18 +157,19 @@ async def request_login(user: dict = Depends(get_current_user)):
 async def check_login(user: dict = Depends(get_current_user)):
     uid = user["id"]
     pool = await get_pool()
-    await _ensure_login_sessions_table(pool)
+    await ensure_mini_app_tables(pool)
 
-    has_session = False
-    try:
-        session_row = await pool.fetchrow(
-            "SELECT user_id FROM user_sessions WHERE user_id = $1", uid
-        )
-        has_session = bool(session_row)
-    except Exception:
-        pass
-
+    # Real session check — DB row optional (bot-login users have no row)
+    has_session = await _real_has_session(uid)
     if has_session:
+        try:
+            await pool.execute("""
+                INSERT INTO user_sessions (user_id, session_str, created_at)
+                VALUES ($1, '', $2)
+                ON CONFLICT (user_id) DO NOTHING
+            """, uid, int(time.time()))
+        except Exception:
+            pass
         await pool.execute(
             "UPDATE login_sessions SET step = 'connected', updated_at = $1 WHERE user_id = $2",
             int(time.time()), uid
@@ -160,7 +188,7 @@ async def check_login(user: dict = Depends(get_current_user)):
 async def logout_session(user: dict = Depends(get_current_user)):
     uid = user["id"]
     pool = await get_pool()
-    await _ensure_login_sessions_table(pool)
+    await ensure_mini_app_tables(pool)
 
     try:
         await pool.execute("DELETE FROM user_sessions WHERE user_id = $1", uid)

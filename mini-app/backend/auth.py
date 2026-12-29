@@ -7,7 +7,9 @@ import os
 from typing import Optional
 from fastapi import HTTPException, Header
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+def _bot_token() -> str:
+    # Read dynamically — Vento/.env is the source of truth (loaded by main.py)
+    return os.getenv("BOT_TOKEN", "")
 
 
 def validate_telegram_init_data(init_data: str) -> dict:
@@ -36,7 +38,10 @@ def validate_telegram_init_data(init_data: str) -> dict:
         f"{k}={v}" for k, v in sorted(parsed.items())
     )
 
-    secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+    bot_token = _bot_token()
+    if not bot_token:
+        raise HTTPException(status_code=500, detail="BOT_TOKEN sozlanmagan")
+    secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
     computed_hash = hmac.new(secret_key, data_check_string.encode(), hashlib.sha256).hexdigest()
 
     if not hmac.compare_digest(computed_hash, received_hash):

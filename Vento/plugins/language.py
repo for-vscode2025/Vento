@@ -104,7 +104,7 @@ async def confirm_language_callback(client: Client, callback_query):
         keyboard = None
         if is_admin(user_id):
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton(get_text("admin_panel", lang_code), callback_data="admin_panel")]
+                [InlineKeyboardButton(get_text("admin_panel", lang_code), callback_data="menu_admin")]
             ])
 
         sent_msg = await callback_query.message.reply_text(

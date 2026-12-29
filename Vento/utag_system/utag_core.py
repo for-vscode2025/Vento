@@ -2,6 +2,7 @@ import asyncio
 import random
 import time
 import logging
+import html
 from typing import Dict, List, Optional, Any
 from utag_system.action_engine import ActionEngine
 from utag_system.utag_helpers import (
@@ -13,10 +14,27 @@ from utag_system.utag_helpers import (
 )
 from pyrogram import Client
 from pyrogram.errors import FloodWait, ChatWriteForbidden, UserBannedInChannel
+from pyrogram.enums import ParseMode
 
 from utag_system.utag_config import UtagSettings, UtagConstants, DEFAULT_TAG_MESSAGES
 
 logger = logging.getLogger(__name__)
+
+# Per-account concurrency limit: each user session gets its own semaphore
+# so one rate-limited account never blocks others.
+UTAG_ACCOUNT_CONCURRENCY = 12
+
+
+def _maybe_invalidate_dead_session(user_id: int, exc, ctx: str = "utag_core") -> None:
+    """Fire-and-forget dead-session cleanup when a send fails with auth/session errors."""
+    try:
+        from session_manager import is_dead_session_error, invalidate_dead_session
+        if is_dead_session_error(exc):
+            asyncio.create_task(
+                invalidate_dead_session(user_id, reason=f"{ctx}:{type(exc).__name__}")
+            )
+    except Exception:
+        pass
 
 
 class UtagError(Exception):
@@ -436,6 +454,14 @@ class UtagService:
         self._lock = asyncio.Lock()
         self._initialized = False
         self.user_commands: Dict[int, Dict[str, str]] = {}
+        self._account_semaphores: Dict[int, asyncio.Semaphore] = {}
+
+    def _get_account_semaphore(self, user_id: int) -> asyncio.Semaphore:
+        sem = self._account_semaphores.get(user_id)
+        if sem is None:
+            sem = asyncio.Semaphore(UTAG_ACCOUNT_CONCURRENCY)
+            self._account_semaphores[user_id] = sem
+        return sem
     
     async def initialize(self):
         if not self._initialized:
@@ -541,39 +567,105 @@ class UtagService:
     async def get_user_timers(self, user_id: int) -> List[TimerTask]:
         return await self.timer_manager.get_user_timers(user_id)
     
-    async def process_due_timers(self, client: Client) -> List[tuple[TimerTask, bool]]:
+    async def process_due_timers(self, bot_client: Client) -> List[tuple[TimerTask, bool]]:
         due_timers = await self.timer_manager.get_due_timers()
         results = []
-        
+
         for timer in due_timers:
             try:
-                message = timer.message or self.message_selector.get_random_message()
+                # Get userbot client for the timer owner
+                from session_manager import get_user_client
+                user_client = await get_user_client(timer.user_id)
 
-                # Detect custom emojis and HTML entities for Premium emoji support
-                has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
-                has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
-                parse_mode = "html" if (has_custom_emoji or has_html_entities) else None
+                if user_client is None:
+                    logger.warning(f"[UTAG_TIMER] No userbot client for user {timer.user_id}, skipping timer")
+                    results.append((timer, False))
+                    continue
 
-                await client.send_message(timer.chat_id, message, parse_mode=parse_mode)
-                await self.timer_manager.mark_timer_sent(timer)
-                results.append((timer, True))
+                # Register owner in ACTIVE_UTAG_OWNERS to prevent refresh from disconnecting
+                from plugins.utag import ACTIVE_UTAG_OWNERS
+                ACTIVE_UTAG_OWNERS.add(timer.user_id)
 
-            except FloodWait as e:
-                await asyncio.sleep(e.value + 1)
                 try:
-                    message = timer.message or self.message_selector.get_random_message()
-                    has_custom_emoji = "<tg-emoji" in message or "tg://emoji" in message
-                    has_html_entities = any(tag in message for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
-                    parse_mode = "html" if (has_custom_emoji or has_html_entities) else None
+                    # Ensure peer is resolved
+                    from plugins.utag import ensure_peer_resolved
+                    chat_id = timer.chat_id
+                    if not await ensure_peer_resolved(user_client, chat_id):
+                        logger.error(f"[UTAG_TIMER] Failed to resolve peer for chat {chat_id}")
+                        results.append((timer, False))
+                        continue
 
-                    await client.send_message(timer.chat_id, message, parse_mode=parse_mode)
+                    # Check userbot's role and fetch members
+                    from pyrogram.enums import ChatMemberStatus
+                    try:
+                        my_member = await user_client.get_chat_member(chat_id, "me")
+                        is_admin = my_member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER)
+                    except Exception as e:
+                        logger.error(f"[UTAG_TIMER] Failed to check membership: {e}")
+                        results.append((timer, False))
+                        continue
+
+                    # Fetch members based on role
+                    members = []
+                    if is_admin:
+                        # Admins get all non-bot members
+                        async for member in user_client.get_chat_members(chat_id):
+                            u = member.user
+                            if not u or u.is_bot or not u.first_name:
+                                continue
+                            members.append({"id": u.id, "first_name": u.first_name, "username": u.username})
+                    else:
+                        # Regular members get only admins
+                        async for member in user_client.get_chat_members(chat_id, filter=ChatMembersFilter.ADMINISTRATORS):
+                            u = member.user
+                            if not u or u.is_bot or not u.first_name:
+                                continue
+                            members.append({"id": u.id, "first_name": u.first_name, "username": u.username})
+
+                    logger.info(f"[UTAG_TIMER] Found {len(members)} members for chat {chat_id}, starting tagging")
+
+                    # Tag all members with the timer message
+                    message = timer.message or self.message_selector.get_random_message()
+                    success_count = 0
+
+                    for member in members:
+                        try:
+                            if member.get("username"):
+                                mention = f"@{member['username']}"
+                            else:
+                                mention = f'<a href="tg://user?id={member["id"]}">{html.escape(member["first_name"])}</a>'
+
+                            # Send with HTML parse mode
+                            await user_client.send_message(
+                                chat_id,
+                                f"{mention} {message}",
+                                parse_mode=ParseMode.HTML
+                            )
+                            success_count += 1
+                            await asyncio.sleep(0.5)  # Rate limiting
+                        except Exception as e:
+                            logger.error(f"[UTAG_TIMER] Failed to tag member {member['id']}: {e}")
+                            continue
+
+                    logger.info(f"[UTAG_TIMER] Tagged {success_count}/{len(members)} members for chat {chat_id}")
                     await self.timer_manager.mark_timer_sent(timer)
                     results.append((timer, True))
-                except:
+
+                except FloodWait as e:
+                    logger.warning(f"[UTAG_TIMER] FloodWait {e.value}s for chat {timer.chat_id}")
+                    await asyncio.sleep(e.value + 1)
                     results.append((timer, False))
-            except Exception:
+                except Exception as e:
+                    logger.error(f"[UTAG_TIMER] Error processing timer for chat {timer.chat_id}: {e}")
+                    results.append((timer, False))
+                finally:
+                    # Remove from ACTIVE_UTAG_OWNERS after processing
+                    ACTIVE_UTAG_OWNERS.discard(timer.user_id)
+
+            except Exception as e:
+                logger.error(f"[UTAG_TIMER] Error getting userbot client for user {timer.user_id}: {e}")
                 results.append((timer, False))
-        
+
         return results
 
     async def get_active_tagging_count(self, user_id: int) -> int:
@@ -691,6 +783,8 @@ class UtagService:
     ):
         """Process a single tag message (used in Standard mode)."""
         from queue_manager import update_task_progress
+
+        sem = self._get_account_semaphore(user_id)
         
         # Select message text
         if use_random_messages:
@@ -714,23 +808,24 @@ class UtagService:
         use_html_parse = has_custom_emoji or has_html_entities
 
         try:
-            if use_html_parse:
-                sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-            else:
-                sent_msg = await user_client.send_message(chat_id, message_text)
-            
+            async with sem:
+                if use_html_parse:
+                    sent_msg = await user_client.send_message(chat_id, message_text, parse_mode=ParseMode.HTML)
+                else:
+                    sent_msg = await user_client.send_message(chat_id, message_text)
+
             async with self._lock:
                 if process_key in self.active_tasks:
                     self.active_tasks[process_key]["tagged"] += 1
                     self.active_tasks[process_key]["consecutive_failures"] = 0
                     self.active_tasks[process_key]["last_message_id"] = sent_msg.id
-                    
+
                     progress_pct = int((self.active_tasks[process_key]["tagged"] / total_members) * 100)
                     if progress_throttler.should_update():
                         await update_task_progress(user_id, progress_pct)
-            
+
             logger.debug(f"[SINGLE TAG] Sent to {username}: msg_id={sent_msg.id}")
-            
+
         except FloodWait as e:
             logger.warning(f"[SINGLE TAG] FloodWait {e.value}s for {username}")
             await asyncio.sleep(e.value + 3)
@@ -740,10 +835,11 @@ class UtagService:
                 has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
                 use_html_parse = has_custom_emoji or has_html_entities
 
-                if use_html_parse:
-                    sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-                else:
-                    sent_msg = await user_client.send_message(chat_id, message_text)
+                async with sem:
+                    if use_html_parse:
+                        sent_msg = await user_client.send_message(chat_id, message_text, parse_mode=ParseMode.HTML)
+                    else:
+                        sent_msg = await user_client.send_message(chat_id, message_text)
                 
                 async with self._lock:
                     if process_key in self.active_tasks:
@@ -763,6 +859,7 @@ class UtagService:
         
         except Exception as e:
             logger.error(f"[SINGLE TAG] Exception for {username}: {e}")
+            _maybe_invalidate_dead_session(user_id, e, "single_tag")
             async with self._lock:
                 if process_key in self.active_tasks:
                     self.active_tasks[process_key]["failed"] += 1
@@ -785,7 +882,9 @@ class UtagService:
         user_id: int
     ):
         """Process a batch of tags in parallel using asyncio.gather (SuperTag mode)."""
-        
+
+        sem = self._get_account_semaphore(user_id)
+
         async def send_tag(username: str):
             """Coroutine to send a single tag within the batch."""
             if stop_flag[0]:
@@ -811,19 +910,20 @@ class UtagService:
             use_html_parse = has_custom_emoji or has_html_entities
 
             try:
-                if use_html_parse:
-                    sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-                else:
-                    sent_msg = await user_client.send_message(chat_id, message_text)
-                
+                async with sem:
+                    if use_html_parse:
+                        sent_msg = await user_client.send_message(chat_id, message_text, parse_mode=ParseMode.HTML)
+                    else:
+                        sent_msg = await user_client.send_message(chat_id, message_text)
+
                 async with self._lock:
                     if process_key in self.active_tasks:
                         self.active_tasks[process_key]["tagged"] += 1
                         self.active_tasks[process_key]["consecutive_failures"] = 0
-                
+
                 logger.debug(f"[SUPERTAG] Sent to {username}: msg_id={sent_msg.id}")
                 return True
-            
+
             except FloodWait as e:
                 logger.warning(f"[SUPERTAG] FloodWait {e.value}s for {username}")
                 await asyncio.sleep(e.value + 1)
@@ -833,10 +933,11 @@ class UtagService:
                     has_html_entities = any(tag in message_text for tag in ["<b>", "<i>", "<u>", "<s>", "<code>", "<pre>", "<a href="])
                     use_html_parse = has_custom_emoji or has_html_entities
 
-                    if use_html_parse:
-                        sent_msg = await user_client.send_message(chat_id, message_text, parse_mode="html")
-                    else:
-                        sent_msg = await user_client.send_message(chat_id, message_text)
+                    async with sem:
+                        if use_html_parse:
+                            sent_msg = await user_client.send_message(chat_id, message_text, parse_mode=ParseMode.HTML)
+                        else:
+                            sent_msg = await user_client.send_message(chat_id, message_text)
                     
                     async with self._lock:
                         if process_key in self.active_tasks:
@@ -861,6 +962,7 @@ class UtagService:
             
             except Exception as e:
                 logger.error(f"[SUPERTAG] Exception for {username}: {e}")
+                _maybe_invalidate_dead_session(user_id, e, "supertag")
                 async with self._lock:
                     if process_key in self.active_tasks:
                         self.active_tasks[process_key]["failed"] += 1
@@ -874,6 +976,27 @@ class UtagService:
         except Exception as e:
             logger.error(f"[SUPERTAG] Batch processing error: {e}")
     
+    async def _record_utag_activity(self, user_client: Client, user_id: int, tagged_count: int):
+        """Daily utag activity counter; awards +2 VenCoin at 1000 tags/day."""
+        try:
+            from datetime import datetime, timezone, timedelta
+            import database as _db
+            today = datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d")
+            total, rewarded = await _db.increment_daily_utag(user_id, today)
+            if total >= 1000 and not rewarded:
+                await _db.mark_utag_rewarded(user_id)
+                await _db.add_vencoin(user_id, 2)
+                try:
+                    await user_client.send_message(
+                        user_id,
+                        "🪙 **Faollik bonusi!**\n\nBugun 1000+ ta userga utag qildingiz!\n🎁 +2 VenCoin"
+                    )
+                except Exception:
+                    pass
+                logger.info(f"[UTAG] Daily reward +2 VenCoin for user {user_id} ({total} tags)")
+        except Exception as e:
+            logger.debug(f"[UTAG] Activity reward tracking failed: {e}")
+
     async def _run_tagging_process(
         self,
         user_id: int,
@@ -1083,6 +1206,7 @@ class UtagService:
                 
                 # Move to next batch
                 current_index += len(batch)
+                await self._record_utag_activity(user_client, user_id, len(batch))
                 
                 # Apply batch cooldown for SuperTag mode
                 if is_supertag:

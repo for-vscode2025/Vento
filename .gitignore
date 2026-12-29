@@ -1,45 +1,59 @@
 # Other local projects (not part of this bot)
 _other/
 Vento_backup_*/
+Pulse API Bot/
 
 # Environment files and credentials
 .env
+.env.*
 *.env
-.env.production
-.env.local
-.env.development
+!.env.example
 config.json
+*.pem
+*.key
+*.crt
 
 # Sessions and database
 sessions/
+**/sessions/
 data/
+**/data/
 *.session
-*.session-journal
-*.session-shm
-*.session-wal
+*.session-*
 *.session.bak
 *.db
-*.db-shm
-*.db-wal
+*.db-*
+*.sqlite
+*.sqlite-*
 database_export.sql
 
-# Logs and temp
+# Logs, temp and local analysis artifacts
 *.log
 *.bak
 *_out.txt
+_*.txt
+_*.json
+_vendor_*.zip
 
 # Python
 __pycache__/
+**/__pycache__/
 *.py[cod]
+*.pyo
 .pytest_cache/
 venv/
 .venv/
+**/.venv/
 env/
+*.egg-info/
+build/
+dist/
+.eggs/
+*.egg
 
 # Node
 node_modules/
-dist/
-build/
+**/node_modules/
 .svelte-kit/
 .next/
 out/
@@ -52,3 +66,6 @@ out/
 Thumbs.db
 *.swp
 *.swo
+
+# Railway
+.railway/

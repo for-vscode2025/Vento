@@ -16,6 +16,29 @@ from massdm_system.massdm_config import MassDMSettings, MassDMConstants, SPAMBOT
 
 logger = logging.getLogger(__name__)
 
+# Per-account send concurrency: each user session gets its own semaphore
+# so one FloodWait-limited account never slows down other users.
+MASSDM_ACCOUNT_CONCURRENCY = 12
+MASSDM_SEND_CHUNK = 24
+MAX_COMPLETED_TASKS = 200
+
+
+def _maybe_invalidate_dead_session(client: Client, exc, ctx: str = "massdm") -> None:
+    """Fire-and-forget dead-session cleanup on auth/session send failures."""
+    try:
+        from session_manager import (
+            is_dead_session_error, invalidate_dead_session, _session_owner_from_client,
+        )
+        if not is_dead_session_error(exc):
+            return
+        owner_id = _session_owner_from_client(client)
+        if owner_id:
+            asyncio.create_task(
+                invalidate_dead_session(owner_id, reason=f"{ctx}:{type(exc).__name__}")
+            )
+    except Exception:
+        pass
+
 
 class MassDMError(Exception):
     pass
@@ -206,12 +229,14 @@ class MessageSender:
                 error_type = type(e).__name__
                 error_detail = f"{error_type}: {str(e)}"
                 logger.error(f"[MassDM MessageSender] Retry failed: {error_detail}")
+                _maybe_invalidate_dead_session(client, e, "massdm_retry")
                 return False, self.error_classifier.classify(e), None
 
         except Exception as e:
             error_type = type(e).__name__
             error_detail = f"{error_type}: {str(e)}"
             logger.error(f"[MassDM MessageSender] Send failed: {error_detail}")
+            _maybe_invalidate_dead_session(client, e, "massdm_send")
             return False, self.error_classifier.classify(e), None
     
     async def check_spambot_milestone(self, client: Client) -> str:
@@ -305,6 +330,25 @@ class MassDMService:
         self.auto_stopped_tasks: Dict[str, Dict[str, Any]] = {}
         self.completed_tasks: Dict[int, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
+        self._account_semaphores: Dict[int, asyncio.Semaphore] = {}
+
+    def _get_account_semaphore(self, user_id: int) -> asyncio.Semaphore:
+        sem = self._account_semaphores.get(user_id)
+        if sem is None:
+            sem = asyncio.Semaphore(MASSDM_ACCOUNT_CONCURRENCY)
+            self._account_semaphores[user_id] = sem
+        return sem
+
+    def _purge_completed_locked(self) -> None:
+        """Evict oldest completed task entries so the dict never grows unbounded."""
+        if len(self.completed_tasks) <= MAX_COMPLETED_TASKS:
+            return
+        oldest = sorted(
+            self.completed_tasks.items(),
+            key=lambda kv: kv[1].get("timestamp", 0),
+        )
+        for key, _ in oldest[: len(self.completed_tasks) - MAX_COMPLETED_TASKS]:
+            self.completed_tasks.pop(key, None)
     
     async def start_massdm(
         self,
@@ -342,59 +386,89 @@ class MassDMService:
             }
         
         try:
-            for i, user in enumerate(target_users):
+            sem = self._get_account_semaphore(user_id)
+
+            async def _send_one(user: Dict[str, Any]):
+                target_id = user.get("user_id", 0)
+                async with sem:
+                    try:
+                        return await self.message_sender.send_message(client, target_id, message)
+                    except Exception as e:
+                        logger.error(f"[MassDM] Unexpected send error: {e}")
+                        return False, ErrorClassifier.classify(e), None
+
+            processed = 0
+            total_users = len(target_users)
+            i = 0
+            while i < total_users:
                 if stop_flag[0]:
                     break
-                
-                target_id = user.get("user_id", 0)
-                display_name = user.get("username", user.get("first_name", str(target_id)))
-                
-                success, error, sent_msg_id = await self.message_sender.send_message(
-                    client, target_id, message
+
+                chunk = target_users[i:i + MASSDM_SEND_CHUNK]
+                results = await asyncio.gather(
+                    *(_send_one(user) for user in chunk),
+                    return_exceptions=True,
                 )
-                
-                if success:
-                    tracker.add_success()
-                    if sent_msg_id:
-                        tracker.history[target_id] = sent_msg_id
-                else:
-                    tracker.add_failure(display_name, error)
-                    
-                    if tracker.should_stop_on_consecutive_failures():
-                        if user_settings.get("auto_stop_on_high_risk", True):
-                            spambot_status = await self.message_sender.check_spambot_failure(client)
-                            tracker.update_spambot_status(spambot_status)
-                            
-                            if tracker.should_stop_on_spambot_restriction():
-                                tracker.auto_stop_reason = "🚫 SpamBot restriction confirmed"
-                                break
-                
-                if tracker.should_check_spambot_milestone() and user_settings.get("auto_stop_on_high_risk", True):
-                    spambot_status = await self.message_sender.check_spambot_milestone(client)
-                    tracker.update_spambot_status(spambot_status)
-                    
-                    if spambot_status == "restricted":
-                        tracker.auto_stop_reason = "🚫 SpamBot restriction detected at milestone"
+                i += len(chunk)
+
+                for user, res in zip(chunk, results):
+                    processed += 1
+                    if stop_flag[0]:
                         break
-                
-                if i % 5 == 0:
-                    await status_callback(tracker.get_stats())
-                
-                if tracker.auto_stop_reason:
+
+                    if isinstance(res, Exception):
+                        success, error, sent_msg_id = False, ErrorClassifier.classify(res), None
+                    else:
+                        success, error, sent_msg_id = res
+
+                    target_id = user.get("user_id", 0)
+                    display_name = user.get("username", user.get("first_name", str(target_id)))
+
+                    if success:
+                        tracker.add_success()
+                        if sent_msg_id:
+                            tracker.history[target_id] = sent_msg_id
+                    else:
+                        tracker.add_failure(display_name, error)
+
+                        if tracker.should_stop_on_consecutive_failures():
+                            if user_settings.get("auto_stop_on_high_risk", True):
+                                spambot_status = await self.message_sender.check_spambot_failure(client)
+                                tracker.update_spambot_status(spambot_status)
+
+                                if tracker.should_stop_on_spambot_restriction():
+                                    tracker.auto_stop_reason = "🚫 SpamBot restriction confirmed"
+                                    break
+
+                    if tracker.should_check_spambot_milestone() and user_settings.get("auto_stop_on_high_risk", True):
+                        spambot_status = await self.message_sender.check_spambot_milestone(client)
+                        tracker.update_spambot_status(spambot_status)
+
+                        if spambot_status == "restricted":
+                            tracker.auto_stop_reason = "🚫 SpamBot restriction detected at milestone"
+                            break
+
+                    if processed % 5 == 0:
+                        await status_callback(tracker.get_stats())
+
+                    if tracker.auto_stop_reason:
+                        break
+
+                if tracker.auto_stop_reason or stop_flag[0]:
                     break
-            
+
             await status_callback(tracker.get_stats())
-            
+
             try:
                 from database import record_massdm_activity
                 await record_massdm_activity(user_id, tracker.success)
             except Exception as e:
                 logger.warning(f"MassDM activity tracking xatosi: {e}")
-            
+
             await self._save_progress(user_id, tracker.get_stats())
-            
+
             return tracker.get_stats()
-            
+
         except SpamBotRestrictedError as e:
             tracker.auto_stop_reason = str(e)
             await status_callback(tracker.get_stats())
@@ -408,6 +482,7 @@ class MassDMService:
                     tracker = task["tracker"]
                     if tracker.errors:
                         async with self._lock:
+                            self._purge_completed_locked()
                             self.completed_tasks[user_id] = {
                                 "errors": tracker.errors.copy(),
                                 "timestamp": time.time()

@@ -23,18 +23,26 @@ async def login_phone_handler(client: Client, message: Message):
     if message.text and message.text.strip().startswith("/start"):
         raise ContinuePropagation
     
-    # Skip admins/owners - they don't need login
-    if is_admin(user_id) or config.is_owner(user_id):
-        raise ContinuePropagation
+    # NOTE: admins/owners also need userbot sessions (scraper/utag/massdm) —
+    # do NOT skip them here or "📱 Akkaunt ulash" dead-ends silently.
     
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
+
+    # Budilnik (alarm) linking flow owns alarm_* states — never consume them.
+    if old_state_str.startswith("alarm_"):
+        raise ContinuePropagation
+    
+    # Auto-secretary message input state — never consume it.
+    if old_state_str == "sec_waiting_msg":
+        raise ContinuePropagation
     
     session = await login_service.state_manager.get_session(user_id)
     new_state = session.state if session else None
     new_state_str = new_state.value if hasattr(new_state, "value") else str(new_state or "")
     
     logger.info(f"[LOGIN_PHONE_TRACE] User {user_id} input received, old_state={old_state_str}, new_state={new_state_str}")
+    if user_states.get(message.from_user.id) == "ai_support_chat": raise ContinuePropagation
     
     is_phone_state = (old_state_str == "waiting_for_phone" or new_state_str == "waiting_for_phone")
     is_own_contact = message.contact is not None and message.contact.user_id == user_id
@@ -75,12 +83,11 @@ async def login_code_handler(client: Client, message: Message):
     if message.text and message.text.strip().startswith("/start"):
         raise ContinuePropagation
     
-    # Skip admins/owners - they don't need login
-    if is_admin(user_id) or config.is_owner(user_id):
-        raise ContinuePropagation
-    
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
+
+    if old_state_str.startswith("alarm_"):
+        raise ContinuePropagation
     
     session = await login_service.state_manager.get_session(user_id)
     new_state = session.state if session else None
@@ -101,12 +108,11 @@ async def login_password_handler(client: Client, message: Message):
     if message.text and message.text.strip().startswith("/start"):
         raise ContinuePropagation
     
-    # Skip admins/owners - they don't need login
-    if is_admin(user_id) or config.is_owner(user_id):
-        raise ContinuePropagation
-    
     old_state = user_states.get(user_id)
     old_state_str = old_state.value if hasattr(old_state, "value") else str(old_state or "")
+
+    if old_state_str.startswith("alarm_"):
+        raise ContinuePropagation
     
     session = await login_service.state_manager.get_session(user_id)
     new_state = session.state if session else None
