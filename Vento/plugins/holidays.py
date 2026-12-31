@@ -21,6 +21,7 @@ DRAFT_TTL = 900
 
 _user_drafts = {}
 _last_scheduler_date = None
+_scheduler_wake = asyncio.Event()  # set by admin add/edit/delete to wake scheduler immediately
 
 
 def _now() -> datetime:
@@ -425,10 +426,10 @@ async def _admin_list_view(client: Client, cq: Optional[CallbackQuery] = None, m
         year = today.year
         for h in holidays:
             try:
-                m, d = h["date_str"].split(".")[:2]
-                dt = datetime(year, int(m), int(d)).date()
+                m, d = h["date_str"].split(".")[:2]  # date_str is DD.MM -> day, month
+                dt = datetime(year, int(d), int(m)).date()
                 if dt < today:
-                    dt = datetime(year + 1, int(m), int(d)).date()
+                    dt = datetime(year + 1, int(d), int(m)).date()
                 lines.append(f"• `{h['id']}` **{h['name']}** — {h['date_str']} 🕒{h.get('send_time') or '09:00'} ({(dt - today).days} kun) · oldin {h['days_before']}k")
             except Exception:
                 lines.append(f"• `{h['id']}` **{h['name']}** — {h['date_str']}")
@@ -541,6 +542,7 @@ async def hol_adm_delok_callback(client: Client, cq: CallbackQuery):
         return
     hid = int(cq.matches[0].group(1))
     await db.delete_holiday(hid)
+    _scheduler_wake.set()
     await _admin_list_view(client, cq=cq)
 
 
@@ -700,6 +702,7 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
 
         field_map = {"name": "name", "date": "date_str", "days": "days_before", "time": "send_time", "greet": "greeting_text"}
         await db.update_holiday(hid, **{field_map[field]: value})
+        _scheduler_wake.set()
         user_states.pop(uid, None)
         await message.reply_text(f"✅ `{field}` yangilandi.")
         await _admin_list_view(client, message=message)
@@ -750,6 +753,7 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
                 return
             d = draft["data"]
             await db.add_holiday(d["name"], d["date_str"], text, d.get("days_before", 0), d.get("send_time", "09:00"))
+            _scheduler_wake.set()
             _user_drafts.pop(uid, None)
             user_states.pop(uid, None)
             await message.reply_text(f"✅ Bayram qo'shildi: **{d['name']}** ({d['date_str']} 🕒{d.get('send_time', '09:00')})")
@@ -831,7 +835,7 @@ _last_birthday_date = None
 def _holiday_date_this_or_next_year(date_str: str, today):
     """Return (date, year) for MM.DD: this year if not past, else next year."""
     try:
-        m, d = date_str.split(".")[:2]
+        d, m = date_str.split(".")[:2]  # date_str is DD.MM -> day first, then month
         hol = datetime(today.year, int(m), int(d)).date()
         if hol < today:
             hol = datetime(today.year + 1, int(m), int(d)).date()
@@ -920,19 +924,26 @@ async def _send_due_holidays(client: Client, today, now_hm: str):
                 continue
             if h.get("last_sent_year") == target_year:
                 continue
-            users = await db.get_all_users()
+            try:
+                ids = await db.get_all_known_user_ids()
+            except Exception:
+                users = await db.get_all_users()
+                ids = [u["user_id"] for u in users]
             try:
                 notify_map = await db.get_notify_holidays_map()
             except Exception:
                 notify_map = {}
-            ids = [u["user_id"] for u in users if notify_map.get(u["user_id"], 1)]
+            ids = [int(u) for u in ids if notify_map.get(int(u), 1)]
+            logger.info(f"[HOLIDAY] Due: '{h['name']}' id={h['id']} date={h['date_str']} send_time={send_time} -> {len(ids)} recipients")
+            if not ids:
+                logger.warning(f"[HOLIDAY] '{h['name']}' has 0 recipients — marking sent anyway")
             from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
             markup = _IKM([[_IKB("🎁 Sovg'a yuborish", callback_data=f"gift_hol:{h['id']}")]])
             sent, failed = await broadcast_text(
                 client, h.get("greeting_text") or f"🎉 {h['name']} bilan tabriklaymiz!",
                 ids, markup=markup
             )
-            logger.info(f"Holiday '{h['name']}' ({send_time}) broadcast: sent={sent} failed={failed}")
+            logger.info(f"[HOLIDAY] '{h['name']}' ({send_time}) broadcast done: sent={sent} failed={failed}")
             try:
                 await db.mark_holiday_sent(h["id"], target_year)
             except Exception as e:
@@ -945,8 +956,10 @@ async def holiday_scheduler_task(client: Client):
     """Precision scheduler: checks every 30s (Asia/Tashkent UTC+5) for due
     birthdays (once daily at/after 09:00) and per-holiday send_time greetings.
     Catch-up safe: any holiday whose send_time already passed today and was
-    not sent this year will fire on the next check."""
+    not sent this year will fire on the next check. Admin add/edit/delete
+    sets _scheduler_wake to trigger an immediate re-check."""
     global _last_birthday_date
+    logger.info("[HOLIDAY] Scheduler started (30s tick, Asia/Tashkent UTC+5)")
     while True:
         try:
             now = _now()
@@ -958,10 +971,16 @@ async def holiday_scheduler_task(client: Client):
                 _last_birthday_date = today
                 await _run_birthday_greetings(client, today)
 
-            # Holidays: per-row send_time, catch-up enabled
+            # Holidays: fresh DB read every tick, per-row send_time, catch-up enabled
             await _send_due_holidays(client, today, now_hm)
 
-            await asyncio.sleep(30)
+            # Sleep until next tick OR until admin wakes us (add/edit/delete holiday)
+            _scheduler_wake.clear()
+            try:
+                await asyncio.wait_for(_scheduler_wake.wait(), timeout=30)
+                logger.info("[HOLIDAY] Scheduler woken early by admin action")
+            except asyncio.TimeoutError:
+                pass
         except asyncio.CancelledError:
             break
         except Exception as e:

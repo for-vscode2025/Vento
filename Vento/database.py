@@ -866,6 +866,14 @@ async def delete_user(user_id):
         await db.commit()
         return True
 
+async def get_all_known_user_ids():
+    """All registered user_ids from known_users (canonical store)."""
+    async with get_db_connection() as db:
+        async with db.execute("SELECT user_id FROM known_users") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+
 async def get_all_users():
     async with get_db_connection() as db:
         async with db.execute("SELECT user_id, expiry_date, warned, username, first_name FROM users") as cursor:
