@@ -487,12 +487,12 @@ async def back_main_callback(client, callback):
 @app.on_message(filters.private & filters.text & ~filters.regex(r"^/"), group=1)
 async def input_handler(client, message):
     user_id = message.from_user.id
+    if int(user_id) in active_requests:
+        await message.reply_text(ACTIVE_BUSY_TEXT)
+        return
     text = message.text.strip()
     if db.is_user_banned(user_id):
         await message.reply_text("❌ Siz bloklangansiz.")
-        return
-    if user_id in active_requests:
-        await message.reply_text(ACTIVE_BUSY_TEXT)
         return
     if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
         remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
@@ -524,7 +524,7 @@ async def input_handler(client, message):
         if not success:
             await message.reply_text(f"❌ {new_balance}")
             return
-    active_requests.add(user_id)
+    active_requests.add(int(user_id))
     try:
         if parsed["type"] == "post":
             msg = await fetch_post(helper, parsed.get("username"), parsed["msg_id"], parsed.get("channel_id"))
@@ -558,7 +558,7 @@ async def input_handler(client, message):
             db.update_cooldown(user_id)
             await message.reply_text(f"👤 **{target}**\n\nQaysi ma'lumot?", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📸 Stories", callback_data=f"stories_{target}"), InlineKeyboardButton("📰 Postlar", callback_data=f"posts_{target}")]]))
     finally:
-        active_requests.discard(user_id)
+        active_requests.discard(int(user_id))
 
 
 class _NamedBytesIO(io.BytesIO):
@@ -623,12 +623,21 @@ def _story_count_keyboard(target, allowed_max, total_found):
 @app.on_callback_query(filters.regex(r"^stories_"))
 async def stories_callback(client, callback):
     user_id = callback.from_user.id
+    if int(user_id) in active_requests:
+        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        return
+    active_requests.add(int(user_id))
+    try:
+        await _stories_callback_impl(client, callback)
+    finally:
+        active_requests.discard(int(user_id))
+
+
+async def _stories_callback_impl(client, callback):
+    user_id = callback.from_user.id
     target = callback.data.split("_", 1)[1]
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
-        return
-    if user_id in active_requests:
-        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
         return
     if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
         remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
@@ -651,11 +660,7 @@ async def stories_callback(client, callback):
         return
     max_limit = getattr(config, "MAX_STORIES_LIMIT", 10)
     await _safe_edit(callback, "⏳ Storylar tekshirilmoqda, biroz kuting...")
-    active_requests.add(user_id)
-    try:
-        stories = await fetch_stories(helper, target, limit=100)
-    finally:
-        active_requests.discard(user_id)
+    stories = await fetch_stories(helper, target, limit=100)
     db.update_cooldown(user_id)
     if not stories:
         await _safe_edit(callback, "❌ Story topilmadi yoki maxfiy qilingan.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
@@ -673,9 +678,18 @@ async def stories_callback(client, callback):
 @app.on_callback_query(filters.regex(r"^storycount_"))
 async def storycount_callback(client, callback):
     user_id = callback.from_user.id
-    if user_id in active_requests:
+    if int(user_id) in active_requests:
         await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
         return
+    active_requests.add(int(user_id))
+    try:
+        await _storycount_callback_impl(client, callback)
+    finally:
+        active_requests.discard(int(user_id))
+
+
+async def _storycount_callback_impl(client, callback):
+    user_id = callback.from_user.id
     rest = callback.data[len("storycount_"):]
     target, count_str = rest.rsplit("_", 1)
     try:
@@ -710,7 +724,6 @@ async def storycount_callback(client, callback):
                 pass
             await asyncio.sleep(4)
 
-    active_requests.add(user_id)
     action_task = asyncio.create_task(_keep_chat_action())
     try:
         try:
@@ -777,7 +790,6 @@ async def storycount_callback(client, callback):
         db.update_cooldown(user_id)
     finally:
         action_task.cancel()
-        active_requests.discard(user_id)
     story_selection_cache.pop(user_id, None)
     await _safe_edit(callback, f"✅ {sent} ta story muvaffaqiyatli yuklandi!", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
 
@@ -785,12 +797,21 @@ async def storycount_callback(client, callback):
 @app.on_callback_query(filters.regex(r"^posts_"))
 async def posts_callback(client, callback):
     user_id = callback.from_user.id
+    if int(user_id) in active_requests:
+        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        return
+    active_requests.add(int(user_id))
+    try:
+        await _posts_callback_impl(client, callback)
+    finally:
+        active_requests.discard(int(user_id))
+
+
+async def _posts_callback_impl(client, callback):
+    user_id = callback.from_user.id
     target = callback.data.split("_", 1)[1]
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
-        return
-    if user_id in active_requests:
-        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
         return
     if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
         remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
@@ -812,7 +833,6 @@ async def posts_callback(client, callback):
         await callback.answer("❌ Helper bog'lanmagan.")
         return
     await callback.answer("📰 Yuklanmoqda...")
-    active_requests.add(user_id)
     try:
         chat = await helper.get_chat(target)
         messages = []
@@ -855,8 +875,6 @@ async def posts_callback(client, callback):
     except Exception as e:
         logger.error(f"Error fetching posts: {e}")
         await _safe_edit(callback, "❌ Xatolik yuz berdi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
-    finally:
-        active_requests.discard(user_id)
 
 
 async def _render_admin_panel(callback):
