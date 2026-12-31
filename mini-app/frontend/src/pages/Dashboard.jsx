@@ -8,7 +8,7 @@ import {
   CoinIcon, FlameIcon, FreezeIcon, GiftIcon, CalendarIcon,
   ShieldIcon, LinkIcon, CrownIcon, SnowIcon, CheckIcon, CloseIcon,
   HomeIcon, UserIcon, TrophyIcon, ChartIcon, StarIcon, BagIcon,
-  KeyboardIcon, WrenchIcon, PaletteIcon, CakeIcon,
+  KeyboardIcon, WrenchIcon, PaletteIcon, CakeIcon, GearIcon,
 } from '../components/icons'
 import { THEMES, THEME_ORDER, getTheme, applyTheme } from '../themes'
 import AppleEmoji, { RichEmoji } from '../components/AppleEmoji'
@@ -513,6 +513,7 @@ export default function Dashboard({ user, onStartLogin }) {
         <Link to="/stats" className="action-btn glass-sm snow-target"><div className="action-icon"><ChartIcon size={24} /></div><div className="action-label">Statistika</div></Link>
         <Link to="/shop" className="action-btn glass-sm snow-target"><div className="action-icon"><BagIcon size={24} /></div><div className="action-label">Do'kon</div></Link>
         <Link to="/profile" className="action-btn glass-sm snow-target"><div className="action-icon"><UserIcon size={24} /></div><div className="action-label">Profil</div></Link>
+        <Link to="/settings" className="action-btn glass-sm snow-target"><div className="action-icon"><GearIcon size={24} /></div><div className="action-label">Sozlamalar</div></Link>
         {user?.is_admin && <Link to="/admin" className="action-btn glass-sm snow-target"><div className="action-icon"><WrenchIcon size={24} /></div><div className="action-label">Admin</div></Link>}
       </div>
 

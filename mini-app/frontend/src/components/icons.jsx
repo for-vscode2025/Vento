@@ -370,6 +370,21 @@ export function TvIcon({ size = 24, ...p }) {
   )
 }
 
+export function GearIcon({ size = 24, ...p }) {
+  return (
+    <S size={size} {...p}>
+      <defs>
+        <linearGradient id="gr-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#e2e8f0" />
+          <stop offset="1" stopColor="#94a3b8" />
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="3.2" fill="url(#gr-g)" />
+      <path d="M12 2.5l1.2 2.6 2.8-.6 1 2.7 2.7 1-.6 2.8 2.6 1.2-2.6 1.2.6 2.8-2.7 1-1 2.7-2.8-.6L12 21.5l-1.2-2.6-2.8.6-1-2.7-2.7-1 .6-2.8L2.3 12l2.6-1.2-.6-2.8 2.7-1 1-2.7 2.8.6z" fill="none" stroke="url(#gr-g)" strokeWidth="1.6" strokeLinejoin="round" />
+    </S>
+  )
+}
+
 export function CakeIcon({ size = 24, ...p }) {
   return (
     <S size={size} {...p}>

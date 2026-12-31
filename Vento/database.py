@@ -4451,6 +4451,55 @@ async def get_notify_holidays_map():
             return {r[0]: r[1] for r in rows}
 
 
+# ---------- User preferences (theme, animations, etc.) ----------
+
+async def _ensure_user_prefs():
+    async with get_db_connection() as db:
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS user_prefs (
+                user_id INTEGER NOT NULL,
+                pref_key TEXT NOT NULL,
+                pref_value TEXT,
+                updated_at INTEGER,
+                PRIMARY KEY (user_id, pref_key)
+            )
+        ''')
+        await db.commit()
+
+
+async def get_user_pref(user_id: int, key: str, default=None):
+    try:
+        await _ensure_user_prefs()
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT pref_value FROM user_prefs WHERE user_id = ? AND pref_key = ?",
+                (user_id, key),
+            ) as cursor:
+                row = await cursor.fetchone()
+                return row[0] if row else default
+    except Exception as e:
+        logger.debug(f"get_user_pref({user_id},{key}) failed: {e}")
+        return default
+
+
+async def set_user_pref(user_id: int, key: str, value) -> bool:
+    try:
+        await _ensure_user_prefs()
+        async with get_db_connection() as db:
+            await db.execute('''
+                INSERT INTO user_prefs (user_id, pref_key, pref_value, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, pref_key) DO UPDATE SET
+                    pref_value = EXCLUDED.pref_value,
+                    updated_at = EXCLUDED.updated_at
+            ''', (user_id, key, str(value), int(time.time())))
+            await db.commit()
+            return True
+    except Exception as e:
+        logger.error(f"set_user_pref({user_id},{key}) failed: {e}")
+        return False
+
+
 async def get_platform_stats():
     async with get_db_connection() as db:
         async with db.execute("SELECT COUNT(*) FROM known_users") as c:

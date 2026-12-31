@@ -13,6 +13,7 @@ import Top from './pages/Top'
 import Shop from './pages/Shop'
 import Holidays from './pages/Holidays'
 import VentoTV from './pages/VentoTV'
+import Settings from './pages/Settings'
 import LoadingScreen from './components/LoadingScreen'
 import LandingPage from './pages/LandingPage'
 import LoginSession from './pages/LoginSession'
@@ -292,6 +293,9 @@ export default function App() {
   if (location.pathname === '/app/referrals') {
     return <Referrals />
   }
+  if (location.pathname === '/app/settings') {
+    return <Settings />
+  }
 
   if (showIOSSimulator) {
     return (
@@ -352,6 +356,7 @@ export default function App() {
         <Route path="/shop" element={<Shop />} />
         <Route path="/holidays" element={<Holidays />} />
         <Route path="/tv" element={<VentoTV />} />
+        <Route path="/settings" element={<Settings />} />
         {user?.is_admin && (
           <Route path="/admin" element={<AdminPanel user={user} />} />
         )}

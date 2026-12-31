@@ -110,6 +110,11 @@ export const privacyApi = {
   toggle: (flag, value) => api.post('/privacy/toggle', { flag, value }),
 }
 
+export const settingsApi = {
+  get: () => api.get('/settings'),
+  update: (payload) => api.post('/settings', payload),
+}
+
 export const communityApi = {
   stats: () => api.get('/stats'),
 }
