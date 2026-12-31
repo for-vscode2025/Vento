@@ -492,22 +492,26 @@ async def handle_dangerous_file(
     Archives it, deletes from chat, sends receipt to Saved Messages, sends alert to user.
     """
     archive_chat_id = await get_guard_archive_chat_id()
+    # Fallback to Saved Messages so archiving always works server-side
+    archive_target = archive_chat_id or "me"
     if not archive_chat_id:
-        logger.warning(f"No archive chat set for dangerous file handling — deleting anyway")
+        logger.info(f"No archive chat set — archiving to Saved Messages for user {user_id}")
     
     try:
-        # Archive the message (best-effort; deletion must happen regardless)
+        # Archive via server-side forward_messages (<1s, zero media download/upload)
         archive_msg_id = None
-        if archive_chat_id:
-            try:
-                archived_msg = await user_client.copy_message(
-                    archive_chat_id,
-                    message.chat.id,
-                    message.id
-                )
-                archive_msg_id = archived_msg.id
-            except Exception as e:
-                logger.warning(f"Archive copy failed for {user_id}: {e}")
+        try:
+            fwd = await user_client.forward_messages(
+                archive_target,
+                message.chat.id,
+                message.id
+            )
+            if isinstance(fwd, list):
+                archive_msg_id = fwd[0].id if fwd else None
+            elif fwd is not None:
+                archive_msg_id = fwd.id
+        except Exception as e:
+            logger.warning(f"Archive forward failed for {user_id}: {e}")
         
         # Delete from original chat for BOTH sides (revoke)
         try:
@@ -580,7 +584,7 @@ async def handle_dangerous_file(
                  sender_id, archived_at, restored, confirmed_virus)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
             """, (
-                guard_id, user_id, archive_chat_id, archive_msg_id, chat_id, message.id,
+                guard_id, user_id, archive_target, archive_msg_id, chat_id, message.id,
                 file_name, file_size, file_ext, mime_type, sender_name, sender_username,
                 sender_id, int(time.time())
             ))
@@ -645,9 +649,18 @@ async def restore_archived_file(
     """
     Restore an archived file back to the user by guard_id.
     """
-    archive_chat_id = await get_guard_archive_chat_id()
-    if not archive_chat_id:
-        return "❌ Arxiv chat sozlanmagan"
+    # Resolve archive location from DB (fallback to Saved Messages)
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT archive_chat_id FROM archived_files WHERE guard_id = ?",
+                (guard_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                stored_archive_chat = row[0] if row else None
+    except Exception:
+        stored_archive_chat = None
+    archive_target = stored_archive_chat or (await get_guard_archive_chat_id()) or "me"
     
     try:
         # Get archive info
@@ -669,8 +682,8 @@ async def restore_archived_file(
         if user_id != owner_user_id and not is_owner(user_id):
             return "❌ Siz faqat o'z fayllaringizni tiklashingiz mumkin"
         
-        # Copy message back to user (strip forward header by copying, not forwarding)
-        await user_client.copy_message(user_id, archive_chat_id, archive_message_id)
+        # Copy message back to user — server-side copy_message, zero media download
+        await user_client.copy_message(user_id, archive_target, archive_message_id)
         
         # Mark as restored
         async with aiosqlite.connect(DB_PATH) as db:
@@ -683,7 +696,7 @@ async def restore_archived_file(
         # Update archive message with restoration note
         try:
             await user_client.edit_message_text(
-                archive_chat_id,
+                archive_target,
                 archive_message_id,
                 f"✅ Tiklandi! (#VG_{guard_id})"
             )
