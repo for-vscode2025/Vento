@@ -8,6 +8,7 @@ Self-contained security system with SQLite storage for:
 """
 import asyncio
 import aiosqlite
+import html
 import logging
 import os
 import time
@@ -558,14 +559,20 @@ async def handle_dangerous_file(
                 except Exception:
                     pass
         
-        # Get sender info
+        # Get sender info (from_user, or sender_chat for anonymous admins)
         sender_name = "Noma'lum"
         sender_username = None
         sender_id = None
-        if message.from_user:
-            sender_name = message.from_user.first_name or "Noma'lum"
-            sender_username = message.from_user.username
-            sender_id = message.from_user.id
+        _fu = message.from_user
+        if _fu:
+            _fn = (_fu.first_name or "").strip()
+            _ln = (_fu.last_name or "").strip()
+            sender_name = f"{_fn} {_ln}".strip() or "Noma'lum"
+            sender_username = _fu.username
+            sender_id = _fu.id
+        elif getattr(message, "sender_chat", None):
+            sender_name = getattr(message.sender_chat, "title", None) or "Noma'lum"
+            sender_id = getattr(message.sender_chat, "id", None)
         
         # Get chat info
         chat_title = getattr(message.chat, "title", getattr(message.chat, "first_name", "Private DM"))
@@ -584,13 +591,20 @@ async def handle_dangerous_file(
         if archive_msg_id is None:
             await increment_user_stat(user_id, "caught_count")
             await increment_user_stat(user_id, "deleted_count")
+            # Build sender line for the alert (clickable profile link)
+            _sdisp = html.escape(sender_name or "Noma'lum")
+            _slink = f'<a href="tg://user?id={sender_id}">{_sdisp}</a>' if sender_id else _sdisp
+            _uname = f" (@{html.escape(sender_username)})" if sender_username else ""
+            _sid = f" | <code>{sender_id}</code>" if sender_id else ""
             try:
                 await bot_client.send_message(
                     user_id,
-                    f"🚨 **Xavfli fayl o'chirildi!**\n\n"
-                    f"Fayl: `{file_name}`\n"
-                    f"Hajmi: {size_str}\n\n"
-                    f"⚠️ Fayl xavfli formatda edi va o'chirildi (arxiv nusxasi saqlanmadi)."
+                    "🚨 <b>Xavfli fayl o'chirildi!</b>\n\n"
+                    f"👤 <b>Kimdan:</b> {_slink}{_uname}{_sid}\n"
+                    f"📁 <b>Fayl:</b> <code>{html.escape(file_name)}</code>\n"
+                    f"📏 <b>Hajmi:</b> {size_str}\n\n"
+                    "⚠️ Fayl xavfli formatda edi va o'chirildi (arxiv nusxasi saqlanmadi).",
+                    parse_mode="HTML"
                 )
             except Exception as e:
                 logger.warning(f"Failed to send no-archive alert to {user_id}: {e}")
@@ -644,15 +658,20 @@ Agar faylni tiklamoqchi bo'lsangiz, bot orqali murojaat qiling."""
         except Exception as e:
             logger.warning(f"Failed to send receipt to Saved Messages for {user_id}: {e}")
         
-        # Send alert to user via bot with buttons
-        alert_text = f"""🚨 **Xavfli fayl topildi!**
-
-🆔 **Karantin ID:** #VG_{guard_id}
-Fayl: `{file_name}`
-Hajmi: {size_str}
-
-Bu fayl xavfli formatda ({file_ext}) va avtomatik o'chirildi.
-Arxivlangan nusxasi saqlanmoqda."""
+        # Send alert to user via bot with buttons (HTML, sender profile link)
+        _sdisp = html.escape(sender_name or "Noma'lum")
+        _slink = f'<a href="tg://user?id={sender_id}">{_sdisp}</a>' if sender_id else _sdisp
+        _uname = f" (@{html.escape(sender_username)})" if sender_username else ""
+        _sid = f" | <code>{sender_id}</code>" if sender_id else ""
+        alert_text = (
+            "🚨 <b>Xavfli fayl topildi!</b>\n\n"
+            f"🆔 <b>Karantin ID:</b> #VG_{guard_id}\n"
+            f"👤 <b>Kimdan:</b> {_slink}{_uname}{_sid}\n"
+            f"📁 <b>Fayl:</b> <code>{html.escape(file_name)}</code>\n"
+            f"📏 <b>Hajmi:</b> {size_str}\n\n"
+            f"Bu fayl xavfli formatda ({html.escape(file_ext)}) va avtomatik o'chirildi.\n"
+            "Arxivlangan nusxasi saqlanmoqda."
+        )
         
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("🙏 Rahmat (virus deb tasdiqlash)", callback_data=f"vg_confirm_virus_{guard_id}")],
@@ -660,7 +679,7 @@ Arxivlangan nusxasi saqlanmoqda."""
         ])
         
         try:
-            await bot_client.send_message(user_id, alert_text, reply_markup=kb)
+            await bot_client.send_message(user_id, alert_text, reply_markup=kb, parse_mode="HTML")
         except Exception as e:
             logger.warning(f"Failed to send alert to {user_id}: {e}")
         
