@@ -624,14 +624,18 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
         if step == "note":
             note = None if text in ("-", "—", "") else text[:500]
             amount = draft["data"]["amount"]
-            drop_id = await db.create_holiday_drop(amount, title="Bayram sovg'asi", note=note, ttl_hours=72)
+            drop_id = await db.create_holiday_drop(amount, title="Bayram sovg'asi", note=note, ttl_hours=72, created_by=uid)
             _user_drafts.pop(uid, None)
             user_states.pop(uid, None)
             if not drop_id:
+                print(f"[HOLIDAY_DROP] handler: create_holiday_drop returned None for uid={uid} amount={amount}", flush=True)
                 await message.reply_text("❌ Sovg'a yaratilmadi, qaytadan urinib ko'ring.")
                 return
-            users = await db.get_all_users()
-            ids = [u["user_id"] for u in users]
+            try:
+                ids = await db.get_all_known_user_ids()
+            except Exception:
+                users = await db.get_all_users()
+                ids = [u["user_id"] for u in users]
             from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
             markup = _IKM([[_IKB(f"🎁 Sovg'ani olish (+{db.fmt_vc(amount)} 🪙)", callback_data=f"claim_drop:{drop_id}")]])
             greet = f"\n\n💌 {note}" if note else ""
@@ -833,7 +837,7 @@ _last_birthday_date = None
 
 
 def _holiday_date_this_or_next_year(date_str: str, today):
-    """Return (date, year) for MM.DD: this year if not past, else next year."""
+    """Return (date, year) for DD.MM: this year if not past, else next year."""
     try:
         d, m = date_str.split(".")[:2]  # date_str is DD.MM -> day first, then month
         hol = datetime(today.year, int(m), int(d)).date()

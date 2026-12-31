@@ -2404,6 +2404,16 @@ async def init_database_tables():
                 UNIQUE(drop_id, user_id)
             )
         ''')
+        # Defensive column checks (older DBs may lack note/title/created_by)
+        for _col, _type in (
+            ("title", "TEXT"), ("note", "TEXT"),
+            ("created_at", "TEXT"), ("expires_at", "TEXT"),
+            ("created_by", "BIGINT"),
+        ):
+            try:
+                await db.execute(f"ALTER TABLE holiday_drops ADD COLUMN IF NOT EXISTS {_col} {_type}")
+            except Exception:
+                pass
 
         # VenCoin currency columns (canonical store: known_users)
         # NOTE: vencoin uses REAL for fractional (2-decimal) support.
@@ -3844,20 +3854,28 @@ def _drop_now_str():
     return datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d %H:%M:%S")
 
 
-async def create_holiday_drop(amount: float, title: str = None, note: str = None, ttl_hours: int = 72):
-    """Create a holiday drop expiring `ttl_hours` from now (Tashkent UTC+5)."""
+async def create_holiday_drop(amount: float, title: str = None, note: str = None, ttl_hours: int = 72, created_by: int = None):
+    """Create a holiday drop expiring `ttl_hours` from now (Tashkent UTC+5).
+    Returns the new drop id, or None on failure (never raises silently)."""
     from datetime import datetime, timedelta, timezone
     tz = timezone(timedelta(hours=5))
     now = datetime.now(tz)
     created = now.strftime("%Y-%m-%d %H:%M:%S")
     expires = (now + timedelta(hours=ttl_hours)).strftime("%Y-%m-%d %H:%M:%S")
-    async with get_db_connection() as db:
-        async with db.execute(
-            "INSERT INTO holiday_drops (amount, title, note, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-            (float(amount), title, note, created, expires),
-        ) as cursor:
-            await db.commit()
-            return getattr(cursor, "lastrowid", None)
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "INSERT INTO holiday_drops (amount, title, note, created_at, expires_at, created_by) "
+                "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                (float(amount), title, note, created, expires, created_by),
+            ) as cursor:
+                row = await cursor.fetchone()
+                await db.commit()
+                return int(row[0]) if row else None
+    except Exception as e:
+        print(f"[HOLIDAY_DROP] create error: {e}", flush=True)
+        logger.error(f"create_holiday_drop failed: {e}")
+        return None
 
 
 async def get_holiday_drop(drop_id: int):
