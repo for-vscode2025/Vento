@@ -112,13 +112,8 @@ async def get_main_keyboard(uid: int) -> ReplyKeyboardMarkup:
                 tools_row_b.append(KeyboardButton("📰 Dunyo yangiliklari"))
         except Exception:
             pass
-        try:
-            from plugins.ventotv import get_stream_status
-            status = await get_stream_status()
-            if status == "running":
-                tools_row_b.append(KeyboardButton("📺 VentoTV"))
-        except Exception:
-            pass
+        # 📺 VentoTV — Mini App live TV route; always available (independent of RTMP stream status)
+        tools_row_b.append(KeyboardButton("📺 VentoTV"))
         try:
             from plugins.alarm import is_alarm_ready
             from database import is_alarm_feature_enabled

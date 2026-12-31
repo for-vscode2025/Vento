@@ -60,7 +60,19 @@ SECOND_ADMIN_ID = _int_env("SECOND_ADMIN_ID", required=False, default=0)
 ADMIN_REPORT_CHAT_ID = _int_env("ADMIN_REPORT_CHAT_ID", required=False, default=0)
 OWNER_ID = SUPER_ADMIN_ID
 ADMIN_IDS = [SUPER_ADMIN_ID] + ([SECOND_ADMIN_ID] if SECOND_ADMIN_ID else [])
-MINI_APP_URL = os.getenv("MINI_APP_URL", "")
+def _resolve_mini_app_url() -> str:
+    """MINI_APP_URL with fallbacks so the Mini App button never disappears:
+    env MINI_APP_URL → RAILWAY_PUBLIC_DOMAIN → hardcoded production URL."""
+    url = os.getenv("MINI_APP_URL", "").strip()
+    if url.startswith("https://"):
+        return url.rstrip("/")
+    domain = os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip()
+    if domain:
+        return f"https://{domain}".rstrip("/")
+    return "https://vento-production-c19e5c8e.up.railway.app"
+
+
+MINI_APP_URL = _resolve_mini_app_url()
 VENTOGHOST_URL = os.getenv("VENTOGHOST_URL", "")
 VENTOAPI_URL = os.getenv("VENTOAPI_URL", "")
 
