@@ -1,4 +1,5 @@
 import asyncio
+import html
 import logging
 import re
 import time
@@ -633,86 +634,146 @@ async def vc_input_handler(client: Client, message: Message):
         convert_pct = await db.get_gift_convert_percent()
         converted_preview = _vc_round(price_vc * convert_pct / 100.0)
 
-        if holiday_name:
-            receiver_text = (
-                f"🎁 **Sizga sovg'a!**\n\n"
-                f"{sender_name} sizga **{holiday_name}** bayrami uchun sovg'a yubordi!\n\n"
-                f"{gift['emoji']} **{gift['name']}**\n\n✉️ _{greet}_"
-            )
-            saved_msg = f"{holiday_name} bayrami uchun sovg'a: {gift['name']} — {greet}"
-        else:
-            receiver_text = (
-                f"🎁 **Sizga sovg'a!**\n\n"
-                f"{gift['emoji']} **{gift['name']}** — {sender_name} sizga yubordi!\n\n"
-                f"✉️ _{greet}_"
-            )
-            saved_msg = greet
+        # Stash everything needed for final delivery, then ask sender: public or anonymous
+        pending["greet"] = greet
+        pending["holiday_name"] = holiday_name
+        pending["price_vc"] = price_vc
+        pending["convert_pct"] = convert_pct
+        pending["converted_preview"] = converted_preview
+        user_states[uid] = f"vc_gift_mode|{gift_id}"
 
-        # Try delivery FIRST
-        try:
-            await client.send_message(receiver, receiver_text)
-        except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid, UserPrivacyRestricted):
-            await message.reply_text("❌ Xabar yuborib bo'lmadi (foydalanuvchi botni bloklagan). Mablag'ingiz to'liq qaytarildi.")
-            return
-        except Exception as e:
-            logger.warning(f"Gift delivery error ({receiver}): {e}")
-            await message.reply_text("❌ Xabar yuborib bo'lmadi (foydalanuvchi botni bloklagan). Mablag'ingiz to'liq qaytarildi.")
-            return
-
-        # Delivery succeeded: deduct, save, notify sender
-        new_balance = await db.spend_vencoin(uid, price_vc)
-        if new_balance is None:
-            await message.reply_text(f"❌ Balans yetarli emas! Kerak: {fmt_vc(price_vc)} VenCoin")
-            return
-
-        _pending_gifts.pop(uid, None)
-        user_states.pop(uid, None)
-
-        # Record gift with full details for VenCoin conversion
-        gift_record_id = None
-        try:
-            gift_record_id = await db.save_user_gift(
-                uid, receiver, gift_id, saved_msg,
-                gift_key=str(gift_id), gift_name=gift["name"], gift_emoji=gift["emoji"],
-                price_vc=price_vc, is_anonymous=0
-            )
-        except Exception as e:
-            logger.warning(f"save_user_gift failed: {e}")
-
-        # Notify receiver with convert button
-        if gift_record_id:
-            convert_kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton(
-                    f"🪙 VenCoin'ga aylantirish (+{fmt_vc(converted_preview)} 🪙)",
-                    callback_data=f"vc_gift_convert_{gift_record_id}"
-                )],
-                [InlineKeyboardButton("🎁 Sovg'alarim", callback_data="vc_my_gifts")],
-            ])
-            try:
-                await client.send_message(
-                    receiver,
-                    f"💡 Bu sovg'ani **{fmt_vc(converted_preview)} 🪙 VenCoin**'ga aylantirishingiz mumkin!",
-                    reply_markup=convert_kb
-                )
-            except Exception as e:
-                logger.debug(f"Gift convert notify failed ({receiver}): {e}")
-
+        mode_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("👤 Ochiq yuborish", callback_data=f"vc_giftpub_{gift_id}")],
+            [InlineKeyboardButton("🎭 Anonim yuborish", callback_data=f"vc_giftanon_{gift_id}")],
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="vc_gift_start")],
+        ])
         await message.reply_text(
-            f"✅ Sovg'a yuborildi!\n\n{gift['emoji']} **{gift['name']}** → `{receiver}`\n💰 Balans: {fmt_vc(new_balance)} 🪙"
+            f"🎁 **{gift['emoji']} {gift['name']}** → `{receiver}`\n\n"
+            f"Qanday yuborishni tanlang:",
+            reply_markup=mode_kb
         )
-        try:
-            from utils.log_group import send_admin_log
-            await send_admin_log(
-                client, "transfer",
-                f"🎁 {sender_name} (`{uid}`) → `{receiver}`\n"
-                f"Sovg'a: {gift['emoji']} {gift['name']} ({fmt_vc(price_vc)} 🪙)\n"
-                f"Xabar: {greet[:200]}"
-            )
-        except Exception:
-            pass
         return
 
     raise ContinuePropagation
+
+
+@Client.on_callback_query(filters.regex(r"^vc_gift(pub|anon)_(\d+)$"))
+async def vc_gift_mode_callback(client: Client, cq: CallbackQuery):
+    """Final gift delivery after sender picks public or anonymous mode."""
+    uid = cq.from_user.id
+    mode = cq.matches[0].group(1)
+    gift_id = int(cq.matches[0].group(2))
+    pending = _pending_gifts.get(uid)
+    if not pending or "gift" not in pending or pending["gift"]["id"] != gift_id:
+        await cq.answer("❌ Sessiya eskirgan, qaytadan boshlang.", show_alert=True)
+        return
+    receiver = pending.get("receiver")
+    gift = pending["gift"]
+    greet = pending.get("greet") or f"{gift['emoji']} {gift['name']}!"
+    holiday_name = pending.get("holiday_name")
+    price_vc = pending.get("price_vc") or _vc_round(gift["price"])
+    converted_preview = pending.get("converted_preview")
+    if converted_preview is None:
+        try:
+            converted_preview = _vc_round(price_vc * (await db.get_gift_convert_percent()) / 100.0)
+        except Exception:
+            converted_preview = price_vc
+    sender = cq.from_user
+    sender_name = sender.first_name or str(uid)
+    is_anon = mode == "anon"
+
+    gift_line = f"{gift['emoji']} <b>{html.escape(gift['name'])}</b>"
+    note_line = f"✉️ {html.escape(greet)}"
+    if holiday_name:
+        hol = html.escape(holiday_name)
+        if is_anon:
+            sender_line = f"Sizga anonim tarzda <b>{hol}</b> bayrami uchun sovg'a yuborildi!"
+        else:
+            sender_line = (
+                f'<a href="tg://user?id={uid}">{html.escape(sender_name)}</a> '
+                f"sizga <b>{hol}</b> bayrami uchun sovg'a yubordi!"
+            )
+        saved_msg = f"{holiday_name} bayrami uchun sovg'a: {gift['name']} — {greet}"
+    else:
+        if is_anon:
+            sender_line = "Sizga anonim tarzda yuborildi!"
+        else:
+            sender_line = (
+                f'<a href="tg://user?id={uid}">{html.escape(sender_name)}</a> sizga yubordi!'
+            )
+        saved_msg = greet
+
+    receiver_text = f"🎁 <b>Sizga sovg'a!</b>\n\n{gift_line} — {sender_line}\n\n{note_line}"
+
+    try:
+        await client.send_message(receiver, receiver_text, parse_mode="html")
+    except (UserIsBlocked, InputUserDeactivated, PeerIdInvalid, UserPrivacyRestricted):
+        await cq.answer("❌ Xabar yuborib bo'lmadi (foydalanuvchi botni bloklagan). Mablag'ingiz to'liq qaytarildi.", show_alert=True)
+        return
+    except Exception as e:
+        logger.warning(f"Gift delivery error ({receiver}): {e}")
+        await cq.answer("❌ Xabar yuborib bo'lmadi (foydalanuvchi botni bloklagan). Mablag'ingiz to'liq qaytarildi.", show_alert=True)
+        return
+
+    new_balance = await db.spend_vencoin(uid, price_vc)
+    if new_balance is None:
+        await cq.answer(f"❌ Balans yetarli emas! Kerak: {fmt_vc(price_vc)} VenCoin", show_alert=True)
+        return
+
+    _pending_gifts.pop(uid, None)
+    user_states.pop(uid, None)
+
+    gift_record_id = None
+    try:
+        gift_record_id = await db.save_user_gift(
+            uid, receiver, gift_id, saved_msg,
+            gift_key=str(gift_id), gift_name=gift["name"], gift_emoji=gift["emoji"],
+            price_vc=price_vc, is_anonymous=1 if is_anon else 0
+        )
+    except Exception as e:
+        logger.warning(f"save_user_gift failed: {e}")
+
+    if gift_record_id:
+        convert_kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                f"🪙 VenCoin'ga aylantirish (+{fmt_vc(converted_preview)} 🪙)",
+                callback_data=f"vc_gift_convert_{gift_record_id}"
+            )],
+            [InlineKeyboardButton("🎁 Sovg'alarim", callback_data="vc_my_gifts")],
+        ])
+        try:
+            await client.send_message(
+                receiver,
+                f"💡 Bu sovg'ani **{fmt_vc(converted_preview)} 🪙 VenCoin**'ga aylantirishingiz mumkin!",
+                reply_markup=convert_kb
+            )
+        except Exception as e:
+            logger.debug(f"Gift convert notify failed ({receiver}): {e}")
+
+    mode_label = "🎭 Anonim" if is_anon else "👤 Ochiq"
+    try:
+        await cq.message.edit_text(
+            f"✅ Sovg'a yuborildi! ({mode_label})\n\n"
+            f"{gift['emoji']} **{gift['name']}** → `{receiver}`\n"
+            f"💰 Balans: {fmt_vc(new_balance)} 🪙"
+        )
+    except Exception:
+        await cq.message.reply_text(
+            f"✅ Sovg'a yuborildi! ({mode_label})\n\n"
+            f"{gift['emoji']} **{gift['name']}** → `{receiver}`\n"
+            f"💰 Balans: {fmt_vc(new_balance)} 🪙"
+        )
+    await cq.answer("✅ Sovg'a yuborildi!")
+    try:
+        from utils.log_group import send_admin_log
+        await send_admin_log(
+            client, "transfer",
+            f"🎁 {sender_name} (`{uid}`) → `{receiver}` [{'anonim' if is_anon else 'ochiq'}]\n"
+            f"Sovg'a: {gift['emoji']} {gift['name']} ({fmt_vc(price_vc)} 🪙)\n"
+            f"Xabar: {greet[:200]}"
+        )
+    except Exception:
+        pass
 
 
 @Client.on_callback_query(filters.regex(r"^gift_hol:(\d+)$"))
