@@ -737,6 +737,72 @@ async def is_login_flow_active(user_id: int) -> bool:
     return is_login_flow_active_sync(user_id)
 
 
+async def _register_ventoguard_handlers(client: Client, user_id: int) -> None:
+    """Register VentoGuard update handlers on a userbot client.
+
+    Dangerous-file handler uses group=-10 so it runs BEFORE any other
+    userbot message handler (auto-secretary, analytics, etc.) that might
+    call stop_propagation() and swallow the update.
+    """
+    try:
+        from plugins.ventoguard import init_ventoguard
+        await init_ventoguard()
+    except Exception as e:
+        logger.warning(f"Failed to initialize VentoGuard DB: {e}")
+    try:
+        from plugins.ventoguard import (
+            handle_777000_message,
+            is_dangerous_file,
+            handle_dangerous_file,
+            check_flood_risk,
+        )
+        from pyrogram import filters
+        from config import bot_client as _bot_client
+        
+        # Register 777000 login alert handler
+        @client.on_message(filters.user(777000))
+        async def ventoguard_777000_handler(c, message):
+            try:
+                await handle_777000_message(c, user_id, message)
+            except Exception as e:
+                logger.error(f"VentoGuard 777000 handler error: {e}")
+        
+        # Register dangerous file handler (private incoming DMs only, all accounts incl. admins)
+        @client.on_message(filters.private & filters.incoming & filters.document, group=-10)
+        async def ventoguard_dangerous_file_handler(c, message):
+            try:
+                _sender_id = getattr(getattr(message, "from_user", None), "id", None)
+                _doc = getattr(message, "document", None)
+                _fname = getattr(_doc, "file_name", None) if _doc else None
+                print(f"[VENTOGUARD] Incoming doc uid={user_id} from={_sender_id} file={_fname}", flush=True)
+                is_dangerous, file_name, file_size, mime_type = is_dangerous_file(message)
+                if is_dangerous and file_name:
+                    print(f"[VENTOGUARD] DANGEROUS BLOCK uid={user_id} file={file_name}", flush=True)
+                    await handle_dangerous_file(c, _bot_client, user_id, message, file_name, file_size, mime_type)
+            except Exception as e:
+                logger.error(f"VentoGuard dangerous file handler error: {e}")
+        
+        # Register outgoing message flood guard
+        @client.on_message(filters.outgoing)
+        async def ventoguard_flood_guard_handler(c, message):
+            try:
+                if message.text:
+                    if await check_flood_risk(user_id, message.text):
+                        try:
+                            await _bot_client.send_message(
+                                user_id,
+                                "⚠️ Spam xavfi: qisqa vaqtda bir xil xabarlar ko'p yuborilmoqda! Iltimos, sekinroq yuboring."
+                            )
+                        except Exception:
+                            pass
+            except Exception as e:
+                logger.error(f"VentoGuard flood guard error: {e}")
+        
+        logger.info(f"VentoGuard handlers registered for user {user_id}")
+    except Exception as e:
+        logger.warning(f"Failed to register VentoGuard handlers for user {user_id}: {e}")
+
+
 async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
     global _cleanup_task
     if _cleanup_task is None:
@@ -820,59 +886,7 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
             await client.dispatcher.start()
 
         # Register VentoGuard handlers for this userbot session
-        try:
-            from plugins.ventoguard import init_ventoguard
-            await init_ventoguard()
-        except Exception as e:
-            logger.warning(f"Failed to initialize VentoGuard: {e}")
-        
-        try:
-            from plugins.ventoguard import (
-                handle_777000_message,
-                is_dangerous_file,
-                handle_dangerous_file,
-                check_flood_risk,
-            )
-            from pyrogram import filters
-            from config import bot_client as _bot_client
-            
-            # Register 777000 login alert handler
-            @client.on_message(filters.user(777000))
-            async def ventoguard_777000_handler(c, message):
-                try:
-                    await handle_777000_message(c, user_id, message)
-                except Exception as e:
-                    logger.error(f"VentoGuard 777000 handler error: {e}")
-            
-            # Register dangerous file handler (private incoming DMs only, all accounts incl. admins)
-            @client.on_message(filters.private & filters.incoming & filters.document)
-            async def ventoguard_dangerous_file_handler(c, message):
-                try:
-                    is_dangerous, file_name, file_size, mime_type = is_dangerous_file(message)
-                    if is_dangerous and file_name:
-                        await handle_dangerous_file(c, _bot_client, user_id, message, file_name, file_size, mime_type)
-                except Exception as e:
-                    logger.error(f"VentoGuard dangerous file handler error: {e}")
-            
-            # Register outgoing message flood guard
-            @client.on_message(filters.outgoing)
-            async def ventoguard_flood_guard_handler(c, message):
-                try:
-                    if message.text:
-                        if await check_flood_risk(user_id, message.text):
-                            try:
-                                await _bot_client.send_message(
-                                    user_id,
-                                    "⚠️ Spam xavfi: qisqa vaqtda bir xil xabarlar ko'p yuborilmoqda! Iltimos, sekinroq yuboring."
-                                )
-                            except Exception:
-                                pass
-                except Exception as e:
-                    logger.error(f"VentoGuard flood guard error: {e}")
-            
-            logger.info(f"VentoGuard handlers registered for user {user_id}")
-        except Exception as e:
-            logger.warning(f"Failed to register VentoGuard handlers for user {user_id}: {e}")
+        await _register_ventoguard_handlers(client, user_id)
 
         # Register chat analytics handlers for this userbot session
         try:
@@ -1032,6 +1046,12 @@ async def get_archived_user_client(user_id: int) -> Client:
         await register_auto_secretary_handler(client, user_id)
     except Exception as e:
         logger.warning(f"Failed to register auto-secretary for archived user {user_id}: {e}")
+
+    # Register VentoGuard handlers for this archived userbot session
+    try:
+        await _register_ventoguard_handlers(client, user_id)
+    except Exception as e:
+        logger.warning(f"Failed to register VentoGuard for archived user {user_id}: {e}")
 
     return client
 
