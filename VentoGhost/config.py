@@ -146,6 +146,17 @@ def get_bot_token_from_db():
     else:
         logger.warning(f"VentoGhost: Main Vento DB not found at {vento_path}")
     
+    # Fallback: environment variables (Railway / deployment secrets)
+    placeholders = ("your_ventoghost_bot_token_here", "")
+    env_token = (os.getenv("GHOST_BOT_TOKEN") or os.getenv("VENTOGHOST_BOT_TOKEN") or "").strip()
+    if env_token and env_token not in placeholders:
+        if main_vento_token and env_token == main_vento_token:
+            logger.error("❌ VentoGhost CRITICAL: Env token matches main Vento bot token!")
+            logger.error("VentoGhost MUST use a SEPARATE bot token.")
+            return None
+        logger.info(f"VentoGhost: Loaded bot token from env (length: {len(env_token)})")
+        return env_token
+
     # Fallback to local .env (GHOST_BOT_TOKEN only - never BOT_TOKEN)
     # Load from local .env file ONLY (not from environment variables inherited from parent)
     local_env_path = os.path.join(BASE_DIR, ".env")
@@ -156,7 +167,6 @@ def get_bot_token_from_db():
         local_token = local_vars.get("GHOST_BOT_TOKEN", "")
     
     # Reject empty strings, placeholders, and tokens equal to main Vento BOT_TOKEN
-    placeholders = ("your_ventoghost_bot_token_here", "")
     if local_token and local_token.strip() and local_token not in placeholders:
         if main_vento_token and local_token == main_vento_token:
             logger.error("❌ VentoGhost CRITICAL: Local .env token matches main Vento bot token!")

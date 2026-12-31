@@ -4,14 +4,21 @@ then exposes a single $PORT reverse proxy.
 Routing:
   /v1/*, /docs, /openapi.json, /redoc  -> VentoAPI  (127.0.0.1:8095)
   everything else (incl. WebSockets)   -> Vento     (127.0.0.1:8080)
+
+Supervision: every child service is restarted independently after a
+15-second backoff if it exits. The gateway (and Vento) stay alive
+unconditionally, so a missing VentoGhost/VentoAPI token never kills
+the container - once the admin saves tokens via /admin, the service
+comes online automatically on the next retry.
 """
 
 import asyncio
 import logging
 import os
-import signal
 import subprocess
 import sys
+import threading
+import time
 
 import aiohttp
 from aiohttp import web, WSMsgType, ClientSession, ClientTimeout
@@ -26,32 +33,18 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.getenv("PORT", "8000"))
 VENTO_PORT = int(os.getenv("VENTO_PORT", "8080"))
 API_PORT = int(os.getenv("VENTOAPI_PORT", "8095"))
+RESTART_BACKOFF = 15  # seconds
 
-SERVICES = [
-    ("Vento", os.path.join(ROOT, "Vento", "main.py"), os.path.join(ROOT, "Vento")),
-    ("VentoGhost", os.path.join(ROOT, "VentoGhost", "bot.py"), os.path.join(ROOT, "VentoGhost")),
-    ("VentoAPI", os.path.join(ROOT, "VentoAPI", "bot.py"), os.path.join(ROOT, "VentoAPI")),
-]
+SERVICES = {
+    "Vento": (os.path.join(ROOT, "Vento", "main.py"), os.path.join(ROOT, "Vento")),
+    "VentoGhost": (os.path.join(ROOT, "VentoGhost", "bot.py"), os.path.join(ROOT, "VentoGhost")),
+    "VentoAPI": (os.path.join(ROOT, "VentoAPI", "bot.py"), os.path.join(ROOT, "VentoAPI")),
+}
 
-API_PATHS = ("/v1/", "/docs", "/openapi.json", "/redoc")
-
-_processes = []
+_services = {}  # name -> {"script":..., "cwd":..., "proc":..., "restart_at":...}
+_shutdown = False
 _session = None
-
-
-def _start_services():
-    for name, script, cwd in SERVICES:
-        logger.info(f"Starting {name}: {script}")
-        proc = subprocess.Popen(
-            [sys.executable, script],
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=1,
-            universal_newlines=True,
-        )
-        _processes.append((name, proc))
-        asyncio.get_event_loop().run_in_executor(None, _pipe_output, name, proc)
+_supervisor_task = None
 
 
 def _pipe_output(name, proc):
@@ -60,6 +53,52 @@ def _pipe_output(name, proc):
             logger.info(f"[{name}] {line.rstrip()}")
     except Exception:
         pass
+
+
+def _spawn(name):
+    script, cwd = SERVICES[name]
+    logger.info(f"Starting {name}: {script}")
+    proc = subprocess.Popen(
+        [sys.executable, script],
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+        universal_newlines=True,
+    )
+    threading.Thread(target=_pipe_output, args=(name, proc), daemon=True).start()
+    return proc
+
+
+def _start_all():
+    for name in SERVICES:
+        _services[name] = {
+            "script": SERVICES[name][0],
+            "cwd": SERVICES[name][1],
+            "proc": _spawn(name),
+            "restart_at": None,
+        }
+
+
+async def _supervisor():
+    """Restart any exited child service after RESTART_BACKOFF seconds."""
+    global _shutdown
+    while not _shutdown:
+        now = time.monotonic()
+        for name, svc in _services.items():
+            proc = svc.get("proc")
+            if proc is not None and proc.poll() is not None:
+                logger.warning(
+                    f"[{name}] exited with code {proc.returncode}; "
+                    f"restart in {RESTART_BACKOFF}s"
+                )
+                svc["proc"] = None
+                svc["restart_at"] = now + RESTART_BACKOFF
+            elif proc is None and svc.get("restart_at") and now >= svc["restart_at"]:
+                svc["proc"] = _spawn(name)
+                svc["restart_at"] = None
+                logger.info(f"[{name}] restarted (pid {svc['proc'].pid})")
+        await asyncio.sleep(2)
 
 
 def _pick_backend(path: str) -> int:
@@ -142,24 +181,43 @@ async def handle(request: web.Request):
 
 
 async def health(request: web.Request):
-    return web.json_response({"status": "ok", "services": [n for n, p in _processes]})
+    status = {}
+    for name, svc in _services.items():
+        proc = svc.get("proc")
+        if proc is None:
+            status[name] = "restarting"
+        elif proc.poll() is None:
+            status[name] = "running"
+        else:
+            status[name] = f"exited({proc.returncode})"
+    return web.json_response({"status": "ok", "services": status})
 
 
 async def on_startup(app):
-    global _session
+    global _session, _supervisor_task, _shutdown
+    _shutdown = False
     _session = ClientSession()
-    _start_services()
+    _start_all()
+    _supervisor_task = asyncio.create_task(_supervisor())
 
 
 async def on_cleanup(app):
-    for name, proc in _processes:
-        logger.info(f"Stopping {name} (pid {proc.pid})")
-        proc.terminate()
-    for name, proc in _processes:
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    global _shutdown, _supervisor_task
+    _shutdown = True
+    if _supervisor_task:
+        _supervisor_task.cancel()
+    for name, svc in _services.items():
+        proc = svc.get("proc")
+        if proc and proc.poll() is None:
+            logger.info(f"Stopping {name} (pid {proc.pid})")
+            proc.terminate()
+    for name, svc in _services.items():
+        proc = svc.get("proc")
+        if proc:
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     if _session:
         await _session.close()
 

@@ -177,6 +177,17 @@ def get_bot_token_from_db():
     else:
         logger.warning(f"VentoAPI: Main Vento DB not found at {vento_path}")
     
+    # Fallback: environment variables (Railway / deployment secrets)
+    placeholders = ("your_ventoapi_bot_token_here", "")
+    env_token = (os.getenv("API_BOT_TOKEN") or os.getenv("VENTOAPI_BOT_TOKEN") or "").strip()
+    if env_token and env_token not in placeholders:
+        if main_vento_token and env_token == main_vento_token:
+            logger.error("❌ VentoAPI CRITICAL: Env token matches main Vento bot token!")
+            logger.error("VentoAPI MUST use a SEPARATE bot token.")
+            return None
+        logger.info(f"VentoAPI: Loaded bot token from env (length: {len(env_token)})")
+        return env_token
+
     # Fallback to local .env (API_BOT_TOKEN only - never BOT_TOKEN)
     # Load from local .env file ONLY (not from environment variables inherited from parent)
     local_env_path = os.path.join(BASE_DIR, ".env")
@@ -187,7 +198,6 @@ def get_bot_token_from_db():
         local_token = local_vars.get("API_BOT_TOKEN", "")
     
     # Reject empty strings, placeholders, and tokens equal to main Vento BOT_TOKEN
-    placeholders = ("your_ventoapi_bot_token_here", "")
     if local_token and local_token.strip() and local_token not in placeholders:
         if main_vento_token and local_token == main_vento_token:
             logger.error("❌ VentoAPI CRITICAL: Local .env token matches main Vento bot token!")
