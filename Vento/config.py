@@ -3,7 +3,8 @@ import os
 
 try:
     from dotenv import load_dotenv
-    load_dotenv()
+    # Railway Variables / real env ALWAYS win — .env is fallback only.
+    load_dotenv(override=False)
 except ImportError:
     pass
 
@@ -55,6 +56,12 @@ def _int_env(name: str, required: bool = True, default: int = 0) -> int:
 API_ID = _int_env("API_ID")
 API_HASH = _required_env("API_HASH")
 BOT_TOKEN = _required_env("BOT_TOKEN")
+# Diagnostic (NO token value): which env var + numeric bot id prefix before ':'
+try:
+    _tok_id = BOT_TOKEN.split(":", 1)[0] if ":" in BOT_TOKEN else "?"
+    print(f"[BOT] config: BOT_TOKEN loaded from env (token_bot_id={_tok_id})", flush=True)
+except Exception:
+    pass
 SUPER_ADMIN_ID = _int_env("SUPER_ADMIN_ID")
 SECOND_ADMIN_ID = _int_env("SECOND_ADMIN_ID", required=False, default=0)
 ADMIN_REPORT_CHAT_ID = _int_env("ADMIN_REPORT_CHAT_ID", required=False, default=0)

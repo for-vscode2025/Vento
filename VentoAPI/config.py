@@ -37,10 +37,11 @@ if os.path.exists(vento_env_path):
     parent_vars = dotenv_values(vento_env_path)
     for key, value in parent_vars.items():
         if key != "BOT_TOKEN":  # Never inherit main bot token
-            os.environ[key] = value
+            # Railway env ALWAYS wins — .env is fallback only
+            os.environ.setdefault(key, value)
 
-# Load local .env (will override parent values except BOT_TOKEN if not set locally)
-load_dotenv()
+# Load local .env (fallback only — never overrides real env vars)
+load_dotenv(override=False)
 
 # Main Vento uses bot_database.db, NOT vento.db
 # Resolved AFTER dotenv so MAIN_VENTO_DB_PATH in .env is honored (relative to BASE_DIR)

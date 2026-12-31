@@ -219,6 +219,7 @@ async def main():
     
     logger.info("Bot ishga tushmoqda...")
     print("[BOT] Starting main bot...", flush=True)
+    print("[BOT] Client mode: in_memory=True (no .session file read)", flush=True)
 
     global app
     _volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
@@ -274,6 +275,7 @@ async def main():
         api_id=API_ID,
         api_hash=API_HASH,
         bot_token=BOT_TOKEN,
+        in_memory=True,  # never read/write /data/*.session — token change always re-auths fresh
         workdir=BASE_DIR,
         plugins=dict(root="plugins"),
         workers=_ECO_WORKERS,
