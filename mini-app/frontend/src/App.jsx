@@ -1,5 +1,5 @@
 import { Component } from 'react'
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { Routes, Route, Navigate } from 'react-router-dom'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { usersApi, getInitData } from './api'
 import GlassDock from './components/GlassDock'
@@ -15,6 +15,10 @@ import Shop from './pages/Shop'
 import Holidays from './pages/Holidays'
 import VentoTV from './pages/VentoTV'
 import Settings from './pages/Settings'
+import HomeScreen from './pages/HomeScreen'
+import Weather from './pages/Weather'
+import Calculator from './pages/Calculator'
+import AppScreen from './components/AppScreen'
 import LoadingScreen from './components/LoadingScreen'
 import LandingPage from './pages/LandingPage'
 import LoginSession from './pages/LoginSession'
@@ -22,15 +26,6 @@ import AuroraBackground from './components/AuroraBackground'
 import SnowCanvas from './components/SnowCanvas'
 import DevilGame from './pages/DevilGame'
 import { initTheme } from './themes'
-
-// Store and Referrals components (simple wrappers for iOS iframe)
-function Store() {
-  return <Shop />
-}
-
-function Referrals() {
-  return <Profile />
-}
 
 initTheme()
 
@@ -151,12 +146,9 @@ export default function App() {
   const [error, setError] = useState(null)
   const [showLogin, setShowLogin] = useState(false)
   const [loginInProgress, setLoginInProgress] = useState(false)
-  const location = useLocation()
   
-  // Check if we should show iOS simulator or Devil Game
+  // Check if we should show Devil Game (legacy query param)
   const isDevilMode = new URLSearchParams(window.location.search).get("devil") === "1"
-  const isAppRoute = location.pathname.startsWith('/app/')
-  const showIOSSimulator = !isDevilMode && !isAppRoute
 
   // Forward Telegram initData to localStorage for sub-iframes
   useEffect(() => {
@@ -330,46 +322,6 @@ export default function App() {
     return <DevilGame />
   }
 
-  // Handle /app/* routes directly without Layout wrapper (for iOS iframe)
-  if (location.pathname === '/app/dashboard') {
-    return <Dashboard user={user} onStartLogin={handleStartLogin} />
-  }
-  if (location.pathname === '/app/store') {
-    return <Store />
-  }
-  if (location.pathname === '/app/referrals') {
-    return <Referrals />
-  }
-  if (location.pathname === '/app/settings') {
-    return <Settings />
-  }
-  if (location.pathname === '/app/tv') {
-    return <VentoTV />
-  }
-
-  if (showIOSSimulator) {
-    return (
-      <div style={{
-        width: '100vw',
-        height: '100vh',
-        overflow: 'hidden',
-        position: 'relative'
-      }}>
-        <iframe
-          src="/vos/index.html"
-          style={{
-            width: '100%',
-            height: '100%',
-            border: 'none',
-            display: 'block'
-          }}
-          title="iOS 26 Simulator"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-        />
-      </div>
-    )
-  }
-
   return (
     <div className="app">
       <AuroraBackground />
@@ -386,12 +338,14 @@ export default function App() {
         </div>
       )}
       <Routes>
-        <Route path="/" element={
-          <Dashboard
-            user={user}
-            onStartLogin={handleStartLogin}
-          />
-        } />
+        <Route path="/" element={<HomeScreen user={user} />} />
+        <Route path="/vencoin" element={<AppScreen title="VenCoin"><Dashboard user={user} onStartLogin={handleStartLogin} /></AppScreen>} />
+        <Route path="/tv" element={<AppScreen title="VentoTV"><VentoTV /></AppScreen>} />
+        <Route path="/shop" element={<AppScreen title="Do'kon"><Shop /></AppScreen>} />
+        <Route path="/devil" element={<DevilGame />} />
+        <Route path="/weather" element={<AppScreen title="Ob-havo"><Weather /></AppScreen>} />
+        <Route path="/calculator" element={<AppScreen title="Kalkulyator"><Calculator /></AppScreen>} />
+        <Route path="/settings" element={<AppScreen title="Sozlamalar"><Settings /></AppScreen>} />
         <Route path="/profile" element={
           <Profile
             user={user}
@@ -403,10 +357,7 @@ export default function App() {
         <Route path="/stats" element={<Stats user={user} />} />
         <Route path="/gifts" element={<Gifts />} />
         <Route path="/top" element={<Top />} />
-        <Route path="/shop" element={<Shop />} />
         <Route path="/holidays" element={<Holidays />} />
-        <Route path="/tv" element={<VentoTV />} />
-        <Route path="/settings" element={<Settings />} />
         {user?.is_admin && (
           <Route path="/admin" element={<AdminPanel user={user} />} />
         )}

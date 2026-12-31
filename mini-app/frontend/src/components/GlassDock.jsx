@@ -1,13 +1,11 @@
 import { NavLink } from 'react-router-dom'
-import { HomeIcon, GiftIcon, TrophyIcon, CalendarIcon, UserIcon, TvIcon } from './icons'
+import { CoinIcon, TvIcon, BagIcon, GearIcon } from './icons'
 
 const ITEMS = [
-  { to: '/', icon: HomeIcon, label: 'Asosiy', end: true },
+  { to: '/vencoin', icon: CoinIcon, label: 'VenCoin' },
   { to: '/tv', icon: TvIcon, label: 'VentoTV' },
-  { to: '/gifts', icon: GiftIcon, label: "Sovg'alar" },
-  { to: '/top', icon: TrophyIcon, label: 'TOP' },
-  { to: '/holidays', icon: CalendarIcon, label: 'Bayramlar' },
-  { to: '/profile', icon: UserIcon, label: 'Profil' },
+  { to: '/shop', icon: BagIcon, label: "Do'kon" },
+  { to: '/settings', icon: GearIcon, label: 'Sozlamalar' },
 ]
 
 // Floating frosted-glass bottom dock — also catches snowfall (.snow-target)
