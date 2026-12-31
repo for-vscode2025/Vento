@@ -10,6 +10,7 @@ import os
 import asyncio
 import logging
 import time
+from typing import Optional
 
 try:
     from dotenv import load_dotenv
