@@ -2360,7 +2360,8 @@ async def init_database_tables():
                 date_str VARCHAR(5) NOT NULL,
                 greeting_text TEXT,
                 days_before INTEGER DEFAULT 0,
-                last_sent_year INTEGER
+                last_sent_year INTEGER,
+                send_time TEXT DEFAULT '09:00'
             )
         ''')
         try:
@@ -2369,6 +2370,10 @@ async def init_database_tables():
             pass
         try:
             await db.execute("ALTER TABLE holidays ADD COLUMN IF NOT EXISTS last_sent_year INTEGER")
+        except Exception:
+            pass
+        try:
+            await db.execute("ALTER TABLE holidays ADD COLUMN IF NOT EXISTS send_time TEXT DEFAULT '09:00'")
         except Exception:
             pass
 
@@ -2527,6 +2532,29 @@ async def init_database_tables():
                 logger.info("Default bayramlar bazaga qo'shildi (8 ta)")
         except Exception as e:
             logger.warning(f"Holidays seed failed: {e}")
+
+        # Ensure New Year entries: 00:00 midnight + 07:00 morning greetings on 01.01
+        try:
+            async with db.execute("SELECT id, name, send_time FROM holidays WHERE date_str = '01.01'") as _cur:
+                _ny = await _cur.fetchall()
+            _ny_times = [(r[2] or "09:00") for r in _ny]
+            if "00:00" not in _ny_times:
+                _ny_named = next((r for r in _ny if r[1] == "Yangi yil"), None)
+                if _ny_named:
+                    await db.execute("UPDATE holidays SET send_time = '00:00' WHERE id = ?", (_ny_named[0],))
+                else:
+                    await db.execute(
+                        "INSERT INTO holidays (name, date_str, greeting_text, days_before, last_sent_year, send_time) VALUES (?, ?, ?, 0, NULL, '00:00')",
+                        ("Yangi yil", "01.01", "🎄 Yangi yilingiz bilan tabriklaymiz! Omad, baxt va barcha rejangiz ro'yobga chiqsin! Yangi yilingiz muborak bo'lsin! 🎉"),
+                    )
+            if "07:00" not in _ny_times:
+                await db.execute(
+                    "INSERT INTO holidays (name, date_str, greeting_text, days_before, last_sent_year, send_time) VALUES (?, ?, ?, 0, NULL, '07:00')",
+                    ("Yangi yil tongi", "01.01", "🌅 Yangi yil tongi muborak! Yangi kunga yangi umidlar, baxt va muvaffaqiyat tilaymiz. Kuningiz yorug' va shod o'tsin! ☀️🎉"),
+                )
+            await db.commit()
+        except Exception as e:
+            logger.warning(f"New Year holidays ensure failed: {e}")
         
         # Add missing columns to existing tables
         try:
@@ -3698,20 +3726,20 @@ async def get_promo_code_usage_count(promo_code_id: int):
 async def get_all_holidays():
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT id, name, date_str, greeting_text, days_before, last_sent_year FROM holidays ORDER BY date_str"
+            "SELECT id, name, date_str, greeting_text, days_before, last_sent_year, send_time FROM holidays ORDER BY date_str"
         ) as cursor:
             rows = await cursor.fetchall()
             return [{
                 "id": r[0], "name": r[1], "date_str": r[2],
                 "greeting_text": r[3], "days_before": r[4] or 0,
-                "last_sent_year": r[5],
+                "last_sent_year": r[5], "send_time": r[6] or "09:00",
             } for r in rows]
 
 
 async def get_holiday(holiday_id: int):
     async with get_db_connection() as db:
         async with db.execute(
-            "SELECT id, name, date_str, greeting_text, days_before, last_sent_year FROM holidays WHERE id = ?",
+            "SELECT id, name, date_str, greeting_text, days_before, last_sent_year, send_time FROM holidays WHERE id = ?",
             (holiday_id,)
         ) as cursor:
             row = await cursor.fetchone()
@@ -3720,21 +3748,21 @@ async def get_holiday(holiday_id: int):
             return {
                 "id": row[0], "name": row[1], "date_str": row[2],
                 "greeting_text": row[3], "days_before": row[4] or 0,
-                "last_sent_year": row[5],
+                "last_sent_year": row[5], "send_time": row[6] or "09:00",
             }
 
 
-async def add_holiday(name: str, date_str: str, greeting_text: str, days_before: int = 0):
+async def add_holiday(name: str, date_str: str, greeting_text: str, days_before: int = 0, send_time: str = "09:00"):
     async with get_db_connection() as db:
         async with db.execute(
-            "INSERT INTO holidays (name, date_str, greeting_text, days_before, last_sent_year) VALUES (?, ?, ?, ?, NULL)",
-            (name, date_str, greeting_text, int(days_before))
+            "INSERT INTO holidays (name, date_str, greeting_text, days_before, last_sent_year, send_time) VALUES (?, ?, ?, ?, NULL, ?)",
+            (name, date_str, greeting_text, int(days_before), send_time or "09:00")
         ) as cursor:
             await db.commit()
             return getattr(cursor, "lastrowid", None)
 
 
-async def update_holiday(holiday_id: int, name=None, date_str=None, greeting_text=None, days_before=None):
+async def update_holiday(holiday_id: int, name=None, date_str=None, greeting_text=None, days_before=None, send_time=None):
     sets, params = [], []
     if name is not None:
         sets.append("name = ?"); params.append(name)
@@ -3744,6 +3772,8 @@ async def update_holiday(holiday_id: int, name=None, date_str=None, greeting_tex
         sets.append("greeting_text = ?"); params.append(greeting_text)
     if days_before is not None:
         sets.append("days_before = ?"); params.append(int(days_before))
+    if send_time is not None:
+        sets.append("send_time = ?"); params.append(send_time)
     if not sets:
         return False
     params.append(holiday_id)

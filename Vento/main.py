@@ -279,7 +279,7 @@ async def main():
     logger.info("Daily session refresh ishga tushdi.")
 
     await _spawn_guarded("Holiday Scheduler", holiday_scheduler_task(app))
-    logger.info("Holiday scheduler (09:00 Asia/Tashkent) ishga tushdi.")
+    logger.info("Holiday scheduler (30s check, Asia/Tashkent) ishga tushdi.")
 
     await _spawn_guarded("Alarm Scheduler", alarm_scheduler_task(app))
     logger.info("Budilnik scheduler (15s, Asia/Tashkent) ishga tushdi.")

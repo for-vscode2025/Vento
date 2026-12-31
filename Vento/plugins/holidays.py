@@ -429,7 +429,7 @@ async def _admin_list_view(client: Client, cq: Optional[CallbackQuery] = None, m
                 dt = datetime(year, int(m), int(d)).date()
                 if dt < today:
                     dt = datetime(year + 1, int(m), int(d)).date()
-                lines.append(f"• `{h['id']}` **{h['name']}** — {h['date_str']} ({(dt - today).days} kun) · oldin {h['days_before']}k")
+                lines.append(f"• `{h['id']}` **{h['name']}** — {h['date_str']} 🕒{h.get('send_time') or '09:00'} ({(dt - today).days} kun) · oldin {h['days_before']}k")
             except Exception:
                 lines.append(f"• `{h['id']}` **{h['name']}** — {h['date_str']}")
             buttons.append(InlineKeyboardButton(f"🎉 {h['name'][:20]}", callback_data=f"hol_adm_{h['id']}"))
@@ -468,6 +468,7 @@ async def hol_adm_view_callback(client: Client, cq: CallbackQuery):
     text = (
         f"🎉 **{h['name']}**\n\n"
         f"📅 Sana: `{h['date_str']}`\n"
+        f"🕒 Yuborish vaqti: **{h.get('send_time') or '09:00'}** (Toshkent)\n"
         f"⏰ Nechta kun oldin: **{h['days_before']}**\n"
         f"📝 Tabriknoma:\n{greet}\n\n"
         f"Oxirgi yuborilgan yil: `{h['last_sent_year'] or '—'}`"
@@ -479,6 +480,7 @@ async def hol_adm_view_callback(client: Client, cq: CallbackQuery):
         ],
         [
             InlineKeyboardButton("⏰ Kun oldin", callback_data=f"hol_adm_e_days_{hid}"),
+            InlineKeyboardButton("🕒 Vaqt", callback_data=f"hol_adm_e_time_{hid}"),
             InlineKeyboardButton("📝 Tabriknoma", callback_data=f"hol_adm_e_greet_{hid}"),
         ],
         [InlineKeyboardButton("🗑 O'chirish", callback_data=f"hol_adm_del_{hid}")],
@@ -488,7 +490,7 @@ async def hol_adm_view_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
-@Client.on_callback_query(filters.regex(r"^hol_adm_e_(name|date|days|greet)_(\d+)$"))
+@Client.on_callback_query(filters.regex(r"^hol_adm_e_(name|date|days|time|greet)_(\d+)$"))
 async def hol_adm_edit_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_vencoin(cq.from_user.id):
         await cq.answer("❌ Ruxsat yo'q.", show_alert=True)
@@ -498,6 +500,7 @@ async def hol_adm_edit_callback(client: Client, cq: CallbackQuery):
         "name": "✏️ Yangi **nom**ni yuboring:",
         "date": "📅 Yangi **sana**ni yuboring (`DD.MM`):",
         "days": "⏰ Nechta **kun oldin** yuborilsin? (`0` =, `1` = 1 kun oldin):",
+        "time": "🕒 Yangi **yuborish vaqti**ni yuboring (`HH:MM`, masalan `07:00` yoki `00:00`):",
         "greet": "📝 Yangi **tabriknoma** matnini yuboring:",
     }
     user_states[cq.from_user.id] = f"adm_hol_edit|{field}|{hid}"
@@ -549,7 +552,7 @@ async def hol_adm_add_callback(client: Client, cq: CallbackQuery):
     _user_drafts[cq.from_user.id] = {"step": "name", "data": {}, "ts": time.time()}
     user_states[cq.from_user.id] = "adm_hol_add"
     await cq.message.edit_text(
-        "➕ **Yangi bayram qo'shish**\n\n1/4 — Bayram **nomini** yuboring:",
+        "➕ **Yangi bayram qo'shish**\n\n1/5 — Bayram **nomini** yuboring:",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="adm_holidays")]])
     )
     await cq.answer()
@@ -607,6 +610,11 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
                 await message.reply_text("❌ 0-30 orasidagi butun son yuboring:")
                 return
             value = int(text)
+        elif field == "time":
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text):
+                await message.reply_text("❌ Vaqt formati noto'g'ri. `HH:MM` ko'rinishida yuboring (masalan `07:00`, `00:00`, `23:59`):")
+                return
+            value = text
         elif field == "name":
             if len(text) < 2 or len(text) > 100:
                 await message.reply_text("❌ Nom 2-100 belgi orasida bo'lsin:")
@@ -618,7 +626,7 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
                 return
             value = text
 
-        field_map = {"name": "name", "date": "date_str", "days": "days_before", "greet": "greeting_text"}
+        field_map = {"name": "name", "date": "date_str", "days": "days_before", "time": "send_time", "greet": "greeting_text"}
         await db.update_holiday(hid, **{field_map[field]: value})
         user_states.pop(uid, None)
         await message.reply_text(f"✅ `{field}` yangilandi.")
@@ -641,7 +649,7 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
                 return
             draft["data"]["name"] = text
             draft["step"] = "date"
-            await message.reply_text("2/4 — Sanani yuboring (`DD.MM`, masalan `21.03`):")
+            await message.reply_text("2/5 — Sanani yuboring (`DD.MM`, masalan `21.03`):")
         elif step == "date":
             m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})", text)
             if not m or not (1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(1)) <= 31):
@@ -649,37 +657,55 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
                 return
             draft["data"]["date_str"] = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}"
             draft["step"] = "days"
-            await message.reply_text("3/4 — Nechta kun oldin yuborilsin? (`0` =, `1`, `2`...):")
+            await message.reply_text("3/5 — Nechta kun oldin yuborilsin? (`0` =, `1`, `2`...):")
         elif step == "days":
             if not text.isdigit() or int(text) > 30:
                 await message.reply_text("❌ 0-30 orasidagi butun son yuboring:")
                 return
             draft["data"]["days_before"] = int(text)
+            draft["step"] = "time"
+            await message.reply_text("4/5 — Yuborish vaqtini yuboring (`HH:MM`, masalan `09:00`, `00:00`, `07:30`):")
+        elif step == "time":
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", text):
+                await message.reply_text("❌ Vaqt formati noto'g'ri. `HH:MM` ko'rinishida yuboring (masalan `09:00`):")
+                return
+            draft["data"]["send_time"] = text
             draft["step"] = "greeting"
-            await message.reply_text("4/4 — Tabriknoma matnini yuboring:")
+            await message.reply_text("5/5 — Tabriknoma matnini yuboring:")
         elif step == "greeting":
             if len(text) < 2:
                 await message.reply_text("❌ Tabriknoma bo'sh bo'lishi mumkin emas:")
                 return
             d = draft["data"]
-            await db.add_holiday(d["name"], d["date_str"], text, d.get("days_before", 0))
+            await db.add_holiday(d["name"], d["date_str"], text, d.get("days_before", 0), d.get("send_time", "09:00"))
             _user_drafts.pop(uid, None)
             user_states.pop(uid, None)
-            await message.reply_text(f"✅ Bayram qo'shildi: **{d['name']}** ({d['date_str']})")
+            await message.reply_text(f"✅ Bayram qo'shildi: **{d['name']}** ({d['date_str']} 🕒{d.get('send_time', '09:00')})")
             await _admin_list_view(client, message=message)
         return
 
 
 # ===================== Scheduler =====================
 
-async def run_daily_greetings(client: Client):
-    """Send birthday-eve and holiday greetings. Called once daily at 09:00 Tashkent."""
-    now = _now()
-    today = now.date()
+_last_birthday_date = None
+
+
+def _holiday_date_this_or_next_year(date_str: str, today):
+    """Return (date, year) for MM.DD: this year if not past, else next year."""
+    try:
+        m, d = date_str.split(".")[:2]
+        hol = datetime(today.year, int(m), int(d)).date()
+        if hol < today:
+            hol = datetime(today.year + 1, int(m), int(d)).date()
+        return hol, hol.year
+    except Exception:
+        return None, None
+
+
+async def _run_birthday_greetings(client: Client, today):
+    """Send birthday-eve greetings for tomorrow's birthdays (once per day)."""
     tomorrow = today + timedelta(days=1)
     year = today.year
-
-    # --- Birthdays: tomorrow's DD.MM ---
     try:
         mmdd = tomorrow.strftime("%d.%m")
         birthdays = await db.get_birthdays_for_mmdd(mmdd, year)
@@ -737,56 +763,69 @@ async def run_daily_greetings(client: Client):
     except Exception as e:
         logger.error(f"Birthday scheduler error: {e}")
 
-    # --- Holidays ---
+
+async def _send_due_holidays(client: Client, today, now_hm: str):
+    """Send every holiday whose date is today, send_time <= now, not yet sent this year.
+    Acts as automatic catch-up after restarts."""
     try:
         holidays = await db.get_all_holidays()
-        for h in holidays:
-            try:
-                m, d = h["date_str"].split(".")[:2]
-                hol_date = datetime(year, int(m), int(d)).date()
-            except Exception:
-                continue
-            delta = (hol_date - today).days
-            if delta == (h.get("days_before") or 0) and h.get("last_sent_year") != year:
-                users = await db.get_all_users()
-                try:
-                    notify_map = await db.get_notify_holidays_map()
-                except Exception:
-                    notify_map = {}
-                ids = [u["user_id"] for u in users if notify_map.get(u["user_id"], 1)]
-                from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
-                markup = _IKM([[_IKB("🎁 Sovg'a yuborish", callback_data=f"gift_hol:{h['id']}")]])
-                sent, failed = await broadcast_text(
-                    client, h.get("greeting_text") or f"🎉 {h['name']} bilan tabriklaymiz!",
-                    ids, markup=markup
-                )
-                logger.info(f"Holiday '{h['name']}' broadcast: sent={sent} failed={failed}")
-                try:
-                    await db.mark_holiday_sent(h["id"], year)
-                except Exception as e:
-                    logger.warning(f"mark_holiday_sent failed: {e}")
     except Exception as e:
-        logger.error(f"Holiday scheduler error: {e}")
+        logger.error(f"Holiday fetch error: {e}")
+        return
+    for h in holidays:
+        try:
+            hol_date, target_year = _holiday_date_this_or_next_year(h["date_str"], today)
+            if hol_date is None or hol_date != today:
+                continue
+            send_time = h.get("send_time") or "09:00"
+            if now_hm < send_time:
+                continue
+            if h.get("last_sent_year") == target_year:
+                continue
+            users = await db.get_all_users()
+            try:
+                notify_map = await db.get_notify_holidays_map()
+            except Exception:
+                notify_map = {}
+            ids = [u["user_id"] for u in users if notify_map.get(u["user_id"], 1)]
+            from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
+            markup = _IKM([[_IKB("🎁 Sovg'a yuborish", callback_data=f"gift_hol:{h['id']}")]])
+            sent, failed = await broadcast_text(
+                client, h.get("greeting_text") or f"🎉 {h['name']} bilan tabriklaymiz!",
+                ids, markup=markup
+            )
+            logger.info(f"Holiday '{h['name']}' ({send_time}) broadcast: sent={sent} failed={failed}")
+            try:
+                await db.mark_holiday_sent(h["id"], target_year)
+            except Exception as e:
+                logger.warning(f"mark_holiday_sent failed: {e}")
+        except Exception as e:
+            logger.error(f"Holiday '{h.get('name')}' send error: {e}")
 
 
 async def holiday_scheduler_task(client: Client):
-    """Daily scheduler: wakes at 09:00 Asia/Tashkent and sends greetings."""
-    global _last_scheduler_date
+    """Precision scheduler: checks every 30s (Asia/Tashkent UTC+5) for due
+    birthdays (once daily at/after 09:00) and per-holiday send_time greetings.
+    Catch-up safe: any holiday whose send_time already passed today and was
+    not sent this year will fire on the next check."""
+    global _last_birthday_date
     while True:
         try:
             now = _now()
-            target = now.replace(hour=9, minute=0, second=0, microsecond=0)
-            if now >= target:
-                target += timedelta(days=1)
-            await asyncio.sleep(max(1.0, (target - now).total_seconds()))
+            today = now.date()
+            now_hm = f"{now.hour:02d}:{now.minute:02d}"
 
-            today = _now().date()
-            if _last_scheduler_date == today:
-                continue
-            _last_scheduler_date = today
-            await run_daily_greetings(client)
+            # Birthdays: once daily at/after 09:00 Tashkent (eve-of greeting)
+            if _last_birthday_date != today and now_hm >= "09:00":
+                _last_birthday_date = today
+                await _run_birthday_greetings(client, today)
+
+            # Holidays: per-row send_time, catch-up enabled
+            await _send_due_holidays(client, today, now_hm)
+
+            await asyncio.sleep(30)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.error(f"Holiday scheduler loop error: {e}")
-            await asyncio.sleep(3600)
+            await asyncio.sleep(60)
