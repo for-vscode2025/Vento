@@ -1254,6 +1254,8 @@ async def menu_button_handler(client: Client, message: Message):
                 await my_cabinet_handler(client, message)
             except Exception as e:
                 logger.error(f"My Cabinet error: {e}")
+                import traceback
+                traceback.print_exc()
                 await message.reply_text("❌ Kabinetni ochishda xatolik.")
             await message.stop_propagation()
             return
@@ -1288,7 +1290,13 @@ async def my_cabinet_handler(client: Client, message: Message):
     user = message.from_user
     
     # Basic profile info
-    full_name = user.first_name + (f" {user.last_name}" if user.last_name else "")
+    full_name = (user.first_name or "") + (f" {user.last_name}" if user.last_name else "")
+    if not full_name.strip():
+        full_name = "Foydalanuvchi"
+    # Strip Telegram-Markdown special chars from user-controlled values
+    # (legacy parse_mode="Markdown" breaks on *_[]()~`| in names)
+    _md_strip = "*_[]()~`|"
+    full_name = "".join(c for c in full_name if c not in _md_strip)
     username = f"@{user.username}" if user.username else "❌ Yo'q"
     
     lines = [

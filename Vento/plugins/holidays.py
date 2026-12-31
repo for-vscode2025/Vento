@@ -923,7 +923,13 @@ async def _send_due_holidays(client: Client, today, now_hm: str):
             hol_date, target_year = _holiday_date_this_or_next_year(h["date_str"], today)
             if hol_date is None or hol_date != today:
                 continue
-            send_time = h.get("send_time") or "09:00"
+            send_time = (h.get("send_time") or "09:00").strip()
+            # Normalize "H:MM" -> "HH:MM" so lexicographic compare with now_hm works
+            try:
+                _sh, _sm = send_time.split(":")[:2]
+                send_time = f"{int(_sh):02d}:{int(_sm):02d}"
+            except Exception:
+                send_time = "09:00"
             if now_hm < send_time:
                 continue
             if h.get("last_sent_year") == target_year:
@@ -938,6 +944,13 @@ async def _send_due_holidays(client: Client, today, now_hm: str):
             except Exception:
                 notify_map = {}
             ids = [int(u) for u in ids if notify_map.get(int(u), 1)]
+            # Always include admins — they must receive scheduled greetings too
+            try:
+                from config import ADMIN_IDS as _ADMIN_IDS
+                _admin_set = {int(a) for a in (_ADMIN_IDS or []) if a}
+                ids = list(dict.fromkeys(ids + [a for a in _admin_set if a not in ids]))
+            except Exception:
+                pass
             logger.info(f"[HOLIDAY] Due: '{h['name']}' id={h['id']} date={h['date_str']} send_time={send_time} -> {len(ids)} recipients")
             if not ids:
                 logger.warning(f"[HOLIDAY] '{h['name']}' has 0 recipients — marking sent anyway")
@@ -969,6 +982,7 @@ async def holiday_scheduler_task(client: Client):
             now = _now()
             today = now.date()
             now_hm = f"{now.hour:02d}:{now.minute:02d}"
+            logger.info(f"[HOLIDAY] Tick {now_hm} ({today})")
 
             # Birthdays: once daily at/after 09:00 Tashkent (eve-of greeting)
             if _last_birthday_date != today and now_hm >= "09:00":
