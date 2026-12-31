@@ -574,14 +574,6 @@ async def input_handler(client, message):
         active_requests.discard(int(user_id))
 
 
-class _NamedBytesIO(io.BytesIO):
-    """BytesIO with a .name attribute so Pyrogram can detect the file extension."""
-
-    def __init__(self, name):
-        super().__init__()
-        self.name = name
-
-
 def _story_media_kind(story):
     if getattr(story, "photo", None):
         return "photo"
@@ -769,9 +761,10 @@ async def _storycount_callback_impl(client, callback):
                 async with dl_sem:
                     story = chunk[j]
                     ext = "jpg" if info["kind"] == "photo" else "mp4" if info["kind"] == "video" else "bin"
-                    buf = _NamedBytesIO(f"story_{chunk_start + j + 1}.{ext}")
-                    await helper.download_media(story, file_name=buf)
-                    buf.seek(0)
+                    buf = await helper.download_media(story, in_memory=True)
+                    if buf is None:
+                        return
+                    buf.name = f"story_{chunk_start + j + 1}.{ext}"
                     bufs[j] = buf
 
             await asyncio.gather(*[_dl(j) for j in range(len(chunk))])
