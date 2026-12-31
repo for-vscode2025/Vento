@@ -120,14 +120,29 @@ export default function Dashboard({ user, onStartLogin }) {
     window.dispatchEvent(new CustomEvent('vento:snow-set', { detail: !snowOn }))
   }
 
+  // Live countdown: anchor to a deadline so it ticks every second (hooks must stay above early return)
+  const claimDeadlineRef = useRef(null)
+  useEffect(() => {
+    if (dash?.next_claim_in_sec != null) {
+      claimDeadlineRef.current = Date.now() + dash.next_claim_in_sec * 1000
+    }
+  }, [dash])
+
   if (!dash) {
     return <div className="page"><div className="loading-screen" style={{ height: '60vh' }}><div className="spinner" /></div></div>
   }
 
   const name = dash.first_name || user?.first_name || 'Foydalanuvchi'
   const streakDay = dash.streak_days || 0
-  const claimIn = dash.next_claim_in_sec ?? 0
-  const eventSec = dash.next_event?.seconds_left ?? null
+  const claimIn = claimDeadlineRef.current
+    ? Math.max(0, Math.floor((claimDeadlineRef.current - now) / 1000))
+    : (dash.next_claim_in_sec ?? 0)
+  // Filter out already-elapsed events — only highlight the next upcoming one
+  const rawEvent = dash.next_event
+  const nextEvent = rawEvent && (rawEvent.seconds_left ?? 0) > 0 ? rawEvent : null
+  const upcomingHoliday = !nextEvent
+    ? (dash.holidays || []).find(h => (h.days_left ?? 0) > 0) || null
+    : null
   const isAdmin = !!user?.is_admin
   const hasSession = dash.has_session ?? sessionStatus?.has_session ?? null
   const fmtVc = (v) => {
@@ -326,7 +341,7 @@ export default function Dashboard({ user, onStartLogin }) {
             </button>
             <button
               className="btn snow-target"
-              style={{ width: 'auto', padding: '10px 14px', fontSize: 12, background: 'rgba(125,211,252,0.12)', border: '1px solid rgba(125,211,252,0.35)', color: '#bae6fd' }}
+              style={{ width: 'auto', padding: '10px 14px', fontSize: 12, background: 'rgba(125,211,252,0.12)', border: '1px solid rgba(125,211,252,0.35)', color: '#bae6fd', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
               onClick={doBuyFreeze}
               disabled={busy || (!isAdmin && dash.streak_freezes >= dash.freeze_max)}
             >
@@ -345,14 +360,14 @@ export default function Dashboard({ user, onStartLogin }) {
           <CalendarIcon size={20} />
           <span style={{ fontWeight: 700, fontSize: 14 }}>Eng yaqin bayram / tug'ilgan kun</span>
         </div>
-        {dash.next_event ? (
+        {nextEvent ? (
           <>
             <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
-              {dash.next_event.type === 'birthday' ? <CakeIcon size={17} /> : <CalendarIcon size={17} />}
-              {dash.next_event.name}
+              {nextEvent.type === 'birthday' ? <CakeIcon size={17} /> : <CalendarIcon size={17} />}
+              {nextEvent.name}
             </div>
             <div className="countdown-row">
-              {fmtDHMS(dash.next_event.seconds_left).split(' : ').map((part, i) => (
+              {fmtDHMS(nextEvent.seconds_left).split(' : ').map((part, i) => (
                 <span key={i} style={{ display: 'contents' }}>
                   {i > 0 && <span className="cd-sep">:</span>}
                   <span className="cd-box">{part}</span>
@@ -361,6 +376,11 @@ export default function Dashboard({ user, onStartLogin }) {
             </div>
             <div style={{ fontSize: 10, color: 'var(--text-muted)', textAlign: 'center', marginTop: 6 }}>KUN : SOAT : DAQIQA : SONIYA</div>
           </>
+        ) : upcomingHoliday ? (
+          <div style={{ fontSize: 15, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <CalendarIcon size={17} /> {upcomingHoliday.name}
+            <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-muted)' }}>{upcomingHoliday.days_left} kundan keyin</span>
+          </div>
         ) : (
           <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>Ma'lumot yo'q</div>
         )}

@@ -110,7 +110,7 @@ export default function Shop() {
   const freezes = dash?.streak_freezes ?? 0
 
   return (
-    <div className="page">
+    <div className="page" style={{ paddingBottom: '7rem' }}>
       <PageHeader icon="🛍" title="Do'kon" subtitle="VenCoin bilan foydali buyumlar" />
 
       <div className="winter-hero glass snow-target" style={{ padding: 18, marginBottom: 16, borderRadius: 20 }}>
@@ -128,9 +128,9 @@ export default function Shop() {
       {/* ===== 3D Streak Freeze card ===== */}
       <div className="gift3d-scene" style={{ marginBottom: 16 }}>
         <div className="gift3d snow-target" style={{ padding: '20px 16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div className="earn-ico" style={{ width: 46, height: 46 }}><FreezeIcon size={26} /></div>
-            <div style={{ flex: 1, textAlign: 'left' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div className="earn-ico" style={{ width: 46, height: 46, flexShrink: 0 }}><FreezeIcon size={26} /></div>
+            <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
               <div style={{ fontWeight: 800, fontSize: 16 }}>Streak Muzlatgichi</div>
               <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
                 1 kunlik uzilishni qoplaydi · {dash?.freeze_price ?? 15} <CoinIcon size={11} />
@@ -138,7 +138,7 @@ export default function Shop() {
             </div>
             <button
               className="btn btn-primary snow-target"
-              style={{ width: 'auto', padding: '10px 16px', fontSize: 13 }}
+              style={{ width: 'auto', padding: '10px 16px', fontSize: 13, flexShrink: 0, whiteSpace: 'nowrap' }}
               disabled={busy || (dash && !dash.is_admin && freezes >= freezeMax)}
               onClick={buyFreeze}
             >

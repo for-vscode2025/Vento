@@ -296,6 +296,9 @@ export default function App() {
   if (location.pathname === '/app/settings') {
     return <Settings />
   }
+  if (location.pathname === '/app/tv') {
+    return <VentoTV />
+  }
 
   if (showIOSSimulator) {
     return (
