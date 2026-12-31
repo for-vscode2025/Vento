@@ -245,6 +245,23 @@ def update_cooldown(user_id):
         """, (user_id,))
 
 
+def get_cooldown_remaining(user_id, seconds):
+    """Return remaining cooldown seconds for user (0 if none/expired)."""
+    import time
+    with get_ghost_db() as conn:
+        cur = conn.execute("""
+            SELECT last_request FROM cooldowns WHERE user_id = ?
+        """, (user_id,))
+        row = cur.fetchone()
+        if not row:
+            return 0
+        last = row[0]
+        if isinstance(last, str):
+            from datetime import datetime
+            last = datetime.fromisoformat(last).timestamp()
+        return max(0, int(seconds - (time.time() - last)))
+
+
 def get_helper_account():
     with get_ghost_db() as conn:
         cur = conn.execute("SELECT id, phone, session_file, is_linked FROM helper_account WHERE id = 1")

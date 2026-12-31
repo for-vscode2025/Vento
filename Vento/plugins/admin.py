@@ -569,14 +569,32 @@ def _vg_ghost_dir():
     return Path(__file__).resolve().parents[2] / "VentoGhost"
 
 
+def _vg_helper_data_dir():
+    """VentoGhost data dir: Railway volume / absolute VENTO_DATA_DIR > local VentoGhost/data."""
+    import os
+    volume = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+    if volume:
+        return Path(volume) / "ventoghost"
+    vdata = os.getenv("VENTO_DATA_DIR", "").strip()
+    if vdata and os.path.isabs(vdata):
+        return Path(vdata) / "ventoghost"
+    return _vg_ghost_dir() / "data"
+
+
+def _vg_helper_db_path():
+    return _vg_helper_data_dir() / "ghost.db"
+
+
 def _vg_helper_session_path():
-    return _vg_ghost_dir() / "data" / "sessions" / "ghost_helper"
+    return _vg_helper_data_dir() / "sessions" / "ghost_helper"
 
 
 def _vg_helper_session_exists():
     ghost_dir = _vg_ghost_dir()
+    data_dir = _vg_helper_data_dir()
     candidates = [
-        ghost_dir / "data" / "sessions" / "ghost_helper.session",
+        data_dir / "sessions" / "ghost_helper.session",
+        data_dir / "ghost_helper.session",
         ghost_dir / "ghost_helper.session",
     ]
     return any(p.exists() for p in candidates)
@@ -584,7 +602,7 @@ def _vg_helper_session_exists():
 
 def _vg_helper_db_read():
     import sqlite3
-    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    ghost_db = _vg_helper_db_path()
     if not ghost_db.exists():
         return None
     try:
@@ -600,7 +618,7 @@ def _vg_helper_db_read():
 
 def _vg_helper_db_set_linked(phone, session_file):
     import sqlite3
-    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    ghost_db = _vg_helper_db_path()
     try:
         ghost_db.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(ghost_db))
@@ -614,7 +632,7 @@ def _vg_helper_db_set_linked(phone, session_file):
 
 def _vg_helper_db_unlink():
     import sqlite3
-    ghost_db = _vg_ghost_dir() / "data" / "ghost.db"
+    ghost_db = _vg_helper_db_path()
     if not ghost_db.exists():
         return
     try:
@@ -768,9 +786,8 @@ async def vg_helper_unlink_callback(client: Client, cq: CallbackQuery):
         await cq.answer("❌ Ruxsat yo'q!", show_alert=True)
         return
     from pathlib import Path
-    ghost_dir = _vg_ghost_dir()
     removed = False
-    for base in (ghost_dir / "data" / "sessions", ghost_dir):
+    for base in (_vg_helper_session_path().parent, _vg_helper_data_dir(), _vg_ghost_dir()):
         for suffix in (".session", ".session-journal", ".session-wal", ".session-shm"):
             p = base / f"ghost_helper{suffix}"
             try:

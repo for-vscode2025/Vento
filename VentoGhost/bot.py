@@ -33,6 +33,8 @@ admin_states = {}
 key_wizard_states = {}
 verification_codes = {}
 story_selection_cache = {}
+active_requests = set()
+ACTIVE_BUSY_TEXT = "⏳ Siz allaqachon so'rov yuborgansiz, avvalgi jarayon tugashi va natijasini kuting."
 
 USERNAME_PATTERN = r'^@?([a-zA-Z0-9_]{5,32})$'
 USER_ID_PATTERN = r'^\d{1,15}$'
@@ -489,10 +491,13 @@ async def input_handler(client, message):
     if db.is_user_banned(user_id):
         await message.reply_text("❌ Siz bloklangansiz.")
         return
-    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
-        await message.reply_text(f"⏳ {config.COOLDOWN_SECONDS} soniya kuting.")
+    if user_id in active_requests:
+        await message.reply_text(ACTIVE_BUSY_TEXT)
         return
-    db.update_cooldown(user_id)
+    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
+        remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
+        await message.reply_text(f"⏳ Iltimos, yana {remaining} soniya kuting.")
+        return
     db.record_user(user_id, message.from_user.username, message.from_user.first_name)
     if config.FORCE_JOIN_CHANNEL:
         try:
@@ -519,35 +524,41 @@ async def input_handler(client, message):
         if not success:
             await message.reply_text(f"❌ {new_balance}")
             return
-    if parsed["type"] == "post":
-        msg = await fetch_post(helper, parsed.get("username"), parsed["msg_id"], parsed.get("channel_id"))
-        if msg:
-            if check_free_quota(user_id):
-                use_free_quota(user_id)
-            db.record_stat(user_id, "post", f"{parsed.get('username') or parsed.get('channel_id')}/{parsed['msg_id']}")
-            if msg.media:
-                temp_path = None
-                try:
-                    with tempfile.NamedTemporaryFile(delete=False) as f:
-                        temp_path = f.name
-                    await helper.download_media(msg, file_name=temp_path)
-                    if msg.photo:
-                        await client.send_photo(message.chat.id, temp_path, caption=msg.caption)
-                    elif msg.video:
-                        await client.send_video(message.chat.id, temp_path, caption=msg.caption)
-                    elif msg.document:
-                        await client.send_document(message.chat.id, temp_path, caption=msg.caption)
-                finally:
-                    if temp_path and os.path.exists(temp_path):
-                        os.unlink(temp_path)
+    active_requests.add(user_id)
+    try:
+        if parsed["type"] == "post":
+            msg = await fetch_post(helper, parsed.get("username"), parsed["msg_id"], parsed.get("channel_id"))
+            db.update_cooldown(user_id)
+            if msg:
+                if check_free_quota(user_id):
+                    use_free_quota(user_id)
+                db.record_stat(user_id, "post", f"{parsed.get('username') or parsed.get('channel_id')}/{parsed['msg_id']}")
+                if msg.media:
+                    temp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(delete=False) as f:
+                            temp_path = f.name
+                        await helper.download_media(msg, file_name=temp_path)
+                        if msg.photo:
+                            await client.send_photo(message.chat.id, temp_path, caption=msg.caption)
+                        elif msg.video:
+                            await client.send_video(message.chat.id, temp_path, caption=msg.caption)
+                        elif msg.document:
+                            await client.send_document(message.chat.id, temp_path, caption=msg.caption)
+                    finally:
+                        if temp_path and os.path.exists(temp_path):
+                            os.unlink(temp_path)
+                else:
+                    await client.send_message(message.chat.id, msg.text or msg.caption or "")
             else:
-                await client.send_message(message.chat.id, msg.text or msg.caption or "")
-        else:
-            await message.reply_text("❌ Post topilmadi.")
-    elif parsed["type"] in ("username", "user_id"):
-        target = parsed.get("username") or parsed.get("user_id")
-        db.record_stat(user_id, "profile", str(target))
-        await message.reply_text(f"👤 **{target}**\n\nQaysi ma'lumot?", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📸 Stories", callback_data=f"stories_{target}"), InlineKeyboardButton("📰 Postlar", callback_data=f"posts_{target}")]]))
+                await message.reply_text("❌ Post topilmadi.")
+        elif parsed["type"] in ("username", "user_id"):
+            target = parsed.get("username") or parsed.get("user_id")
+            db.record_stat(user_id, "profile", str(target))
+            db.update_cooldown(user_id)
+            await message.reply_text(f"👤 **{target}**\n\nQaysi ma'lumot?", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📸 Stories", callback_data=f"stories_{target}"), InlineKeyboardButton("📰 Postlar", callback_data=f"posts_{target}")]]))
+    finally:
+        active_requests.discard(user_id)
 
 
 class _NamedBytesIO(io.BytesIO):
@@ -616,10 +627,13 @@ async def stories_callback(client, callback):
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
         return
-    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
-        await callback.answer("⏳ Kuting.")
+    if user_id in active_requests:
+        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
         return
-    db.update_cooldown(user_id)
+    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
+        remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
+        await callback.answer(f"⏳ Iltimos, yana {remaining} soniya kuting.", show_alert=True)
+        return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
@@ -637,7 +651,12 @@ async def stories_callback(client, callback):
         return
     max_limit = getattr(config, "MAX_STORIES_LIMIT", 10)
     await _safe_edit(callback, "⏳ Storylar tekshirilmoqda, biroz kuting...")
-    stories = await fetch_stories(helper, target, limit=100)
+    active_requests.add(user_id)
+    try:
+        stories = await fetch_stories(helper, target, limit=100)
+    finally:
+        active_requests.discard(user_id)
+    db.update_cooldown(user_id)
     if not stories:
         await _safe_edit(callback, "❌ Story topilmadi yoki maxfiy qilingan.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
         return
@@ -654,6 +673,9 @@ async def stories_callback(client, callback):
 @app.on_callback_query(filters.regex(r"^storycount_"))
 async def storycount_callback(client, callback):
     user_id = callback.from_user.id
+    if user_id in active_requests:
+        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        return
     rest = callback.data[len("storycount_"):]
     target, count_str = rest.rsplit("_", 1)
     try:
@@ -688,6 +710,7 @@ async def storycount_callback(client, callback):
                 pass
             await asyncio.sleep(4)
 
+    active_requests.add(user_id)
     action_task = asyncio.create_task(_keep_chat_action())
     try:
         try:
@@ -751,8 +774,10 @@ async def storycount_callback(client, callback):
                         except Exception:
                             pass
                         bufs[j] = None
+        db.update_cooldown(user_id)
     finally:
         action_task.cancel()
+        active_requests.discard(user_id)
     story_selection_cache.pop(user_id, None)
     await _safe_edit(callback, f"✅ {sent} ta story muvaffaqiyatli yuklandi!", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
 
@@ -764,10 +789,13 @@ async def posts_callback(client, callback):
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
         return
-    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
-        await callback.answer("⏳ Kuting.")
+    if user_id in active_requests:
+        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
         return
-    db.update_cooldown(user_id)
+    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
+        remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
+        await callback.answer(f"⏳ Iltimos, yana {remaining} soniya kuting.", show_alert=True)
+        return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
@@ -784,12 +812,14 @@ async def posts_callback(client, callback):
         await callback.answer("❌ Helper bog'lanmagan.")
         return
     await callback.answer("📰 Yuklanmoqda...")
+    active_requests.add(user_id)
     try:
         chat = await helper.get_chat(target)
         messages = []
         async for msg in helper.get_chat_history(chat.id, limit=5):
             messages.append(msg)
         if not messages:
+            db.update_cooldown(user_id)
             await _safe_edit(callback, "❌ Postlar topilmadi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
             return
         if check_free_quota(user_id):
@@ -820,10 +850,13 @@ async def posts_callback(client, callback):
                 sent += 1
             except Exception as e:
                 logger.error(f"Error sending post: {e}")
+        db.update_cooldown(user_id)
         await _safe_edit(callback, f"✅ {sent} ta post yuborildi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
     except Exception as e:
         logger.error(f"Error fetching posts: {e}")
         await _safe_edit(callback, "❌ Xatolik yuz berdi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
+    finally:
+        active_requests.discard(user_id)
 
 
 async def _render_admin_panel(callback):
