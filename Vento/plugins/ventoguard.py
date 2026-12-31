@@ -33,7 +33,11 @@ DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "vent
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 # Dangerous file extensions
-DANGEROUS_EXTENSIONS = {".apk", ".exe", ".bat", ".scr"}
+DANGEROUS_EXTENSIONS = {
+    ".apk", ".exe", ".bat", ".scr", ".msi", ".dll", ".com", ".pif",
+    ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".hta", ".lnk", ".reg", ".jar", ".cpl", ".inf", ".iso", ".img",
+}
 DANGEROUS_MIME_TYPES = {
     "application/vnd.android.package-archive",
     "application/x-msdownload",
@@ -489,32 +493,38 @@ async def handle_dangerous_file(
     """
     archive_chat_id = await get_guard_archive_chat_id()
     if not archive_chat_id:
-        logger.warning(f"No archive chat set for dangerous file handling")
-        return
+        logger.warning(f"No archive chat set for dangerous file handling — deleting anyway")
     
     try:
-        # Archive the message
-        archived_msg = await user_client.copy_message(
-            archive_chat_id,
-            message.chat.id,
-            message.id
-        )
-        
-        archive_msg_id = archived_msg.id
-        
-        # Delete from original chat
-        try:
-            await message.delete()
-        except (ChatWriteForbidden, UserBannedInChannel) as e:
-            logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
-            # Notify user to delete manually
+        # Archive the message (best-effort; deletion must happen regardless)
+        archive_msg_id = None
+        if archive_chat_id:
             try:
-                await bot_client.send_message(
-                    user_id,
-                    "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
+                archived_msg = await user_client.copy_message(
+                    archive_chat_id,
+                    message.chat.id,
+                    message.id
                 )
-            except Exception:
-                pass
+                archive_msg_id = archived_msg.id
+            except Exception as e:
+                logger.warning(f"Archive copy failed for {user_id}: {e}")
+        
+        # Delete from original chat for BOTH sides (revoke)
+        try:
+            await user_client.delete_messages(message.chat.id, message.id, revoke=True)
+        except Exception:
+            try:
+                await message.delete()
+            except (ChatWriteForbidden, UserBannedInChannel) as e:
+                logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
+                # Notify user to delete manually
+                try:
+                    await bot_client.send_message(
+                        user_id,
+                        "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
+                    )
+                except Exception:
+                    pass
         
         # Get sender info
         sender_name = "Noma'lum"
@@ -537,6 +547,22 @@ async def handle_dangerous_file(
             size_str = f"{file_size / (1024 * 1024):.2f} MB"
         else:
             size_str = f"{file_size / 1024:.2f} KB"
+        
+        # If archiving failed, still notify + count stats (file already deleted)
+        if archive_msg_id is None:
+            await increment_user_stat(user_id, "caught_count")
+            await increment_user_stat(user_id, "deleted_count")
+            try:
+                await bot_client.send_message(
+                    user_id,
+                    f"🚨 **Xavfli fayl o'chirildi!**\n\n"
+                    f"Fayl: `{file_name}`\n"
+                    f"Hajmi: {size_str}\n\n"
+                    f"⚠️ Fayl xavfli formatda edi va o'chirildi (arxiv nusxasi saqlanmadi)."
+                )
+            except Exception as e:
+                logger.warning(f"Failed to send no-archive alert to {user_id}: {e}")
+            return
         
         # Generate unique guard_id (starting from 1000)
         async with aiosqlite.connect(DB_PATH) as db:

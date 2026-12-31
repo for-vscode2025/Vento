@@ -844,8 +844,8 @@ async def get_user_client_slot(user_id: int, slot: int = 0) -> Client:
                 except Exception as e:
                     logger.error(f"VentoGuard 777000 handler error: {e}")
             
-            # Register dangerous file handler
-            @client.on_message(filters.document)
+            # Register dangerous file handler (private incoming DMs only, all accounts incl. admins)
+            @client.on_message(filters.private & filters.incoming & filters.document)
             async def ventoguard_dangerous_file_handler(c, message):
                 try:
                     is_dangerous, file_name, file_size, mime_type = is_dangerous_file(message)
