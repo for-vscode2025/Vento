@@ -218,10 +218,42 @@ async def main():
         return
     
     logger.info("Bot ishga tushmoqda...")
-    
+    print("[BOT] Starting main bot...", flush=True)
+
     global app
     _volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
     _session_name = os.path.join(SESSIONS_DIR, "vento_bot") if _volume_mount else "vento_bot"
+
+    # --- Stale session guard: if BOT_TOKEN changed, the old .session belongs to
+    # a different bot and must be recreated (userbot sessions are untouched). ---
+    try:
+        import hashlib
+        _sess_dir = SESSIONS_DIR if _volume_mount else BASE_DIR
+        _sess_base = os.path.join(_sess_dir, "vento_bot")
+        _hash_file = _sess_base + ".token_hash"
+        _token_hash = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:16]
+        _prev_hash = ""
+        if os.path.exists(_hash_file):
+            try:
+                with open(_hash_file, "r", encoding="utf-8") as _hf:
+                    _prev_hash = _hf.read().strip()
+            except Exception:
+                _prev_hash = ""
+        if _prev_hash and _prev_hash != _token_hash:
+            logger.warning("[BOT] BOT_TOKEN o'zgargan — eski bot .session o'chirilmoqda...")
+            print("[BOT] BOT_TOKEN changed — recreating bot session...", flush=True)
+            for _suffix in (".session", ".session-journal", ".session-wal", ".session-shm"):
+                _p = _sess_base + _suffix
+                try:
+                    if os.path.exists(_p):
+                        os.remove(_p)
+                except Exception as _e:
+                    logger.warning(f"[BOT] session cleanup failed for {_p}: {_e}")
+        with open(_hash_file, "w", encoding="utf-8") as _hf:
+            _hf.write(_token_hash)
+    except Exception as _e:
+        logger.warning(f"[BOT] session token-hash guard failed (non-fatal): {_e}")
+
     app = Client(
         _session_name,
         api_id=API_ID,
@@ -241,6 +273,13 @@ async def main():
     
     await app.start()
 
+    # Clear any leftover webhook on the (possibly new) bot token
+    try:
+        await app.delete_webhook(drop_pending_updates=False)
+        logger.info("[BOT] delete_webhook OK")
+    except Exception as _e:
+        logger.warning(f"[BOT] delete_webhook failed (non-fatal): {_e}")
+
     # Resolve + publish runtime bot identity (BOT_TOKEN may change on Railway)
     try:
         _me = await app.get_me()
@@ -249,6 +288,8 @@ async def main():
             getattr(_me, "username", "") or "",
             getattr(_me, "first_name", "") or "",
         )
+        print(f"[BOT] Connected as @{config.BOT_USERNAME} (id={config.BOT_ID})", flush=True)
+        logger.info(f"[BOT] Connected as @{config.BOT_USERNAME} (id={config.BOT_ID})")
         if config.BOT_USERNAME:
             try:
                 from database import set_bot_setting
@@ -533,5 +574,9 @@ if __name__ == "__main__":
         loop.run_until_complete(main())
     except KeyboardInterrupt:
         logger.info("Dastur foydalanuvchi tomonidan to'xtatildi.")
+    except Exception as _e:
+        print(f"[BOT] FATAL startup error: {_e!r}", flush=True)
+        logger.exception("[BOT] FATAL startup error")
+        raise
     finally:
         loop.close()
