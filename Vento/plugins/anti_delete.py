@@ -56,7 +56,7 @@ def _load_settings(user_id: int) -> dict:
     except Exception as e:
         logger.debug(f"anti_delete settings load failed for {user_id}: {e}")
     return {
-        "enabled": False,
+        "enabled": True,  # Anti-Delete ON by default for connected accounts
         "target": "saved",  # "saved" or "bot"
         "stats": {
             "deleted_captured": 0,
@@ -84,7 +84,7 @@ def _save_settings(user_id: int, settings: dict) -> bool:
 async def is_anti_delete_enabled(user_id: int) -> bool:
     """Check if anti-delete is enabled for user."""
     settings = _load_settings(user_id)
-    return settings.get("enabled", False)
+    return settings.get("enabled", True)
 
 
 async def get_anti_delete_settings(user_id: int) -> dict:
@@ -475,7 +475,7 @@ def register_anti_delete_handlers(client: Client, user_id: int):
 async def show_anti_delete_menu(client: Client, message: Message, user_id: int):
     """Show anti-delete settings menu."""
     settings = _load_settings(user_id)
-    enabled = settings.get("enabled", False)
+    enabled = settings.get("enabled", True)
     target = settings.get("target", "saved")
     stats = settings.get("stats", {})
 
@@ -521,7 +521,7 @@ async def antidel_toggle_callback(client: Client, cq: CallbackQuery):
         return
 
     settings = _load_settings(user_id)
-    new_state = not settings.get("enabled", False)
+    new_state = not settings.get("enabled", True)
     await set_anti_delete_enabled(user_id, new_state)
 
     status = "🟢 Yoqildi" if new_state else "🔴 O'chirildi"

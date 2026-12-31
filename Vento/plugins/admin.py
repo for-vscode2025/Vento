@@ -5585,7 +5585,7 @@ async def vg_archive_id_handler(client: Client, message: Message):
 @Client.on_message(filters.command("setguardarchive") & filters.group)
 async def setguardarchive_command(client: Client, message: Message):
     """Set guard archive chat from within the archive group."""
-    if not await is_admin(message.from_user.id):
+    if not is_admin(message.from_user.id):
         return
     
     chat_id = message.chat.id

@@ -26,7 +26,9 @@ VALID_CALLBACK_PATTERNS = [
     "xp_", "xpadmin_", "ch_", "miniapp_login_", "eco", "pscore",
     "ignore_click", "set_lang_", "confirm_lang_", "action_", "alarm_", "pen_",
     "plan_", "card_", "weather_", "ai_support_", "ai_admin", "ai_adm",
-    "sec_", "tr_", "vg_", "vtv_"
+    "sec_", "tr_", "vg_", "vtv_",
+    # Anti-Delete, Calculator (AI vision + currency converter)
+    "antidel_", "calc_", "curr_"
 ]
 
 MAX_BUTTON_ROWS = 10

@@ -962,9 +962,116 @@ async def restore_command_handler(client: Client, message: Message):
     await message.reply_text(result)
 
 
+# ===================== VentoGuard Menu (24h audit cache) =====================
+
+_audit_cache = {}  # uid -> {"ts": float, "two_fa": str, "spambot": str, "premium": str, "notice": str}
+_AUDIT_TTL = 24 * 3600  # 24 hours
+
+
+async def _get_audit_statuses(user_client: Client, uid: int, from_user, force: bool = False) -> dict:
+    """Return cached audit statuses (24h TTL) or run live RPC checks."""
+    cached = _audit_cache.get(uid)
+    if not force and cached and (time.time() - cached["ts"] < _AUDIT_TTL):
+        logger.info(f"[VG] Audit cache hit for {uid} (age {int(time.time() - cached['ts'])}s)")
+        return cached
+
+    two_fa_status = "❌"
+    spambot_status = "❌"
+    premium_status = "❌"
+    fresh_session_notice = ""
+
+    # Check 2FA
+    try:
+        password_info = await user_client.invoke(functions.account.GetPassword())
+        two_fa_status = "✅" if password_info.has_password else "❌"
+    except Exception:
+        pass
+
+    # Check @SpamBot
+    try:
+        await user_client.send_message("SpamBot", "/start")
+        await asyncio.sleep(1.8)
+        async for msg in user_client.get_chat_history("SpamBot", limit=2):
+            if not msg.outgoing and msg.text:
+                normalized_text = msg.text.replace("ʻ", "'").replace("'", "'").replace("'", "'").lower()
+                clean_phrases = [
+                    "hech qanday cheklov yo'q", "xushxabarimiz bor", "erkin qushsiz",
+                    "cheklovlar yo'q", "cheklov yo'q",
+                    "хорошие новости", "ограничений нет", "свободны от любых ограничений", "нет ограничений",
+                    "good news", "no limits", "free as a bird", "currently no limits",
+                ]
+                if any(phrase in normalized_text for phrase in clean_phrases):
+                    spambot_status = "✅"
+                break
+        await user_client.read_chat_history("SpamBot")
+    except Exception:
+        pass
+
+    # Check Premium (live get_me + from_user fallback)
+    try:
+        premium_status = "✅" if await _check_premium_status(user_client, from_user) else "❌"
+    except Exception:
+        pass
+
+    # Check for fresh session (7-day notice)
+    try:
+        authorizations = await user_client.invoke(functions.account.GetAuthorizations())
+        if authorizations.authorizations:
+            now = int(time.time())
+            for auth in authorizations.authorizations:
+                if auth.date_active and (now - auth.date_active) < 7 * 24 * 3600:
+                    fresh_session_notice = "\n⚠️ **7 kunlik yangi sessiya xavfsizlik qulfi faol!**"
+                    break
+    except Exception:
+        pass
+
+    result = {
+        "ts": time.time(),
+        "two_fa": two_fa_status,
+        "spambot": spambot_status,
+        "premium": premium_status,
+        "notice": fresh_session_notice,
+    }
+    _audit_cache[uid] = result
+    logger.info(f"[VG] Audit refreshed for {uid}: 2FA={two_fa_status} SpamBot={spambot_status} Premium={premium_status}")
+    return result
+
+
+async def _build_ventoguard_view(uid: int, st: dict):
+    """Build (text, keyboard) for the VentoGuard menu from audit statuses."""
+    stats = await get_user_security_stats(uid)
+
+    lines = [
+        "🛡 **VentoGuard - Xavfsizlik Auditi**\n\n",
+        "**🔍 Xavfsizlik Tekshiruvi:**\n",
+        f"{st['two_fa']} 2FA (ikki bosqichli parol)\n",
+        f"{st['spambot']} @SpamBot tekshiruvi\n",
+        f"{st['premium']} Telegram Premium\n",
+        st.get("notice", ""),
+        "\n**📦 Karantin Statistikasi:**\n",
+        f"🚫 Bloklangan xavflar: {stats.get('caught_count', 0)}\n",
+        f"🗑️ O'chirilgan fayllar: {stats.get('deleted_count', 0)}\n",
+        f"🦠 Tasdiqlangan viruslar: {stats.get('confirmed_virus_count', 0)}\n",
+        f"♻️ Qayta tiklangan: {stats.get('restored_count', 0)}\n",
+    ]
+    text = "".join(lines)
+
+    buttons = [
+        [InlineKeyboardButton("🔄 Qayta tekshirish", callback_data="vg_refresh_audit")],
+        [InlineKeyboardButton("🔐 2FA tekshirish", callback_data="vg_check_2fa")],
+        [InlineKeyboardButton("📛 @SpamBot tekshirish", callback_data="vg_check_spambot")],
+        [InlineKeyboardButton("📱 Qurilmalar ro'yxati", callback_data="vg_devices")],
+        [InlineKeyboardButton("🚫 Karantin fayllar", callback_data="vg_quarantine")],
+    ]
+    if st["two_fa"] == "❌":
+        buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy/two-step-verification")])
+    buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
+    return text, InlineKeyboardMarkup(buttons)
+
+
 @Client.on_message(filters.private & filters.text & filters.regex("^🛡 VentoGuard$"), group=-8)
 async def ventoguard_menu_handler(client: Client, message: Message):
-    """Handle VentoGuard menu button with auto-scan."""
+    """Handle VentoGuard menu button — audit cached for 24h."""
     uid = message.from_user.id
     
     # Check if user has session
@@ -991,112 +1098,29 @@ async def ventoguard_menu_handler(client: Client, message: Message):
         await message.stop_propagation()
         return
     
-    # Run auto-scan checks
-    two_fa_status = "❌"
-    spambot_status = "❌"
-    premium_status = "❌"
-    fresh_session_notice = ""
-    
-    # Check 2FA
-    try:
-        password_info = await user_client.invoke(functions.account.GetPassword())
-        two_fa_status = "✅" if password_info.has_password else "❌"
-    except Exception:
-        pass
-    
-    # Check @SpamBot
-    try:
-        await user_client.send_message("SpamBot", "/start")
-        await asyncio.sleep(1.8)
-        async for msg in user_client.get_chat_history("SpamBot", limit=2):
-            if not msg.outgoing and msg.text:
-                # Normalize apostrophes
-                normalized_text = msg.text.replace("ʻ", "'").replace("'", "'").replace("'", "'").lower()
-                
-                # Check for clean status in all languages
-                clean_phrases = [
-                    # Uzbek
-                    "hech qanday cheklov yo'q",
-                    "xushxabarimiz bor",
-                    "erkin qushsiz",
-                    "cheklovlar yo'q",
-                    "cheklov yo'q",
-                    # Russian
-                    "хорошие новости",
-                    "ограничений нет",
-                    "свободны от любых ограничений",
-                    "нет ограничений",
-                    # English
-                    "good news",
-                    "no limits",
-                    "free as a bird",
-                    "currently no limits"
-                ]
-                
-                if any(phrase in normalized_text for phrase in clean_phrases):
-                    spambot_status = "✅"
-                break
-        await user_client.read_chat_history("SpamBot")
-    except Exception:
-        pass
-    
-    # Check Premium (live get_me + from_user fallback)
-    try:
-        premium_status = "✅" if await _check_premium_status(user_client, message.from_user) else "❌"
-    except Exception:
-        pass
-    
-    # Check for fresh session (7-day notice)
-    try:
-        authorizations = await user_client.invoke(functions.account.GetAuthorizations())
-        if authorizations.authorizations:
-            import time
-            now = int(time.time())
-            for auth in authorizations.authorizations:
-                if auth.date_active and (now - auth.date_active) < 7 * 24 * 3600:
-                    fresh_session_notice = "\n⚠️ **7 kunlik yangi sessiya xavfsizlik qulfi faol!**"
-                    break
-    except Exception:
-        pass
-    
-    # Get quarantine stats
-    stats = await get_user_security_stats(uid)
-    
-    # Build checklist
-    lines = [
-        "🛡 **VentoGuard - Xavfsizlik Auditi**\n\n",
-        "**🔍 Xavfsizlik Tekshiruvi:**\n",
-        f"{two_fa_status} 2FA (ikki bosqichli parol)\n",
-        f"{spambot_status} @SpamBot tekshiruvi\n",
-        f"{premium_status} Telegram Premium\n",
-        fresh_session_notice,
-        "\n**📦 Karantin Statistikasi:**\n",
-        f"🚫 Bloklangan xavflar: {stats.get('caught_count', 0)}\n",
-        f"🗑️ O'chirilgan fayllar: {stats.get('deleted_count', 0)}\n",
-        f"🦠 Tasdiqlangan viruslar: {stats.get('confirmed_virus_count', 0)}\n",
-        f"♻️ Qayta tiklangan: {stats.get('restored_count', 0)}\n"
-    ]
-    
-    text = "".join(lines)
-    
-    # Build keyboard
-    buttons = [
-        [InlineKeyboardButton("🔐 2FA tekshirish", callback_data="vg_check_2fa")],
-        [InlineKeyboardButton("📛 @SpamBot tekshirish", callback_data="vg_check_spambot")],
-        [InlineKeyboardButton("📱 Qurilmalar ro'yxati", callback_data="vg_devices")],
-        [InlineKeyboardButton("🚫 Karantin fayllar", callback_data="vg_quarantine")],
-    ]
-    
-    # Add 2FA setup button if disabled
-    if two_fa_status == "❌":
-        buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy/two-step-verification")])
-    
-    buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
-    
-    keyboard = InlineKeyboardMarkup(buttons)
-    
+    # Audit statuses: 24h cache (instant) or live RPC refresh
+    st = await _get_audit_statuses(user_client, uid, message.from_user, force=False)
+    text, keyboard = await _build_ventoguard_view(uid, st)
+
     await loading_msg.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
     await message.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vg_refresh_audit$"), group=-5)
+async def vg_refresh_audit_callback(client: Client, query: CallbackQuery):
+    """Manual '🔄 Qayta tekshirish' — bypasses the 24h cache."""
+    uid = query.from_user.id
+    await query.answer("🔄 Qayta tekshirilmoqda...")
+    try:
+        from session_manager import get_user_client
+        user_client = await get_user_client(uid)
+        st = await _get_audit_statuses(user_client, uid, query.from_user, force=True)
+        text, keyboard = await _build_ventoguard_view(uid, st)
+        await query.message.edit_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
+    except Exception as e:
+        logger.error(f"[VG] Refresh audit failed for {uid}: {e}")
+        await query.answer("❌ Xatolik yuz berdi.", show_alert=True)
+    await query.stop_propagation()
 
 
 # ===================== VentoGuard Callback Handlers =====================

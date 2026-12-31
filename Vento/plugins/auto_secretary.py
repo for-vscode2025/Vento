@@ -111,7 +111,11 @@ async def show_secretary_menu(client: Client, message_or_cq, uid: int, is_callba
     mode_label = "⚙️ Test (darhol)" if instant_mode else "⏳ 15 daq. faollik"
     
     # Check if user is admin/owner for test mode visibility
-    is_privileged = await is_admin(uid) or await is_owner(uid)
+    # (config.is_admin/is_owner are SYNC — do not await them)
+    try:
+        is_privileged = bool(is_admin(uid)) or bool(is_owner(uid))
+    except Exception:
+        is_privileged = False
     
     text = f"🤵 **Avto-kotib**\n\n"
     text += f"Holat: {status_emoji}\n"
@@ -244,7 +248,7 @@ async def secretary_callback(client: Client, cq: CallbackQuery):
     
     if data == "sec_mode":
         from config import is_admin, is_owner
-        if not (await is_admin(uid) or await is_owner(uid)):
+        if not (is_admin(uid) or is_owner(uid)):
             await cq.answer("⚠️ Ruxsat yo'q", show_alert=True)
             return
         _instant_test_mode[uid] = not _instant_test_mode.get(uid, True)
