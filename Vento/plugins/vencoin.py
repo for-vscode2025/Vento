@@ -296,8 +296,10 @@ async def vc_giftpick_callback(client: Client, cq: CallbackQuery):
     pending["gift"] = gift
     user_states[uid] = f"vc_gift_msg|{gift['id']}"
     await cq.message.edit_text(
-        f"✉️ **Tabrik xabaringizni yozing** ({gift['emoji']} {gift['name']} — {fmt_vc(gift['price'])} 🪙)\n\n"
-        f"Qabul qiluvchi: `{pending['receiver']}`",
+        f"✍️ <b>Sovg'a uchun izoh yozing</b> (ixtiyoriy — izohsiz yuborish uchun <code>-</code> yoki <code>.</code> yuboring)\n\n"
+        f"{gift['emoji']} {gift['name']} — {fmt_vc(gift['price'])} 🪙\n"
+        f"Qabul qiluvchi: <code>{pending['receiver']}</code>",
+        parse_mode="html",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vc_gift_start")]])
     )
     await cq.answer()
@@ -617,7 +619,11 @@ async def vc_input_handler(client: Client, message: Message):
             return
         receiver = pending["receiver"]
         gift = pending["gift"]
-        greet = text_raw.strip()[:500] or f"{gift['emoji']} {gift['name']}!"
+        _raw_note = text_raw.strip()
+        if _raw_note in {"-", "."}:
+            greet = ""
+        else:
+            greet = _raw_note[:500] or f"{gift['emoji']} {gift['name']}!"
 
         sender = message.from_user
         sender_name = sender.first_name or str(uid)
@@ -669,7 +675,7 @@ async def vc_gift_mode_callback(client: Client, cq: CallbackQuery):
         return
     receiver = pending.get("receiver")
     gift = pending["gift"]
-    greet = pending.get("greet") or f"{gift['emoji']} {gift['name']}!"
+    greet = pending.get("greet") or ""
     holiday_name = pending.get("holiday_name")
     price_vc = pending.get("price_vc") or _vc_round(gift["price"])
     converted_preview = pending.get("converted_preview")
@@ -683,7 +689,7 @@ async def vc_gift_mode_callback(client: Client, cq: CallbackQuery):
     is_anon = mode == "anon"
 
     gift_line = f"{gift['emoji']} <b>{html.escape(gift['name'])}</b>"
-    note_line = f"✉️ {html.escape(greet)}"
+    note_line = f"✉️ {html.escape(greet)}" if greet else ""
     if holiday_name:
         hol = html.escape(holiday_name)
         if is_anon:
@@ -693,7 +699,7 @@ async def vc_gift_mode_callback(client: Client, cq: CallbackQuery):
                 f'<a href="tg://user?id={uid}">{html.escape(sender_name)}</a> '
                 f"sizga <b>{hol}</b> bayrami uchun sovg'a yubordi!"
             )
-        saved_msg = f"{holiday_name} bayrami uchun sovg'a: {gift['name']} — {greet}"
+        saved_msg = f"{holiday_name} bayrami uchun sovg'a: {gift['name']}" + (f" — {greet}" if greet else "")
     else:
         if is_anon:
             sender_line = "Sizga anonim tarzda yuborildi!"
@@ -701,9 +707,11 @@ async def vc_gift_mode_callback(client: Client, cq: CallbackQuery):
             sender_line = (
                 f'<a href="tg://user?id={uid}">{html.escape(sender_name)}</a> sizga yubordi!'
             )
-        saved_msg = greet
+        saved_msg = greet or f"{gift['emoji']} {gift['name']}"
 
-    receiver_text = f"🎁 <b>Sizga sovg'a!</b>\n\n{gift_line} — {sender_line}\n\n{note_line}"
+    receiver_text = f"🎁 <b>Sizga sovg'a!</b>\n\n{gift_line} — {sender_line}"
+    if note_line:
+        receiver_text += f"\n\n{note_line}"
 
     try:
         await client.send_message(receiver, receiver_text, parse_mode="html")
