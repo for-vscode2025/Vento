@@ -6520,3 +6520,178 @@ async def move_ventotv_playlist_item(item_id: int, direction: int) -> bool:
     except Exception as e:
         logger.warning(f"move_ventotv_playlist_item failed: {e}")
         return False
+
+
+# ===================== VentoTV EPG + reminders =====================
+
+async def _ensure_ventotv_epg():
+    """Create ventotv_epg + ventotv_reminders tables."""
+    try:
+        async with get_db_connection() as db:
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS ventotv_epg (
+                    id BIGSERIAL PRIMARY KEY,
+                    channel_id BIGINT NOT NULL,
+                    program_date TEXT NOT NULL,
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    source TEXT DEFAULT 'xmltv',
+                    UNIQUE(channel_id, program_date, start_time)
+                )
+            ''')
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS ventotv_reminders (
+                    id BIGSERIAL PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    channel_id BIGINT NOT NULL,
+                    channel_name TEXT NOT NULL,
+                    program_title TEXT NOT NULL,
+                    start_ts BIGINT NOT NULL,
+                    notified INTEGER DEFAULT 0,
+                    UNIQUE(user_id, channel_id, start_ts)
+                )
+            ''')
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"_ensure_ventotv_epg failed: {e}")
+
+
+async def upsert_ventotv_epg(channel_id: int, program_date: str, start_time: str,
+                             end_time: str, title: str, description: str = "", source: str = "xmltv") -> bool:
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "INSERT INTO ventotv_epg (channel_id, program_date, start_time, end_time, title, description, source) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(channel_id, program_date, start_time) DO UPDATE SET "
+                "end_time = EXCLUDED.end_time, title = EXCLUDED.title, description = EXCLUDED.description",
+                (int(channel_id), program_date, start_time, end_time, title[:200], description[:500], source),
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"upsert_ventotv_epg failed: {e}")
+        return False
+
+
+async def get_ventotv_epg_for_date(channel_id: int, program_date: str) -> list:
+    """program_date: 'YYYY-MM-DD' (Tashkent). Returns ordered schedule."""
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT id, channel_id, program_date, start_time, end_time, title, description, source "
+                "FROM ventotv_epg WHERE channel_id = ? AND program_date = ? ORDER BY start_time ASC",
+                (int(channel_id), program_date),
+            ) as cur:
+                rows = await cur.fetchall()
+            return [
+                {
+                    "id": int(r[0]), "channel_id": int(r[1]), "program_date": r[2],
+                    "start_time": r[3], "end_time": r[4], "title": r[5],
+                    "description": r[6] or "", "source": r[7] or "xmltv",
+                }
+                for r in rows
+            ]
+    except Exception as e:
+        logger.warning(f"get_ventotv_epg_for_date failed: {e}")
+        return []
+
+
+async def clear_ventotv_epg_for_channel(channel_id: int, program_date: str) -> bool:
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "DELETE FROM ventotv_epg WHERE channel_id = ? AND program_date = ?",
+                (int(channel_id), program_date),
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"clear_ventotv_epg_for_channel failed: {e}")
+        return False
+
+
+async def add_ventotv_reminder(user_id: int, channel_id: int, channel_name: str,
+                               program_title: str, start_ts: int) -> bool:
+    """Add reminder; returns True if newly added, False if duplicate."""
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "INSERT INTO ventotv_reminders (user_id, channel_id, channel_name, program_title, start_ts, notified) "
+                "VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(user_id, channel_id, start_ts) DO NOTHING RETURNING id",
+                (int(user_id), int(channel_id), channel_name[:120], program_title[:200], int(start_ts)),
+            ) as cur:
+                row = await cur.fetchone()
+            await db.commit()
+            return row is not None
+    except Exception as e:
+        logger.warning(f"add_ventotv_reminder failed: {e}")
+        return False
+
+
+async def remove_ventotv_reminder(user_id: int, channel_id: int, start_ts: int) -> bool:
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "DELETE FROM ventotv_reminders WHERE user_id = ? AND channel_id = ? AND start_ts = ?",
+                (int(user_id), int(channel_id), int(start_ts)),
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"remove_ventotv_reminder failed: {e}")
+        return False
+
+
+async def has_ventotv_reminder(user_id: int, channel_id: int, start_ts: int) -> bool:
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT 1 FROM ventotv_reminders WHERE user_id = ? AND channel_id = ? AND start_ts = ? LIMIT 1",
+                (int(user_id), int(channel_id), int(start_ts)),
+            ) as cur:
+                return await cur.fetchone() is not None
+    except Exception as e:
+        logger.warning(f"has_ventotv_reminder failed: {e}")
+        return False
+
+
+async def get_pending_ventotv_reminders(now_ts: int, window_before: int = 120, window_after: int = 300) -> list:
+    """Reminders due: start_ts - window_before <= now <= start_ts + window_after, not yet notified."""
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT id, user_id, channel_id, channel_name, program_title, start_ts "
+                "FROM ventotv_reminders WHERE notified = 0 AND start_ts - ? <= ? AND ? <= start_ts + ?",
+                (int(window_before), int(now_ts), int(now_ts), int(window_after)),
+            ) as cur:
+                rows = await cur.fetchall()
+            return [
+                {"id": int(r[0]), "user_id": int(r[1]), "channel_id": int(r[2]),
+                 "channel_name": r[3], "program_title": r[4], "start_ts": int(r[5])}
+                for r in rows
+            ]
+    except Exception as e:
+        logger.warning(f"get_pending_ventotv_reminders failed: {e}")
+        return []
+
+
+async def mark_ventotv_reminder_notified(reminder_id: int) -> bool:
+    await _ensure_ventotv_epg()
+    try:
+        async with get_db_connection() as db:
+            await db.execute("UPDATE ventotv_reminders SET notified = 1 WHERE id = ?", (int(reminder_id),))
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"mark_ventotv_reminder_notified failed: {e}")
+        return False

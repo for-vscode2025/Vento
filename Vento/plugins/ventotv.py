@@ -1054,6 +1054,24 @@ async def tv_admin_input_handler(client: Client, message: Message):
         await message.stop_propagation()
         return
 
+    if state.startswith("vtv_epg_input|"):
+        cid = int(state.split("|", 1)[1])
+        user_states.pop(uid, None)
+        await message.reply_text("⏳ EPG saqlanmoqda...")
+        saved = await save_manual_epg(cid, text)
+        if saved:
+            await message.reply_text(
+                f"✅ #{cid} uchun {saved} ta dastur saqlandi (bugungi kun, Toshkent vaqti).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Kanallar", callback_data="vtv_channels")]]),
+            )
+        else:
+            await message.reply_text(
+                "❌ Hech qanday to'g'ri qator topilmadi.\nFormat: `HH:MM - Dastur nomi` (har qatorda).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Kanallar", callback_data="vtv_channels")]]),
+            )
+        await message.stop_propagation()
+        return
+
     raise ContinuePropagation
 
 
@@ -1475,7 +1493,8 @@ async def vtv_channels_callback(client: Client, cq: CallbackQuery):
         buttons.append([
             InlineKeyboardButton(toggle_label, callback_data=f"vtv_toggle_{ch['id']}"),
             InlineKeyboardButton("🧪 Test", callback_data=f"vtv_test_{ch['id']}"),
-            InlineKeyboardButton("🗑 O'chirish", callback_data=f"vtv_del_{ch['id']}"),
+            InlineKeyboardButton("� EPG", callback_data=f"vtv_epg_{ch['id']}"),
+            InlineKeyboardButton("� O'chirish", callback_data=f"vtv_del_{ch['id']}"),
         ])
 
     buttons.append([InlineKeyboardButton("➕ Yangi kanal", callback_data="vtv_add")])
@@ -1558,7 +1577,7 @@ async def vtv_add_input_handler(client: Client, message: Message):
     if not _is_admin_uid(uid):
         raise ContinuePropagation
     state = user_states.get(uid)
-    if not (isinstance(state, str) and (state.startswith("vtv_add_") or state in ("vtv_m3u_url", "vtv_live_add"))):
+    if not (isinstance(state, str) and (state.startswith("vtv_add_") or state.startswith("vtv_epg_input|") or state in ("vtv_m3u_url", "vtv_live_add"))):
         raise ContinuePropagation
 
     text = (message.text or "").strip()
@@ -1622,3 +1641,110 @@ async def vtv_add_input_handler(client: Client, message: Message):
         return
 
     raise ContinuePropagation
+
+
+# ===================== EPG manual paste + reminder worker =====================
+
+EPG_LINE_RE = re.compile(r"^\s*(\d{1,2})[:.](\d{2})\s*[-–—:]\s*(.+?)\s*$")
+
+
+async def save_manual_epg(channel_id: int, text: str) -> int:
+    """Parse 'HH:MM - Title' lines and store today's EPG (Tashkent). Returns count saved."""
+    from database import clear_ventotv_epg_for_channel, upsert_ventotv_epg
+    from datetime import datetime, timedelta, timezone
+    tashkent = timezone(timedelta(hours=5))
+    today = datetime.now(tashkent).strftime("%Y-%m-%d")
+
+    entries = []
+    for line in text.splitlines():
+        m = EPG_LINE_RE.match(line)
+        if not m:
+            continue
+        hh, mm, title = int(m.group(1)), int(m.group(2)), m.group(3).strip()
+        if hh > 23 or mm > 59 or not title:
+            continue
+        entries.append((f"{hh:02d}:{mm:02d}", title))
+    if not entries:
+        return 0
+    entries.sort(key=lambda e: e[0])
+    await clear_ventotv_epg_for_channel(channel_id, today)
+    saved = 0
+    for i, (start, title) in enumerate(entries):
+        # end_time = next program start, or +30min for the last one
+        if i + 1 < len(entries):
+            end = entries[i + 1][0]
+        else:
+            end = (datetime.strptime(start, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M")
+        ok = await upsert_ventotv_epg(channel_id, today, start, end, title, "", "manual")
+        if ok:
+            saved += 1
+    return saved
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_epg_(\d+)$"))
+async def vtv_epg_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from config import user_states
+    from database import get_ventotv_channels, get_ventotv_epg_for_date
+    cid = int(cq.matches[0].group(1))
+    channels = await get_ventotv_channels(active_only=False)
+    ch = next((c for c in channels if c["id"] == cid), None)
+    if not ch:
+        await cq.answer("❌ Kanal topilmadi", show_alert=True)
+        return
+    from datetime import datetime, timedelta, timezone
+    today = datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d")
+    rows = await get_ventotv_epg_for_date(cid, today)
+    lines = [f"📋 **EPG — {ch['name']}** ({today}, Toshkent)\n"]
+    if rows:
+        for r in rows:
+            lines.append(f"`{r['start_time']}` — {r['title']}")
+    else:
+        lines.append("Bugungi dastur hali kiritilmagan.")
+    lines.append("\nYangi kunlik dastur kiritish uchun pastga qatorlarni yuboring:")
+    lines.append("`HH:MM - Dastur nomi`")
+    user_states[cq.from_user.id] = f"vtv_epg_input|{cid}"
+    await cq.message.edit_text(
+        "\n".join(lines),
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_channels")],
+        ]),
+        parse_mode="Markdown",
+    )
+    await cq.answer()
+
+
+async def ventotv_reminder_worker(app):
+    """Background task: send Telegram reminders ~2 min before show start. Runs every 30s."""
+    from database import get_pending_ventotv_reminders, mark_ventotv_reminder_notified
+    from config import MINI_APP_URL
+    from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB, WebAppInfo as _WAI
+    logger.info("VentoTV reminder worker started (30s interval).")
+    while True:
+        try:
+            await asyncio.sleep(30)
+            now = int(datetime.now().timestamp())
+            pending = await get_pending_ventotv_reminders(now)
+            for rem in pending:
+                try:
+                    await app.send_message(
+                        rem["user_id"],
+                        f"🔔 <b>Efir eslatmasi!</b>\n"
+                        f"📺 Kanal: <b>{rem['channel_name']}</b>\n"
+                        f"🎬 Dastur: <b>{rem['program_title']}</b>\n"
+                        f"🕒 Hozir boshlanmoqda!",
+                        reply_markup=_IKM([[
+                            _IKB("▶️ Tomosha qilish", web_app=_WAI(url=f"{MINI_APP_URL}/tv"))
+                        ]]),
+                        parse_mode="HTML",
+                    )
+                except Exception as e:
+                    logger.warning(f"VentoTV reminder send failed for {rem['user_id']}: {e}")
+                await mark_ventotv_reminder_notified(rem["id"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"ventotv_reminder_worker error: {e}")
+            await asyncio.sleep(30)

@@ -370,6 +370,14 @@ async def main():
     except Exception as e:
         logger.warning(f"VentoNews RSS auto-poster failed: {e}")
 
+    # Start VentoTV EPG reminder worker (30s interval)
+    try:
+        from plugins.ventotv import ventotv_reminder_worker
+        await _spawn_guarded("VentoTV Reminder Worker", ventotv_reminder_worker(app))
+        logger.info("VentoTV reminder worker ishga tushdi.")
+    except Exception as e:
+        logger.warning(f"VentoTV reminder worker failed: {e}")
+
     try:
         await idle()
     except Exception as e:

@@ -81,6 +81,8 @@ export const dashboardApi = {
 export const ventotvApi = {
   channels: () => api.get('/ventotv/channels'),
   ventoLive: () => api.get('/ventotv/vento-live'),
+  epg: (channelId) => api.get(`/ventotv/epg/${channelId}`),
+  remind: (data) => api.post('/ventotv/remind', data),
 }
 
 export const checkinApi = {

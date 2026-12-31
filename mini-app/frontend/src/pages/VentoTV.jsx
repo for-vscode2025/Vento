@@ -39,6 +39,8 @@ export default function VentoTV() {
   const [favs, setFavs] = useState(loadFavs)
   const [current, setCurrent] = useState(null)
   const [liveInfo, setLiveInfo] = useState(null)
+  const [schedule, setSchedule] = useState([])
+  const [schedLoading, setSchedLoading] = useState(false)
 
   // player state
   const videoRef = useRef(null)
@@ -255,6 +257,34 @@ export default function VentoTV() {
 
   useEffect(() => () => destroyHls(), [destroyHls])
 
+  // Fetch EPG schedule for the active channel
+  useEffect(() => {
+    if (!current) { setSchedule([]); return }
+    let cancelled = false
+    setSchedLoading(true)
+    ventotvApi.epg(current.id)
+      .then(r => { if (!cancelled) setSchedule(r.data?.schedule || []) })
+      .catch(() => { if (!cancelled) setSchedule([]) })
+      .finally(() => { if (!cancelled) setSchedLoading(false) })
+    return () => { cancelled = true }
+  }, [current?.id])
+
+  const toggleRemind = async (item) => {
+    const cid = current?.is_virtual ? -1 : current?.id
+    if (cid == null) return
+    try {
+      const r = await ventotvApi.remind({
+        channel_id: cid,
+        channel_name: current?.name || 'VentoTV',
+        program_title: item.title,
+        start_ts: item.start_ts,
+      })
+      setSchedule(prev => prev.map(s =>
+        s.start_ts === item.start_ts ? { ...s, reminded: r.data?.reminded } : s
+      ))
+    } catch {}
+  }
+
   const applyVolume = (v) => {
     setVolume(v)
     const video = videoRef.current
@@ -398,6 +428,46 @@ export default function VentoTV() {
           </button>
         ))}
       </div>
+
+      {/* ===== EPG schedule ===== */}
+      {current && (
+        <div className="glass" style={{ padding: 14, marginBottom: 16, borderRadius: 18 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 10 }}>📋 Bugungi dasturlar</div>
+          {schedLoading ? (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13, padding: '8px 0' }}>⏳ Yuklanmoqda...</div>
+          ) : schedule.length === 0 ? (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13, padding: '8px 0' }}>
+              {current.is_virtual ? 'Pleylist bo\'sh' : 'Bugungi dastur jadvali topilmadi'}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+              {schedule.map((item, i) => (
+                <div key={i} style={{
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  padding: '8px 10px', borderRadius: 12,
+                  background: item.is_live ? 'rgba(34,197,94,0.12)' : 'rgba(255,255,255,0.04)',
+                  border: item.is_live ? '1px solid rgba(34,197,94,0.35)' : '1px solid transparent',
+                }}>
+                  <div style={{ minWidth: 44, fontWeight: 700, fontSize: 13, color: 'var(--text-muted)' }}>{item.start_time}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</div>
+                    {item.is_live && <div style={{ fontSize: 10, fontWeight: 800, color: '#22c55e', letterSpacing: 0.5 }}>🟢 EFIRDA</div>}
+                  </div>
+                  {!item.is_live && (
+                    <button
+                      className="btn btn-ghost"
+                      style={{ width: 'auto', padding: '5px 10px', fontSize: 11, flexShrink: 0 }}
+                      onClick={() => toggleRemind(item)}
+                    >
+                      {item.reminded ? '✅ Belgilangan' : '🔔 Eslatish'}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ===== Channel grid ===== */}
       {loading ? (

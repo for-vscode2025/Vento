@@ -13,6 +13,7 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from fastapi.responses import StreamingResponse, Response
 
 from auth import get_current_user
@@ -226,3 +227,215 @@ async def proxy_passthrough(u: str = Query(..., min_length=8, max_length=2048)):
             "Access-Control-Allow-Headers": "*",
         },
     )
+
+
+# ---------- EPG (XMLTV) + reminders ----------
+
+import gzip
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
+
+_TASHKENT = timezone(timedelta(hours=5))
+
+EPG_FEEDS = [
+    "https://iptv-org.github.io/epg/guides/uz.xml",
+    "https://iptv-epg.org/files/epg-uz.xml.gz",
+]
+EPG_SYNC_TTL = 6 * 3600
+_epg_last_sync = 0.0
+_epg_sync_lock = asyncio.Lock()
+
+
+def _norm_ch(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def _ch_match(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+        return True
+    return False
+
+
+def _parse_xmltv_dt(s: str):
+    """Parse XMLTV datetime 'YYYYMMDDHHMMSS +ZZZZ' -> aware datetime."""
+    s = (s or "").strip()
+    for fmt in ("%Y%m%d%H%M%S %z", "%Y%m%d%H%M%S"):
+        try:
+            dt = datetime.strptime(s, fmt)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_TASHKENT)
+            return dt
+        except ValueError:
+            continue
+    return None
+
+
+async def _fetch_epg_programmes(today_str: str) -> list:
+    """Fetch + parse XMLTV feeds; return today's programmes (Tashkent date)."""
+    programmes = []
+    for url in EPG_FEEDS:
+        try:
+            async with httpx.AsyncClient(timeout=45.0, follow_redirects=True,
+                                          headers={"User-Agent": "VentoTV/1.0"}) as client:
+                r = await client.get(url)
+            if r.status_code != 200:
+                continue
+            data = r.content
+            if url.endswith(".gz") or data[:2] == b"\x1f\x8b":
+                data = gzip.decompress(data)
+            root = ET.fromstring(data)
+            for p in root.iter("programme"):
+                start = _parse_xmltv_dt(p.get("start", ""))
+                stop = _parse_xmltv_dt(p.get("stop", ""))
+                if not start:
+                    continue
+                start_t = start.astimezone(_TASHKENT)
+                if start_t.strftime("%Y-%m-%d") != today_str:
+                    continue
+                title_el = p.find("title")
+                desc_el = p.find("desc")
+                programmes.append({
+                    "channel": p.get("channel", ""),
+                    "start": start_t,
+                    "stop": (stop.astimezone(_TASHKENT) if stop else start_t + timedelta(minutes=30)),
+                    "title": (title_el.text or "").strip() if title_el is not None else "Dastur",
+                    "desc": (desc_el.text or "").strip() if desc_el is not None else "",
+                })
+            if programmes:
+                break  # first working feed is enough
+        except Exception as e:
+            logger.warning(f"EPG feed {url} failed: {e}")
+    return programmes
+
+
+async def _sync_epg() -> None:
+    """Fetch XMLTV feeds (cached 6h) and upsert today's schedule per channel."""
+    global _epg_last_sync
+    if time.time() - _epg_last_sync < EPG_SYNC_TTL:
+        return
+    async with _epg_sync_lock:
+        if time.time() - _epg_last_sync < EPG_SYNC_TTL:
+            return
+        today = datetime.now(_TASHKENT).strftime("%Y-%m-%d")
+        channels = await bot_db.get_ventotv_channels(active_only=True)
+        if not channels:
+            return
+        programmes = await _fetch_epg_programmes(today)
+        if not programmes:
+            return
+        for ch in channels:
+            key = _norm_ch(ch["name"])
+            ch_progs = [p for p in programmes if _ch_match(key, _norm_ch(p["channel"]))]
+            if not ch_progs:
+                continue
+            await bot_db.clear_ventotv_epg_for_channel(ch["id"], today)
+            for p in ch_progs:
+                await bot_db.upsert_ventotv_epg(
+                    ch["id"], today,
+                    p["start"].strftime("%H:%M"), p["stop"].strftime("%H:%M"),
+                    p["title"], p["desc"], "xmltv",
+                )
+        _epg_last_sync = time.time()
+        logger.info(f"VentoTV EPG synced: {len(programmes)} programmes for {today}")
+
+
+def _vento_live_schedule(now_t: datetime, items: list) -> list:
+    """Compute upcoming movie start times (Tashkent) for the next 24h."""
+    if not items:
+        return []
+    total = sum(i["duration_sec"] for i in items)
+    t = int(now_t.timestamp()) % total
+    acc = 0
+    idx = 0
+    elapsed = 0
+    for i, it in enumerate(items):
+        if t < acc + it["duration_sec"]:
+            idx, elapsed = i, t - acc
+            break
+        acc += it["duration_sec"]
+    cursor = now_t - timedelta(seconds=elapsed)
+    end_limit = now_t + timedelta(hours=24)
+    schedule = []
+    k = idx
+    n = len(items)
+    while cursor < end_limit and len(schedule) < 80:
+        it = items[k % n]
+        dur = it["duration_sec"]
+        start_ts = int(cursor.timestamp())
+        schedule.append({
+            "title": it["title"],
+            "start_time": cursor.strftime("%H:%M"),
+            "start_ts": start_ts,
+            "end_ts": start_ts + dur,
+            "is_live": cursor <= now_t < cursor + timedelta(seconds=dur),
+        })
+        cursor += timedelta(seconds=dur)
+        k += 1
+    return schedule
+
+
+@router.get("/epg/{channel_id}")
+async def epg_schedule(channel_id: str, user: dict = Depends(get_current_user)):
+    """Today's schedule (Tashkent UTC+5) with is_live + reminded flags."""
+    uid = int(user.get("id") or user.get("user_id") or 0)
+    now_t = datetime.now(_TASHKENT)
+    today = now_t.strftime("%Y-%m-%d")
+
+    if channel_id == "vento-live":
+        items = await bot_db.get_ventotv_playlist(active_only=True)
+        items = [i for i in items if i.get("duration_sec", 0) > 0]
+        schedule = _vento_live_schedule(now_t, items)
+        for s in schedule:
+            s["reminded"] = await bot_db.has_ventotv_reminder(uid, -1, s["start_ts"])
+        return {"channel_id": "vento-live", "date": today, "schedule": schedule}
+
+    try:
+        cid = int(channel_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Noto'g'ri kanal ID")
+
+    await _sync_epg()
+    rows = await bot_db.get_ventotv_epg_for_date(cid, today)
+    schedule = []
+    for r in rows:
+        try:
+            start_dt = datetime.strptime(f"{today} {r['start_time']}", "%Y-%m-%d %H:%M").replace(tzinfo=_TASHKENT)
+            end_dt = datetime.strptime(f"{today} {r['end_time']}", "%Y-%m-%d %H:%M").replace(tzinfo=_TASHKENT)
+        except ValueError:
+            continue
+        start_ts = int(start_dt.timestamp())
+        schedule.append({
+            "title": r["title"],
+            "description": r.get("description", ""),
+            "start_time": r["start_time"],
+            "end_time": r["end_time"],
+            "start_ts": start_ts,
+            "end_ts": int(end_dt.timestamp()),
+            "is_live": start_dt <= now_t < end_dt,
+            "reminded": await bot_db.has_ventotv_reminder(uid, cid, start_ts),
+        })
+    return {"channel_id": cid, "date": today, "schedule": schedule}
+
+
+class _RemindBody(BaseModel):
+    channel_id: int
+    channel_name: str = ""
+    program_title: str
+    start_ts: int
+
+
+@router.post("/remind")
+async def toggle_reminder(body: _RemindBody, user: dict = Depends(get_current_user)):
+    """Toggle a show reminder. Returns {reminded: bool}."""
+    uid = int(user.get("id") or user.get("user_id") or 0)
+    cid = int(body.channel_id)
+    if await bot_db.has_ventotv_reminder(uid, cid, body.start_ts):
+        await bot_db.remove_ventotv_reminder(uid, cid, body.start_ts)
+        return {"reminded": False}
+    name = body.channel_name or "VentoTV"
+    ok = await bot_db.add_ventotv_reminder(uid, cid, name, body.program_title, body.start_ts)
+    return {"reminded": ok}
