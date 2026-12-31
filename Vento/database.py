@@ -5125,6 +5125,52 @@ async def buy_vc_bundle(user_id: int, bundle_key: str):
     return bundle
 
 
+# ===================== Stars payment dedup log =====================
+
+async def _ensure_stars_payment_log():
+    try:
+        async with get_db_connection() as db:
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS stars_payment_log (
+                    charge_id TEXT PRIMARY KEY,
+                    user_id BIGINT,
+                    payload TEXT,
+                    credited_at TEXT
+                )
+            ''')
+            await db.commit()
+    except Exception:
+        pass
+
+
+async def is_stars_charge_processed(charge_id: str) -> bool:
+    """True if this telegram_payment_charge_id was already credited."""
+    if not charge_id:
+        return False
+    await _ensure_stars_payment_log()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT 1 FROM stars_payment_log WHERE charge_id = ?", (str(charge_id),)
+            ) as cur:
+                return await cur.fetchone() is not None
+    except Exception:
+        return False
+
+
+async def mark_stars_charge_processed(charge_id: str, user_id: int, payload: str):
+    await _ensure_stars_payment_log()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO stars_payment_log (charge_id, user_id, payload, credited_at) VALUES (?, ?, ?, ?)",
+                (str(charge_id), int(user_id), str(payload), time.strftime("%Y-%m-%d %H:%M:%S")),
+            )
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"mark_stars_charge_processed failed ({charge_id}): {e}")
+
+
 # ===================== NoAds (ad-free) subscription =====================
 
 async def _ensure_noads_columns():

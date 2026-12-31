@@ -16,6 +16,7 @@ from database import (
     get_user_subscription, grant_plan, buy_vc_bundle,
     has_noads, grant_noads, get_bio_state,
     get_plan_configs, get_plan_config, get_enabled_plans, get_plan_stars, is_plan_enabled,
+    is_stars_charge_processed, mark_stars_charge_processed,
 )
 import logging
 from datetime import datetime
@@ -178,7 +179,7 @@ async def vc_shop_callback(client: Client, cq: CallbackQuery):
     ]
     rows.append([InlineKeyboardButton("🔙 Orqaga", callback_data="menu_payment")])
     await cq.message.edit_text(
-        "🪙 **VenCoin to'plamlari**\n\nHar qanday vaqtda sotib olinadi (obuna shart emas):",
+        "🪙 <b>VenCoin to'plamlari</b>\n\nHar qanday vaqtda sotib olinadi (obuna shart emas):",
         reply_markup=InlineKeyboardMarkup(rows), parse_mode=ParseMode.HTML,
     )
     await cq.answer()
@@ -678,10 +679,20 @@ async def successful_payment_handler(client: Client, message: Message):
         if not bundle or sp.total_amount != int(bundle["stars"]):
             logger.warning(f"vc payment validation failed for {user_id}: {payload}")
             return
+        charge_id = sp.telegram_payment_charge_id
+        if charge_id and await is_stars_charge_processed(charge_id):
+            logger.info(f"Duplicate vc payment {charge_id} for user {user_id} — skipping credit")
+            try:
+                await message.reply_text("✅ Bu to'lov allaqachon qayd etilgan.")
+            except Exception:
+                pass
+            return
         await buy_vc_bundle(user_id, payload.split("_", 1)[1])
+        if charge_id:
+            await mark_stars_charge_processed(charge_id, user_id, payload)
         try:
             await message.reply_text(
-                f"✅ **{bundle['vc']} VenCoin balansingizga qo'shildi!**\n💰 Balansni 🪙 VenCoin menyusida ko'ring.",
+                f"✅ <b>{bundle['vc']} VenCoin balansingizga qo'shildi!</b>\n💰 Balansni 🪙 VenCoin menyusida ko'ring.",
                 parse_mode=ParseMode.HTML,
             )
         except Exception:
