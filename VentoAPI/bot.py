@@ -52,18 +52,31 @@ def _safe_button_url(url):
 
 
 async def _safe_edit(callback_query, text, reply_markup=None):
-    """Edit the callback message in place. Ignores MessageNotModified and
-    falls back to reply_text if the original message cannot be edited."""
+    """Edit the callback message in place. Ignores MessageNotModified.
+    If the message was deleted/unavailable (AyuGram cached buttons etc.),
+    falls back to sending a fresh message to the user."""
     try:
-        await callback_query.message.edit_text(text, reply_markup=reply_markup)
+        msg = callback_query.message
+        if msg is None:
+            raise RuntimeError("callback message unavailable")
+        await msg.edit_text(text, reply_markup=reply_markup)
     except MessageNotModified:
         pass
     except Exception as e:
-        logger.warning(f"edit_text failed ({e}), falling back to reply_text")
+        logger.warning(f"edit_text failed ({e}), falling back to send_message")
         try:
-            await callback_query.message.reply_text(text, reply_markup=reply_markup)
+            await app.send_message(callback_query.from_user.id, text, reply_markup=reply_markup)
         except Exception as e2:
-            logger.error(f"reply_text fallback failed: {e2}")
+            logger.error(f"send_message fallback failed: {e2}")
+
+
+async def _safe_answer(callback_query, *args, **kwargs):
+    """Answer a callback query, silently ignoring stale/invalid query errors
+    (deleted messages, AyuGram cached buttons, expired callback queries)."""
+    try:
+        await callback_query.answer(*args, **kwargs)
+    except Exception as e:
+        logger.debug(f"callback.answer failed (ignored): {e}")
 
 
 def _min_key_balance_ok(user_id):
@@ -121,7 +134,7 @@ async def start_handler(client, message):
 
 @app.on_callback_query(filters.regex("^ai_provider_section$"))
 async def ai_provider_section_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     balance = db.get_vencoin_balance(user_id)
     text = f"🤖 **AI Provider API**\n\n🔹 Endpoint: `/v1/chat/completions`\n🔹 Models: `/v1/models`\n💰 Narx: {db.fmt_vc(config.AI_MODEL_DEFAULT_COST)} 🪙 VenCoin/so'rov (modellar: {db.fmt_vc(config.AI_MODEL_PRICE_MIN)}–{db.fmt_vc(config.AI_MODEL_PRICE_MAX)} 🪙)\n\n🪙 Balans: {db.fmt_vc(balance)}\n\nKey prefix: `vapi-ai-...`"
@@ -133,7 +146,7 @@ async def ai_provider_section_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^ventoghost_section$"))
 async def ventoghost_section_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     balance = db.get_vencoin_balance(user_id)
     text = f"👻 **VentoGhost API**\n\n🔹 Stories: `/v1/ghost/stories/{{target}}`\n🔹 Posts: `/v1/ghost/posts/{{target}}`\n💰 Narx: {db.fmt_vc(config.GHOST_STORY_COST)} 🪙 Story, {db.fmt_vc(config.GHOST_POST_COST)} 🪙 Post\n\n🪙 Balans: {db.fmt_vc(balance)}\n\nKey prefix: `vapi-gh-...`"
@@ -145,7 +158,7 @@ async def ventoghost_section_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^vento_core_section$"))
 async def vento_core_section_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     balance = db.get_vencoin_balance(user_id)
     text = f"⚡ **Vento Core API**\n\n🔹 Status: `/v1/vento/status`\n🔹 Music: `/v1/music/search`\n💰 Narx: {db.fmt_vc(config.CORE_API_COST)} 🪙 VenCoin/so'rov\n\n🪙 Balans: {db.fmt_vc(balance)}\n\nKey prefix: `vapi-vc-...`"
@@ -157,7 +170,7 @@ async def vento_core_section_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^vencoin_balance$"))
 async def vencoin_balance_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     balance = db.get_vencoin_balance(user_id)
     text = f"💰 **VenCoin Balans & Tariflar**\n\n🪙 Joriy balans: {db.fmt_vc(balance)}\n\n📊 Tariflar:\n🤖 AI Provider: {db.fmt_vc(config.AI_MODEL_DEFAULT_COST)} 🪙/so'rov (modellar {db.fmt_vc(config.AI_MODEL_PRICE_MIN)}–{db.fmt_vc(config.AI_MODEL_PRICE_MAX)} 🪙)\n👻 VentoGhost: {db.fmt_vc(config.GHOST_STORY_COST)} 🪙 Story, {db.fmt_vc(config.GHOST_POST_COST)} 🪙 Post\n⚡ Vento Core: {db.fmt_vc(config.CORE_API_COST)} 🪙/so'rov\n\n🆓 Kunlik 3 ta bepul so'rov (VentoGhost)"
@@ -166,7 +179,7 @@ async def vencoin_balance_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^live_stats$"))
 async def live_stats_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     keys = db.get_user_api_keys(user_id)
     active_keys = sum(1 for k in keys if k["is_active"])
@@ -176,7 +189,7 @@ async def live_stats_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^api_docs$"))
 async def api_docs_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     text = "📘 **API Hujjatlar & Misollar**\n\n🤖 **AI Provider API:**\n```bash\ncurl -X POST https://ventouz.duckdns.org/v1/chat/completions \\\n  -H 'Authorization: Bearer vapi-ai-...' \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"model\":\"gpt-4\",\"messages\":[{\"role\":\"user\",\"content\":\"Salom\"}]}'\n```\n\n👻 **VentoGhost API:**\n```bash\ncurl https://ventouz.duckdns.org/v1/ghost/stories/username \\\n  -H 'Authorization: Bearer vapi-gh-...'\n```\n\n⚡ **Vento Core API:**\n```bash\ncurl https://ventouz.duckdns.org/v1/vento/status \\\n  -H 'Authorization: Bearer vapi-vc-...'\n```"
     await _safe_edit(callback, text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
@@ -184,7 +197,7 @@ async def api_docs_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^profile$"))
 async def profile_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     balance = db.get_vencoin_balance(user_id)
     keys = db.get_user_api_keys(user_id)
@@ -237,13 +250,13 @@ async def _render_my_keys(callback):
 
 @app.on_callback_query(filters.regex("^my_keys$"))
 async def my_keys_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     await _render_my_keys(callback)
 
 
 @app.on_callback_query(filters.regex("^create_key$"))
 async def create_key_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     cooldown = db.get_key_cooldown(user_id)
     if cooldown > 0:
@@ -265,7 +278,7 @@ async def create_key_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^create_ai_key$"))
 async def create_ai_key_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     cooldown = db.get_key_cooldown(user_id)
     if cooldown > 0:
@@ -287,7 +300,7 @@ async def create_ai_key_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^create_ghost_key$"))
 async def create_ghost_key_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     cooldown = db.get_key_cooldown(user_id)
     if cooldown > 0:
@@ -309,7 +322,7 @@ async def create_ghost_key_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^create_core_key$"))
 async def create_core_key_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     cooldown = db.get_key_cooldown(user_id)
     if cooldown > 0:
@@ -391,7 +404,7 @@ async def key_wizard_input_handler(client, message):
 
 @app.on_callback_query(filters.regex(r"^key_exp_(\d+)$"))
 async def key_expiry_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     back_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="my_keys")]])
     if user_id not in key_wizard_states:
@@ -436,7 +449,7 @@ async def key_expiry_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^reveal_full_key$"))
 async def reveal_key_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     back_markup = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="my_keys")]])
     if user_id not in key_wizard_states or "api_key" not in key_wizard_states[user_id]:
@@ -536,7 +549,7 @@ def _find_user_key(user_id, key_id):
 
 @app.on_callback_query(filters.regex(r"^key_cert_(\d+)$"))
 async def key_cert_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     key_id = int(callback.matches[0].group(1))
     key = _find_user_key(user_id, key_id)
@@ -548,12 +561,12 @@ async def key_cert_callback(client, callback):
 
 @app.on_callback_query(filters.regex(r"^cert_(issue|rotate)_(\d+)$"))
 async def cert_issue_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     key_id = int(callback.matches[0].group(2))
     pem = db.issue_key_certificate(key_id, user_id)
     if not pem:
-        await callback.answer("❌ Kalit topilmadi.", show_alert=True)
+        await _safe_answer(callback, "❌ Kalit topilmadi.", show_alert=True)
         return
     caption = (
         "🛡️ **Vento Security Certificate**\n\n"
@@ -579,15 +592,15 @@ async def cert_issue_callback(client, callback):
 
 @app.on_callback_query(filters.regex(r"^cert_toggle_(\d+)$"))
 async def cert_toggle_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     key_id = int(callback.matches[0].group(1))
     result = db.toggle_cert_required(key_id, user_id)
     if result == "need_cert":
-        await callback.answer("❌ Avval sertifikat oling.", show_alert=True)
+        await _safe_answer(callback, "❌ Avval sertifikat oling.", show_alert=True)
         return
     if result is None:
-        await callback.answer("❌ Kalit topilmadi.", show_alert=True)
+        await _safe_answer(callback, "❌ Kalit topilmadi.", show_alert=True)
         return
     key = _find_user_key(user_id, key_id)
     if key:
@@ -596,7 +609,7 @@ async def cert_toggle_callback(client, callback):
 
 @app.on_callback_query(filters.regex(r"^cert_revoke_(\d+)$"))
 async def cert_revoke_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     key_id = int(callback.matches[0].group(1))
     db.revoke_key_certificate(key_id, user_id)
@@ -614,12 +627,12 @@ async def key_ping_callback(client, callback):
     now = time.time()
     remaining = 20 - (now - key_ping_cooldowns.get(key_id, 0))
     if remaining > 0:
-        await callback.answer(f"⏳ Flood himoyasi: ushbu kalitni qayta sinash uchun {int(remaining) + 1} soniya kuting.", show_alert=True)
+        await _safe_answer(callback, f"⏳ Flood himoyasi: ushbu kalitni qayta sinash uchun {int(remaining) + 1} soniya kuting.", show_alert=True)
         return
     key_ping_cooldowns[key_id] = now
     key = _find_user_key(user_id, key_id)
     if not key:
-        await callback.answer("❌ Kalit topilmadi.", show_alert=True)
+        await _safe_answer(callback, "❌ Kalit topilmadi.", show_alert=True)
         return
 
     headers = {
@@ -690,7 +703,7 @@ async def key_ping_callback(client, callback):
 
 @app.on_callback_query(filters.regex(r"^delete_key_(\d+)$"))
 async def delete_key_callback(client, callback):
-    await callback.answer("✅ Kalit o'chirildi.")
+    await _safe_answer(callback, "✅ Kalit o'chirildi.")
     user_id = callback.from_user.id
     key_id = int(callback.matches[0].group(1))
     db.delete_api_key_by_id(key_id)
@@ -701,13 +714,13 @@ async def delete_key_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^tasks$"))
 async def tasks_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     await _safe_edit(callback, "📋 **Vazifalar**\n\nHozircha vazifalar yo'q.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="profile")]]))
 
 
 @app.on_callback_query(filters.regex("^back_main"))
 async def back_main_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     await _safe_edit(callback, _START_TEXT, reply_markup=_start_markup())
 
 

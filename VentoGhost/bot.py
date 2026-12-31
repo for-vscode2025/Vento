@@ -422,18 +422,31 @@ app = Client(config.BOT_SESSION_NAME, api_id=config.API_ID, api_hash=config.API_
 
 
 async def _safe_edit(callback_query, text, reply_markup=None):
-    """Edit the callback message in place. Ignores MessageNotModified and
-    falls back to reply_text if the original message cannot be edited."""
+    """Edit the callback message in place. Ignores MessageNotModified.
+    If the message was deleted/unavailable (AyuGram cached buttons etc.),
+    falls back to sending a fresh message to the user."""
     try:
-        await callback_query.message.edit_text(text, reply_markup=reply_markup)
+        msg = callback_query.message
+        if msg is None:
+            raise RuntimeError("callback message unavailable")
+        await msg.edit_text(text, reply_markup=reply_markup)
     except MessageNotModified:
         pass
     except Exception as e:
-        logger.warning(f"edit_text failed ({e}), falling back to reply_text")
+        logger.warning(f"edit_text failed ({e}), falling back to send_message")
         try:
-            await callback_query.message.reply_text(text, reply_markup=reply_markup)
+            await app.send_message(callback_query.from_user.id, text, reply_markup=reply_markup)
         except Exception as e2:
-            logger.error(f"reply_text fallback failed: {e2}")
+            logger.error(f"send_message fallback failed: {e2}")
+
+
+async def _safe_answer(callback_query, *args, **kwargs):
+    """Answer a callback query, silently ignoring stale/invalid query errors
+    (deleted messages, AyuGram cached buttons, expired callback queries)."""
+    try:
+        await callback_query.answer(*args, **kwargs)
+    except Exception as e:
+        logger.debug(f"callback.answer failed (ignored): {e}")
 
 
 _START_TEXT = "👻 **VentoGhost - Anonim Ko'rish Bot**\n\n🔹 Username yoki ID yuboring\n🔹 Post linkini yuboring\n\n📸 Aktivlar ko'rinmaydi!\n📰 Postlar anonim yuklanida!\n\n🆓 Kunlik 3 ta bepul so'rov"
@@ -465,7 +478,7 @@ async def start_handler(client, message):
 
 @app.on_callback_query(filters.regex("^profile$"))
 async def profile_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     pricing = db.get_pricing() or {}
     free_limit = pricing.get("free_daily_limit", config.FREE_DAILY_LIMIT)
@@ -480,7 +493,7 @@ async def profile_callback(client, callback):
 
 @app.on_callback_query(filters.regex("^back_main"))
 async def back_main_callback(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     await _safe_edit(callback, _START_TEXT, reply_markup=_start_markup())
 
 
@@ -624,11 +637,14 @@ def _story_count_keyboard(target, allowed_max, total_found):
 async def stories_callback(client, callback):
     user_id = callback.from_user.id
     if int(user_id) in active_requests:
-        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        await _safe_answer(callback, ACTIVE_BUSY_TEXT, show_alert=True)
         return
     active_requests.add(int(user_id))
     try:
         await _stories_callback_impl(client, callback)
+    except Exception as e:
+        logger.error(f"stories_callback error: {e}")
+        await _safe_edit(callback, "⚠️ Xatolik yuz berdi, qaytadan urinib ko'ring.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
     finally:
         active_requests.discard(int(user_id))
 
@@ -637,22 +653,22 @@ async def _stories_callback_impl(client, callback):
     user_id = callback.from_user.id
     target = callback.data.split("_", 1)[1]
     if db.is_user_banned(user_id):
-        await callback.answer("❌ Siz bloklangansiz.")
+        await _safe_answer(callback, "❌ Siz bloklangansiz.")
         return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
         cost = pricing.get("story_cost", config.STORY_COST)
         if balance < cost:
-            await callback.answer("❌ VenCoin yetmaydi!")
+            await _safe_answer(callback, "❌ VenCoin yetmaydi!")
             return
         success, _ = db.deduct_vencoin(user_id, cost)
         if not success:
-            await callback.answer("❌ Xatolik")
+            await _safe_answer(callback, "❌ Xatolik")
             return
     helper = await ensure_helper_running()
     if not helper:
-        await callback.answer("❌ Helper bog'lanmagan.")
+        await _safe_answer(callback, "❌ Helper bog'lanmagan.")
         return
     max_limit = getattr(config, "MAX_STORIES_LIMIT", 10)
     await _safe_edit(callback, "⏳ Storylar tekshirilmoqda, biroz kuting...")
@@ -674,11 +690,14 @@ async def _stories_callback_impl(client, callback):
 async def storycount_callback(client, callback):
     user_id = callback.from_user.id
     if int(user_id) in active_requests:
-        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        await _safe_answer(callback, ACTIVE_BUSY_TEXT, show_alert=True)
         return
     active_requests.add(int(user_id))
     try:
         await _storycount_callback_impl(client, callback)
+    except Exception as e:
+        logger.error(f"storycount_callback error: {e}")
+        await _safe_edit(callback, "⚠️ Xatolik yuz berdi, qaytadan urinib ko'ring.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
     finally:
         active_requests.discard(int(user_id))
 
@@ -690,25 +709,25 @@ async def _storycount_callback_impl(client, callback):
     try:
         count = int(count_str)
     except ValueError:
-        await callback.answer("❌ Noto'g'ri so'rov.")
+        await _safe_answer(callback, "❌ Noto'g'ri so'rov.")
         return
     entry = story_selection_cache.get(user_id)
     if not entry or entry.get("target") != target:
-        await callback.answer("❌ Avval storiesni tanlang.")
+        await _safe_answer(callback, "⚠️ Bu tugma eskirgan, iltimos username ni qaytadan yuboring.")
         return
     if time.time() - entry.get("ts", 0) > 300:
-        await callback.answer("⏳ Vaqt o'tdi, qaytadan urinib ko'ring.")
+        await _safe_answer(callback, "⚠️ Bu tugma eskirgan, iltimos username ni qaytadan yuboring.")
         return
     stories = entry["stories"]
     if count < 1 or count > len(stories):
-        await callback.answer("❌ Noto'g'ri son.")
+        await _safe_answer(callback, "❌ Noto'g'ri son.")
         return
     helper = await ensure_helper_running()
     if not helper:
-        await callback.answer("❌ Helper bog'lanmagan.")
+        await _safe_answer(callback, "❌ Helper bog'lanmagan.")
         return
     selected = stories[:count]
-    await callback.answer("📸 Yuklanmoqda...")
+    await _safe_answer(callback, "📸 Yuklanmoqda...")
     await _safe_edit(callback, f"⏳ {count} ta story yuklanmoqda, biroz kuting...\n⏱ Bu taxminan 1-2 daqiqa (ko'p bo'lsa biroz ko'proq) vaqt olishi mumkin.")
 
     async def _keep_chat_action():
@@ -792,11 +811,14 @@ async def _storycount_callback_impl(client, callback):
 async def posts_callback(client, callback):
     user_id = callback.from_user.id
     if int(user_id) in active_requests:
-        await callback.answer(ACTIVE_BUSY_TEXT, show_alert=True)
+        await _safe_answer(callback, ACTIVE_BUSY_TEXT, show_alert=True)
         return
     active_requests.add(int(user_id))
     try:
         await _posts_callback_impl(client, callback)
+    except Exception as e:
+        logger.error(f"posts_callback error: {e}")
+        await _safe_edit(callback, "⚠️ Xatolik yuz berdi, qaytadan urinib ko'ring.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
     finally:
         active_requests.discard(int(user_id))
 
@@ -805,24 +827,24 @@ async def _posts_callback_impl(client, callback):
     user_id = callback.from_user.id
     target = callback.data.split("_", 1)[1]
     if db.is_user_banned(user_id):
-        await callback.answer("❌ Siz bloklangansiz.")
+        await _safe_answer(callback, "❌ Siz bloklangansiz.")
         return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
         cost = pricing.get("post_cost", config.POST_COST)
         if balance < cost:
-            await callback.answer("❌ VenCoin yetmaydi!")
+            await _safe_answer(callback, "❌ VenCoin yetmaydi!")
             return
         success, _ = db.deduct_vencoin(user_id, cost)
         if not success:
-            await callback.answer("❌ Xatolik")
+            await _safe_answer(callback, "❌ Xatolik")
             return
     helper = await ensure_helper_running()
     if not helper:
-        await callback.answer("❌ Helper bog'lanmagan.")
+        await _safe_answer(callback, "❌ Helper bog'lanmagan.")
         return
-    await callback.answer("📰 Yuklanmoqda...")
+    await _safe_answer(callback, "📰 Yuklanmoqda...")
     try:
         chat = await helper.get_chat(target)
         messages = []
@@ -885,7 +907,7 @@ async def _render_admin_panel(callback):
 
 @app.on_callback_query(filters.regex("^admin_panel"))
 async def admin_panel_handler(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     if not db.is_admin_synced(user_id):
         await _safe_edit(callback, "❌ Ruxsat yo'q.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
@@ -895,7 +917,7 @@ async def admin_panel_handler(client, callback):
 
 @app.on_callback_query(filters.regex("^refresh_stats"))
 async def refresh_stats_handler(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     if not db.is_admin_synced(callback.from_user.id):
         await _safe_edit(callback, "❌ Ruxsat yo'q.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
         return
@@ -904,7 +926,7 @@ async def refresh_stats_handler(client, callback):
 
 @app.on_callback_query(filters.regex("^edit_pricing"))
 async def edit_pricing_handler(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     if not db.is_admin_synced(user_id):
         await _safe_edit(callback, "❌ Ruxsat yo'q.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
@@ -917,7 +939,7 @@ async def edit_pricing_handler(client, callback):
 
 @app.on_callback_query(filters.regex("^user_management"))
 async def user_management_handler(client, callback):
-    await callback.answer()
+    await _safe_answer(callback, )
     user_id = callback.from_user.id
     if not db.is_admin_synced(user_id):
         await _safe_edit(callback, "❌ Ruxsat yo'q.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
@@ -960,7 +982,7 @@ async def admin_input_handler(client, message):
 async def ban_user_callback(client, callback):
     user_id = callback.from_user.id
     if not db.is_admin_synced(user_id):
-        await callback.answer("❌ Ruxsat yo'q.")
+        await _safe_answer(callback, "❌ Ruxsat yo'q.")
         return
     target = callback.data.split("_", 1)[1]
     try:
@@ -968,7 +990,7 @@ async def ban_user_callback(client, callback):
     except:
         target_id = target
     db.ban_user(target_id, "Admin tomonidan")
-    await callback.answer("✅ Foydalanuvchi banlandi.")
+    await _safe_answer(callback, "✅ Foydalanuvchi banlandi.")
     await _render_admin_panel(callback)
 
 
@@ -976,7 +998,7 @@ async def ban_user_callback(client, callback):
 async def unban_user_callback(client, callback):
     user_id = callback.from_user.id
     if not db.is_admin_synced(user_id):
-        await callback.answer("❌ Ruxsat yo'q.")
+        await _safe_answer(callback, "❌ Ruxsat yo'q.")
         return
     target = callback.data.split("_", 1)[1]
     try:
@@ -984,7 +1006,7 @@ async def unban_user_callback(client, callback):
     except:
         target_id = target
     db.unban_user(target_id)
-    await callback.answer("✅ Foydalanuvchi unbanlandi.")
+    await _safe_answer(callback, "✅ Foydalanuvchi unbanlandi.")
     await _render_admin_panel(callback)
 
 
