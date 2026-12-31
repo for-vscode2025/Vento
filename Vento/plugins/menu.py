@@ -1243,6 +1243,8 @@ async def menu_button_handler(client: Client, message: Message):
                 await ventotv_menu_handler(client, message)
             except Exception as e:
                 logger.error(f"VentoTV menu error: {e}")
+                import traceback
+                traceback.print_exc()
                 await message.reply_text("❌ VentoTV menyusini ochishda xatolik.")
             await message.stop_propagation()
             return

@@ -538,51 +538,6 @@ async def get_current_stream_info() -> Dict:
     }
 
 
-# ===================== Bot Menu Handler =====================
-
-async def ventotv_menu_handler(client: Client, message: Message):
-    """Handle VentoTV menu button click."""
-    from plugins.ventonews import get_news_channel_link
-    
-    stream_info = await get_current_stream_info()
-    channel_link = await get_news_channel_link()
-    
-    if stream_info["is_live"] and stream_info["match_title"]:
-        text = (
-            f"🔴 **JONLI EFIR (Yangiliklar kanalida)**\n\n"
-            f"📺 {stream_info['match_title']}\n\n"
-            f"Quyidagi platformalarda tomosha qilishingiz mumkin:"
-        )
-    else:
-        text = (
-            "📺 **VentoTV**\n\n"
-            "Hozircha jonli efir yo'q.\n\n"
-            "Tez orada yangiliklar kanalida jonli futbol o'yinlari va TV kanallar efirga uzatiladi!"
-        )
-    
-    buttons = []
-    
-    if channel_link:
-        buttons.append([
-            InlineKeyboardButton("🔴 Yangiliklar kanalida tomosha qilish", url=channel_link)
-        ])
-    
-    _uname = getattr(__import__("config"), "BOT_USERNAME", "") or ""
-    buttons.append([
-        InlineKeyboardButton("📱 Mini App (vOS) Pleyerda ochish", url=f"https://t.me/{_uname}/ventotv" if _uname else "https://t.me/")
-    ])
-    
-    buttons.append([
-        InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")
-    ])
-    
-    await message.reply_text(
-        text,
-        reply_markup=InlineKeyboardMarkup(buttons),
-        parse_mode="Markdown"
-    )
-
-
 # ===================== Admin TV Management =====================
 
 async def admin_tv_menu(client: Client, cq: CallbackQuery):
@@ -1395,38 +1350,55 @@ async def tv_admin_video_upload_handler(client: Client, message: Message):
 
 @Client.on_message(filters.private & filters.text & filters.regex("^📺 VentoTV$"), group=-1)
 async def ventotv_menu_handler(client: Client, message: Message):
-    """Handle VentoTV menu button."""
-    uid = message.from_user.id
-    
+    """Handle VentoTV menu button — inline keyboard with Mini App /tv + admin mgmt."""
     try:
-        status = await get_stream_status()
+        uid = message.from_user.id if message.from_user else 0
+
+        try:
+            status = await get_stream_status()
+        except Exception:
+            status = "stopped"
+
+        text = "📺 **VentoTV - Jonli Streaming**\n\n"
+        if status == "running":
+            text += "🟢 **Jonli efir:** Faol\n\n"
+        else:
+            text += "🔴 **Jonli efir:** O'chiq\n\n"
+        text += (
+            "Kategoriyalar:\n"
+            "⚽️ Futbol\n"
+            "🎬 Kinolar\n"
+            "🧸 Multfilmlar\n"
+            "📺 TV Kanallar\n\n"
+            "Jonli efirni kuzatish uchun yangiliklar kanaliga obuna bo'ling."
+        )
+
+        keyboard_buttons = []
+        _base = await _mini_app_base()
+        if _base:
+            keyboard_buttons.append([
+                InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", web_app=WebAppInfo(url=f"{_base}/tv"))
+            ])
+        if _is_admin_uid(uid):
+            keyboard_buttons.append([
+                InlineKeyboardButton("⚙️ Admin boshqaruvi", callback_data="tv_admin_rtmp")
+            ])
+        keyboard_buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
+
+        await message.reply_text(
+            text,
+            reply_markup=InlineKeyboardMarkup(keyboard_buttons),
+            parse_mode="Markdown"
+        )
+        await message.stop_propagation()
     except Exception:
-        status = "stopped"
-    
-    text = "📺 **VentoTV - Jonli Streaming**\n\n"
-    
-    if status == "running":
-        text += "🟢 **Jonli efir:** Faol\n\n"
-    else:
-        text += "🔴 **Jonli efir:** O'chiq\n\n"
-    
-    text += (
-        "Kategoriyalar:\n"
-        "⚽️ Futbol\n"
-        "🎬 Kinolar\n"
-        "🧸 Multfilmlar\n"
-        "📺 TV Kanallar\n\n"
-        "Jonli efirni kuzatish uchun yangiliklar kanaliga obuna bo'ling."
-    )
-    
-    keyboard_buttons = []
-    _base = await _mini_app_base()
-    if _base:
-        keyboard_buttons.append([InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", web_app=WebAppInfo(url=f"{_base}/tv"))])
-    keyboard_buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
-    
-    await message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard_buttons), parse_mode="Markdown")
-    await message.stop_propagation()
+        import traceback
+        traceback.print_exc()
+        logger.exception("VentoTV menu handler failed")
+        try:
+            await message.reply_text("❌ VentoTV menyusini ochishda xatolik.")
+        except Exception:
+            pass
 
 
 # ===================== VentoTV Mini App Channels (HLS) =====================
