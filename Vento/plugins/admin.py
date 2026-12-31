@@ -5546,9 +5546,30 @@ async def vg_archive_id_handler(client: Client, message: Message):
         chat_id = int(text)
         from plugins.ventoguard import set_guard_archive_chat_id
         
+        # Verify bot access BEFORE saving
+        try:
+            await client.get_chat(chat_id)
+        except Exception as ge:
+            await message.reply_text(
+                f"❌ Chat ID xato yoki bot bu chatda emas: `{ge}`\n\n"
+                "Botni avval arxiv guruhiga qo'shing, keyin qayta urinib ko'ring.",
+                parse_mode=ParseMode.MARKDOWN
+            )
+            return
+        
         await set_guard_archive_chat_id(chat_id)
+        
+        # Confirm directly inside the Archive Group
+        try:
+            await client.send_message(
+                chat_id,
+                "✅ VentoGuard Arxiv guruhi muvaffaqiyatli ulandi! Karantin fayllar shu yerga yo'naltiriladi."
+            )
+        except Exception as e:
+            logger.warning(f"VentoGuard archive confirm msg failed ({chat_id}): {e}")
+        
         await message.reply_text(
-            f"✅ Arxiv chat ID `{chat_id}` sozlandi!",
+            f"✅ Arxiv chat ID `{chat_id}` sozlandi va tasdiqlandi!",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")]
             ]),
@@ -5572,7 +5593,8 @@ async def setguardarchive_command(client: Client, message: Message):
     
     await set_guard_archive_chat_id(chat_id)
     await message.reply_text(
-        f"✅ Bu guruh VentoGuard arxivi sifatida sozlandi! (ID: {chat_id})"
+        f"✅ Bu guruh VentoGuard arxivi sifatida sozlandi! (ID: {chat_id})\n\n"
+        "✅ VentoGuard Arxiv guruhi muvaffaqiyatli ulandi! Karantin fayllar shu yerga yo'naltiriladi."
     )
 
 

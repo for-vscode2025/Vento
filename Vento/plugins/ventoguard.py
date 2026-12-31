@@ -478,6 +478,29 @@ async def check_flood_risk(user_id: int, message_text: str) -> bool:
     return False
 
 
+async def _ensure_userbot_in_archive(user_client: Client, bot_client: Client, archive_chat_id: int) -> bool:
+    """Ensure the protected userbot can access the archive group.
+
+    If the userbot is not a member / lacks peer access_hash, generate a
+    single-use invite link via bot_client and join silently, then retry.
+    """
+    try:
+        await user_client.get_chat(archive_chat_id)
+        return True
+    except Exception as e:
+        logger.info(f"Userbot cannot access archive {archive_chat_id} yet ({e}) — trying invite join")
+    try:
+        link = await bot_client.create_chat_invite_link(archive_chat_id, member_limit=1)
+        invite = getattr(link, "invite_link", None) or str(link)
+        await user_client.join_chat(invite)
+        await user_client.get_chat(archive_chat_id)
+        logger.info(f"Userbot joined archive group {archive_chat_id} via invite")
+        return True
+    except Exception as e:
+        logger.warning(f"Invite join to archive {archive_chat_id} failed: {e}")
+        return False
+
+
 async def handle_dangerous_file(
     user_client: Client,
     bot_client: Client,
@@ -498,6 +521,11 @@ async def handle_dangerous_file(
         logger.info(f"No archive chat set — archiving to Saved Messages for user {user_id}")
     
     try:
+        # Ensure the userbot can actually reach the configured archive group
+        # (join via single-use invite link if it is not a member yet)
+        if archive_chat_id:
+            await _ensure_userbot_in_archive(user_client, bot_client, archive_chat_id)
+        
         # Archive via server-side forward_messages (<1s, zero media download/upload)
         archive_msg_id = None
         try:
@@ -681,8 +709,8 @@ async def restore_archived_file(
         if user_id != owner_user_id:
             return "⛔️ Bu amal faqat faylni qabul qilgan akkaunt egasi uchun!"
         
-        # Copy message back to user — server-side copy_message, zero media download
-        await user_client.copy_message(user_id, archive_target, archive_message_id)
+        # Copy message back to the owner — server-side copy_message, zero media download
+        await user_client.copy_message(owner_user_id, archive_target, archive_message_id)
         
         # Mark as restored
         async with aiosqlite.connect(DB_PATH) as db:
