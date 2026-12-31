@@ -2831,6 +2831,53 @@ async def add_member_handler(client: Client, message: Message):
         await message.reply_text(f"Xatolik: {e}")
 
 
+@Client.on_message(filters.command("givevc") & is_admin_filter)
+async def givevc_command(client: Client, message: Message):
+    """Quick VenCoin adjustment.
+    Usage: /givevc <user_id> <amount>  OR  reply to a user with /givevc <amount>
+    Amount supports fractions (10.5) and negatives (-5)."""
+    args = message.text.split()
+    target_id = None
+    amount = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        if len(args) >= 2:
+            try:
+                amount = float(args[1])
+                target_id = message.reply_to_message.from_user.id
+            except ValueError:
+                pass
+    if target_id is None and len(args) >= 3:
+        try:
+            target_id = int(args[1])
+            amount = float(args[2])
+        except ValueError:
+            pass
+    if target_id is None or amount is None:
+        await message.reply_text(
+            "Format: `/givevc <user_id> <amount>` yoki foydalanuvchi xabariga reply qilib `/givevc <amount>`\n"
+            "Misol: `/givevc 123456789 10.5` yoki `/givevc -5`"
+        )
+        return
+    try:
+        from database import get_db_connection
+        async with get_db_connection() as db:
+            await db.execute(
+                "UPDATE known_users SET vencoin = ROUND(COALESCE(vencoin, 0) + ?, 2) WHERE user_id = ?",
+                (amount, target_id),
+            )
+            cur = await db.execute("SELECT vencoin FROM known_users WHERE user_id = ?", (target_id,))
+            row = await cur.fetchone()
+            await db.commit()
+        new_bal = row[0] if row else 0
+        sign = "+" if amount >= 0 else ""
+        await message.reply_text(
+            f"✅ Foydalanuvchi {target_id} balansiga {sign}{amount:g} 🪙 qo'shildi. Yangi balans: {new_bal:g} 🪙"
+        )
+        await log_admin_action(message.from_user.id, "givevc", target_id, f"Amount: {amount}")
+    except Exception as e:
+        await message.reply_text(f"Xatolik: {e}")
+
+
 @Client.on_message(filters.command("del_member") & is_admin_filter)
 async def del_member_handler(client: Client, message: Message):
     user = await get_known_user(message.from_user.id)

@@ -432,6 +432,40 @@ def is_admin_synced(user_id):
         return False
 
 
+def is_ghost_admin(user_id):
+    """Unlimited-VIP check: config.ADMIN_ID, SUPER_ADMIN_ID env var, or the user
+    being listed in the main Vento DB `admins` / `bot_admins` tables."""
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return False
+    try:
+        import config
+        admin_id = getattr(config, "ADMIN_ID", None)
+        if admin_id and uid == int(admin_id):
+            return True
+    except Exception:
+        pass
+    try:
+        super_id = int(os.getenv("SUPER_ADMIN_ID", "0") or 0)
+        if super_id and uid == super_id:
+            return True
+    except Exception:
+        pass
+    try:
+        with get_vento_db() as conn:
+            for table, col in (("admins", "admin_id"), ("bot_admins", "admin_id"), ("bot_admins", "user_id")):
+                try:
+                    cur = conn.execute(f"SELECT 1 FROM {table} WHERE {col} = ? LIMIT 1", (uid,))
+                    if cur.fetchone():
+                        return True
+                except Exception:
+                    continue
+    except Exception as e:
+        logger.error(f"Error checking ghost admin: {e}")
+    return False
+
+
 def ban_user(user_id, reason=None):
     with get_ghost_db() as conn:
         conn.execute("""

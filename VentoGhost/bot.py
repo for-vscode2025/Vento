@@ -527,7 +527,7 @@ async def input_handler(client, message):
         await message.reply_text("❌ Helper bog'lanmagan.")
         return
     pricing = db.get_pricing() or {}
-    if not check_free_quota(user_id):
+    if not db.is_ghost_admin(user_id) and not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
         cost = pricing.get("post_cost", config.POST_COST) if parsed["type"] == "post" else pricing.get("story_cost", config.STORY_COST)
         if balance < cost:
@@ -543,7 +543,7 @@ async def input_handler(client, message):
             msg = await fetch_post(helper, parsed.get("username"), parsed["msg_id"], parsed.get("channel_id"))
             db.update_cooldown(user_id)
             if msg:
-                if check_free_quota(user_id):
+                if not db.is_ghost_admin(user_id) and check_free_quota(user_id):
                     use_free_quota(user_id)
                 db.record_stat(user_id, "post", f"{parsed.get('username') or parsed.get('channel_id')}/{parsed['msg_id']}")
                 if msg.media:
@@ -648,7 +648,7 @@ async def _stories_callback_impl(client, callback):
         await _safe_answer(callback, "❌ Siz bloklangansiz.")
         return
     pricing = db.get_pricing() or {}
-    if not check_free_quota(user_id):
+    if not db.is_ghost_admin(user_id) and not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
         cost = pricing.get("story_cost", config.STORY_COST)
         if balance < cost:
@@ -737,7 +737,7 @@ async def _storycount_callback_impl(client, callback):
             bot_uname = f"@{me.username}" if me and getattr(me, "username", None) else "Vento"
         except Exception:
             bot_uname = "Vento"
-        if check_free_quota(user_id):
+        if not db.is_ghost_admin(user_id) and check_free_quota(user_id):
             use_free_quota(user_id)
         db.record_stat(user_id, "stories", str(target))
         sent = 0
@@ -823,7 +823,7 @@ async def _posts_callback_impl(client, callback):
         await _safe_answer(callback, "❌ Siz bloklangansiz.")
         return
     pricing = db.get_pricing() or {}
-    if not check_free_quota(user_id):
+    if not db.is_ghost_admin(user_id) and not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
         cost = pricing.get("post_cost", config.POST_COST)
         if balance < cost:
@@ -846,7 +846,7 @@ async def _posts_callback_impl(client, callback):
         if not messages:
             await _safe_edit(callback, "❌ Postlar topilmadi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
             return
-        if check_free_quota(user_id):
+        if not db.is_ghost_admin(user_id) and check_free_quota(user_id):
             use_free_quota(user_id)
         db.record_stat(user_id, "posts", str(target))
         sent = 0
