@@ -118,7 +118,6 @@ async def register_bot_commands():
     private_commands = [
         BotCommand("start", "Botni ishga tushirish / menyuni ochish"),
         BotCommand("giveaway", "Konkurs yaratish va boshqarish"),
-        BotCommand("admin", "Admin panelini ochish (faqat adminlar uchun)"),
         BotCommand("rank", "Foydalanuvchi darajasi va XP statistikasi"),
         BotCommand("top", "Guruhning Top-10 faol a'zolari reytingi"),
         BotCommand("challenge", "Guruh maqsadi va faoliyat rejasi"),
@@ -139,13 +138,13 @@ async def register_bot_commands():
 
         await app.set_bot_commands(private_commands, scope=BotCommandScopeAllPrivateChats())
 
-        # Admin-only commands: visible ONLY in admin private chats, never in default scope
-        admin_commands = [
-            BotCommand("givevc", "VenCoin balansini o'zgartirish (faqat admin)"),
-        ]
+        # Purge any previously cached per-chat admin command menus so
+        # /givevc & friends disappear from the "/" menu for everyone.
+        # Admin commands remain functional when typed manually (handler-level
+        # is_admin checks are unchanged).
         for _aid in getattr(config, "ADMIN_IDS", []) or []:
             try:
-                await app.set_bot_commands(admin_commands, scope=BotCommandScopeChat(chat_id=_aid))
+                await app.delete_bot_commands(scope=BotCommandScopeChat(chat_id=_aid))
             except Exception:
                 pass
 
