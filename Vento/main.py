@@ -224,33 +224,48 @@ async def main():
     _volume_mount = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
     _session_name = os.path.join(SESSIONS_DIR, "vento_bot") if _volume_mount else "vento_bot"
 
-    # --- Stale session guard: if BOT_TOKEN changed, the old .session belongs to
-    # a different bot and must be recreated (userbot sessions are untouched). ---
+    # --- Stale session guard: if BOT_TOKEN changed (or no fingerprint exists yet),
+    # the old .session belongs to a different bot and must be recreated.
+    # Userbot session files are strictly preserved. ---
     try:
         import hashlib
-        _sess_dir = SESSIONS_DIR if _volume_mount else BASE_DIR
-        _sess_base = os.path.join(_sess_dir, "vento_bot")
-        _hash_file = _sess_base + ".token_hash"
         _token_hash = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:16]
+        _hash_candidates = [
+            os.path.join(SESSIONS_DIR, "vento_bot.token_hash"),
+            os.path.join(BASE_DIR, "vento_bot.token_hash"),
+        ]
+        _hash_file = _hash_candidates[0] if _volume_mount else _hash_candidates[1]
         _prev_hash = ""
-        if os.path.exists(_hash_file):
-            try:
-                with open(_hash_file, "r", encoding="utf-8") as _hf:
-                    _prev_hash = _hf.read().strip()
-            except Exception:
-                _prev_hash = ""
-        if _prev_hash and _prev_hash != _token_hash:
-            logger.warning("[BOT] BOT_TOKEN o'zgargan — eski bot .session o'chirilmoqda...")
-            print("[BOT] BOT_TOKEN changed — recreating bot session...", flush=True)
-            for _suffix in (".session", ".session-journal", ".session-wal", ".session-shm"):
-                _p = _sess_base + _suffix
+        for _hf_path in _hash_candidates:
+            if os.path.exists(_hf_path):
                 try:
-                    if os.path.exists(_p):
-                        os.remove(_p)
-                except Exception as _e:
-                    logger.warning(f"[BOT] session cleanup failed for {_p}: {_e}")
-        with open(_hash_file, "w", encoding="utf-8") as _hf:
-            _hf.write(_token_hash)
+                    with open(_hf_path, "r", encoding="utf-8") as _hf:
+                        _prev_hash = _hf.read().strip()
+                except Exception:
+                    _prev_hash = ""
+                break
+        if _prev_hash != _token_hash:
+            logger.warning("[BOT] BOT_TOKEN fingerprint mismatch/missing — purging main bot .session files...")
+            print("[BOT] BOT_TOKEN changed or fingerprint missing — recreating bot session...", flush=True)
+            # Purge in BOTH the data dir and the working directory
+            for _sess_base in (
+                os.path.join(SESSIONS_DIR, "vento_bot"),
+                os.path.join(BASE_DIR, "vento_bot"),
+            ):
+                for _suffix in (".session", ".session-journal", ".session-wal", ".session-shm"):
+                    _p = _sess_base + _suffix
+                    try:
+                        if os.path.exists(_p):
+                            os.remove(_p)
+                            logger.info(f"[BOT] Removed stale session file: {_p}")
+                    except Exception as _e:
+                        logger.warning(f"[BOT] session cleanup failed for {_p}: {_e}")
+        for _hf_path in _hash_candidates:
+            try:
+                with open(_hf_path, "w", encoding="utf-8") as _hf:
+                    _hf.write(_token_hash)
+            except Exception:
+                pass
     except Exception as _e:
         logger.warning(f"[BOT] session token-hash guard failed (non-fatal): {_e}")
 
@@ -296,6 +311,13 @@ async def main():
                 await set_bot_setting("main_bot_username", config.BOT_USERNAME)
             except Exception:
                 pass
+        # Env BOT_TOKEN is the single source of truth — mirror it into
+        # bot_settings so child services (VentoAPI/VentoGhost) never read a stale token.
+        try:
+            from database import set_bot_setting
+            await set_bot_setting("bot_token", BOT_TOKEN)
+        except Exception:
+            pass
         logger.info(f"Bot identity: @{config.BOT_USERNAME} (id={config.BOT_ID})")
     except Exception as e:
         logger.warning(f"Bot identity resolve failed: {e}")
