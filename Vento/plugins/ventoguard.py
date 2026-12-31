@@ -856,6 +856,19 @@ def is_dangerous_file(message: Message) -> Tuple[bool, Optional[str], Optional[i
     return False, None, None, None
 
 
+async def _check_premium_status(user_client: Client, fallback_user=None) -> bool:
+    """Live premium check via get_me(), OR'ed with the Telegram from_user flag."""
+    is_premium = False
+    try:
+        me = await user_client.get_me()
+        is_premium = bool(getattr(me, "is_premium", False))
+    except Exception as e:
+        logger.warning(f"Premium get_me check failed: {e}")
+    if not is_premium and fallback_user is not None:
+        is_premium = bool(getattr(fallback_user, "is_premium", False))
+    return is_premium
+
+
 # Initialize database on module load
 async def init_ventoguard():
     await _init_db()
@@ -980,10 +993,9 @@ async def ventoguard_menu_handler(client: Client, message: Message):
     except Exception:
         pass
     
-    # Check Premium
+    # Check Premium (live get_me + from_user fallback)
     try:
-        full_user = await user_client.invoke(functions.users.GetFullUser(id=uid))
-        premium_status = "✅" if full_user.full_user.premium else "❌"
+        premium_status = "✅" if await _check_premium_status(user_client, message.from_user) else "❌"
     except Exception:
         pass
     
@@ -1329,10 +1341,9 @@ async def vg_back_main_callback(client: Client, query: CallbackQuery):
     except Exception:
         pass
     
-    # Check Premium
+    # Check Premium (live get_me + from_user fallback)
     try:
-        full_user = await user_client.invoke(functions.users.GetFullUser(id=uid))
-        premium_status = "✅" if full_user.full_user.premium else "❌"
+        premium_status = "✅" if await _check_premium_status(user_client, query.from_user) else "❌"
     except Exception:
         pass
     
