@@ -639,10 +639,6 @@ async def _stories_callback_impl(client, callback):
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
         return
-    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
-        remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
-        await callback.answer(f"⏳ Iltimos, yana {remaining} soniya kuting.", show_alert=True)
-        return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
@@ -661,7 +657,6 @@ async def _stories_callback_impl(client, callback):
     max_limit = getattr(config, "MAX_STORIES_LIMIT", 10)
     await _safe_edit(callback, "⏳ Storylar tekshirilmoqda, biroz kuting...")
     stories = await fetch_stories(helper, target, limit=100)
-    db.update_cooldown(user_id)
     if not stories:
         await _safe_edit(callback, "❌ Story topilmadi yoki maxfiy qilingan.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
         return
@@ -787,7 +782,6 @@ async def _storycount_callback_impl(client, callback):
                         except Exception:
                             pass
                         bufs[j] = None
-        db.update_cooldown(user_id)
     finally:
         action_task.cancel()
     story_selection_cache.pop(user_id, None)
@@ -813,10 +807,6 @@ async def _posts_callback_impl(client, callback):
     if db.is_user_banned(user_id):
         await callback.answer("❌ Siz bloklangansiz.")
         return
-    if not db.check_cooldown(user_id, config.COOLDOWN_SECONDS):
-        remaining = db.get_cooldown_remaining(user_id, config.COOLDOWN_SECONDS)
-        await callback.answer(f"⏳ Iltimos, yana {remaining} soniya kuting.", show_alert=True)
-        return
     pricing = db.get_pricing() or {}
     if not check_free_quota(user_id):
         balance = db.get_vencoin_balance(user_id)
@@ -839,7 +829,6 @@ async def _posts_callback_impl(client, callback):
         async for msg in helper.get_chat_history(chat.id, limit=5):
             messages.append(msg)
         if not messages:
-            db.update_cooldown(user_id)
             await _safe_edit(callback, "❌ Postlar topilmadi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
             return
         if check_free_quota(user_id):
@@ -870,7 +859,6 @@ async def _posts_callback_impl(client, callback):
                 sent += 1
             except Exception as e:
                 logger.error(f"Error sending post: {e}")
-        db.update_cooldown(user_id)
         await _safe_edit(callback, f"✅ {sent} ta post yuborildi.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Orqaga", callback_data="back_main")]]))
     except Exception as e:
         logger.error(f"Error fetching posts: {e}")
