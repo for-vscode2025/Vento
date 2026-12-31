@@ -9,10 +9,6 @@ import logging
 logger = logging.getLogger(__name__)
 
 DATABASE_URL = os.getenv("DATABASE_URL", "")
-SQLITE_DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-    "Vento", "data", "database", "bot_database.db"
-)
 
 _pool = None
 _sqlite_conn = None
@@ -176,12 +172,15 @@ async def get_pool():
         return _pool
     else:
         _sqlite_mode = True
-        _sqlite_conn = await aiosqlite.connect(SQLITE_DB_PATH)
+        # Same file as the bot: RAILWAY_VOLUME_MOUNT_PATH > VENTO_DATA_DIR > Vento/data
+        from botdb import bot_db
+        sqlite_path = bot_db.SQLITE_PATH
+        _sqlite_conn = await aiosqlite.connect(sqlite_path)
         _sqlite_conn.row_factory = aiosqlite.Row
         await _sqlite_conn.execute("PRAGMA journal_mode=WAL")
         await _sqlite_conn.execute("PRAGMA busy_timeout=5000")
         _sqlite_wrapper = SqlitePoolWrapper(_sqlite_conn)
-        logger.info(f"SQLite mod: {SQLITE_DB_PATH}")
+        logger.info(f"SQLite mod: {sqlite_path}")
         return _sqlite_wrapper
 
 
