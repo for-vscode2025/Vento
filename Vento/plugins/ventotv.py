@@ -567,8 +567,9 @@ async def ventotv_menu_handler(client: Client, message: Message):
             InlineKeyboardButton("🔴 Yangiliklar kanalida tomosha qilish", url=channel_link)
         ])
     
+    _uname = getattr(__import__("config"), "BOT_USERNAME", "") or ""
     buttons.append([
-        InlineKeyboardButton("📱 Mini App (vOS) Pleyerda ochish", url="https://t.me/your_bot/ventotv")
+        InlineKeyboardButton("📱 Mini App (vOS) Pleyerda ochish", url=f"https://t.me/{_uname}/ventotv" if _uname else "https://t.me/")
     ])
     
     buttons.append([

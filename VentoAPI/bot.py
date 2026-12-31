@@ -491,10 +491,12 @@ async def reveal_key_callback(client, callback):
                 result = await resp.json()
                 if not result.get("ok"):
                     if result.get("description", "").startswith("Forbidden"):
+                        _main_uname = config.get_main_vento_bot_username()
+                        _main_url = f"https://t.me/{_main_uname}" if _main_uname else "https://t.me/"
                         await _safe_edit(
                             callback,
                             f"📩 **4 xonali kod yuborildi!**\n🆔 So'rov ID: `#{ref_id}`\n\nAsosiy botga kelgan kodni shu chatga yozing.",
-                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Asosiy botni ochish", url="https://t.me/VentoUzBot")], [InlineKeyboardButton("🔙 Orqaga", callback_data="my_keys")]])
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Asosiy botni ochish", url=_main_url)], [InlineKeyboardButton("🔙 Orqaga", callback_data="my_keys")]])
                         )
                         return
                     else:

@@ -240,7 +240,25 @@ async def main():
     logger.info("Vento diagnostic supervision installed.")
     
     await app.start()
-    
+
+    # Resolve + publish runtime bot identity (BOT_TOKEN may change on Railway)
+    try:
+        _me = await app.get_me()
+        config.set_bot_identity(
+            getattr(_me, "id", 0),
+            getattr(_me, "username", "") or "",
+            getattr(_me, "first_name", "") or "",
+        )
+        if config.BOT_USERNAME:
+            try:
+                from database import set_bot_setting
+                await set_bot_setting("main_bot_username", config.BOT_USERNAME)
+            except Exception:
+                pass
+        logger.info(f"Bot identity: @{config.BOT_USERNAME} (id={config.BOT_ID})")
+    except Exception as e:
+        logger.warning(f"Bot identity resolve failed: {e}")
+
     await register_bot_commands()
 
     # Startup announcement to support group (📢 Tizim e'lonlari) — non-fatal

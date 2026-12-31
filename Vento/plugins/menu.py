@@ -1386,7 +1386,7 @@ async def my_cabinet_handler(client: Client, message: Message):
         if await is_referral_enabled():
             from database import get_referral_count
             ref_count = await get_referral_count(uid)
-            bot_username = client.me.username if client.me else "your_bot"
+            bot_username = (client.me.username if client.me else "") or getattr(__import__("config"), "BOT_USERNAME", "") or ""
             ref_link = f"https://t.me/{bot_username.lstrip('@')}?start=ref_{uid}"
             
             lines.append("🔗 **Referal Tizimi:**")
@@ -1634,7 +1634,7 @@ async def group_start_handler(client: Client, message: Message):
     is_db_active = await LoginDatabaseAdapter.get_user_active_status(uid)
     
     bot_info = client.me or await client.get_me()
-    bot_username = bot_info.username if bot_info and bot_info.username else "empire_family_bot"
+    bot_username = bot_info.username if bot_info and bot_info.username else getattr(__import__("config"), "BOT_USERNAME", "") or ""
     bot_url = f"https://t.me/{bot_username}?start=start"
     
     keyboard = InlineKeyboardMarkup([

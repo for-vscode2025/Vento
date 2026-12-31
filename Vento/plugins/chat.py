@@ -537,11 +537,12 @@ async def chat_invite_callback(client: Client, cq: CallbackQuery):
     match = cq.data.split("_")
     target_id = match[2]
     
+    _uname = getattr(__import__("config"), "BOT_USERNAME", "") or ""
     invitation_text = (
         "`Salom! Men ajoyib Vento bot foydalanuvchisiman. "
         "Menga qoshiling va birgalikda super imkoniyatlarga erishing! "
         "Mana havola, o'tib login qiling:\n\n"
-        "@empire_family_bot\n\n"
+        f"@{_uname}\n\n"
         "Sizni kutamiz!`"
     )
     
@@ -561,11 +562,12 @@ async def chat_invite_username_callback(client: Client, cq: CallbackQuery):
     match = cq.data.split("_", 3)
     username = match[3]
     
+    _uname = getattr(__import__("config"), "BOT_USERNAME", "") or ""
     invitation_text = (
         "Salom! Men ajoyib Vento bot foydalanuvchisiman. "
         "Menga qoshiling va birgalikda super imkoniyatlarga erishing! "
         "Mana havola, o'tib login qiling:\n\n"
-        "@empire_family_bot\n\n"
+        f"@{_uname}\n\n"
         "Sizni kutamiz!"
     )
     

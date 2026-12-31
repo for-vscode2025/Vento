@@ -13,6 +13,32 @@ import db
 
 logger = logging.getLogger(__name__)
 
+_ventoapi_uname_cache = {"v": "", "ts": 0.0}
+
+
+def _ventoapi_bot_username() -> str:
+    """Resolve this service's own bot username via getMe (cached 1h)."""
+    import time as _t
+    now = _t.time()
+    if _ventoapi_uname_cache["v"] and now - _ventoapi_uname_cache["ts"] < 3600:
+        return _ventoapi_uname_cache["v"]
+    uname = ""
+    try:
+        token = config.get_bot_token_from_db()
+        if token:
+            import json
+            import urllib.request
+            with urllib.request.urlopen(
+                f"https://api.telegram.org/bot{token}/getMe", timeout=5
+            ) as r:
+                uname = (json.loads(r.read().decode())
+                         .get("result", {}).get("username", "") or "")
+    except Exception:
+        uname = ""
+    if uname:
+        _ventoapi_uname_cache.update({"v": uname, "ts": now})
+    return uname or "VentoAPI_Bot"
+
 
 def _load_ghost_bot():
     """Load VentoGhost/bot.py under an isolated module name.
@@ -250,7 +276,7 @@ async def key_ping(
     API_HASH). Runs full key validation WITHOUT deducting VenCoin."""
     expected_secret = config.INTERNAL_PING_SECRET
     if not x_internal_bot_secret or not hmac.compare_digest(str(x_internal_bot_secret), expected_secret):
-        raise HTTPException(status_code=403, detail="External ping requests are forbidden. Use @VentoAPI_Bot.")
+        raise HTTPException(status_code=403, detail=f"External ping requests are forbidden. Use @{_ventoapi_bot_username()}.")
 
     if not authorization:
         raise HTTPException(status_code=401, detail="Missing API key")

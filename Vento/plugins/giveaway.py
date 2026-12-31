@@ -293,9 +293,15 @@ async def _get_bot_username(client: Client) -> str:
         return _bot_username
     try:
         me = client.me or await client.get_me()
-        _bot_username = me.username or "empire_family_bot"
+        _bot_username = me.username or ""
     except Exception:
-        _bot_username = "empire_family_bot"
+        _bot_username = ""
+    if not _bot_username:
+        try:
+            import config as _cfg
+            _bot_username = getattr(_cfg, "BOT_USERNAME", "") or ""
+        except Exception:
+            _bot_username = ""
     return _bot_username
 
 
@@ -829,7 +835,7 @@ async def _build_odd_list_text(c: dict) -> str:
 async def _refresh_odd_list(uc, c: dict, bot_username: str = None):
     global _bot_username
     if not bot_username:
-        bot_username = _bot_username or "empire_family_bot"
+        bot_username = _bot_username or getattr(__import__("config"), "BOT_USERNAME", "") or ""
     buttons = []
     for seq, p in c.get("participants", {}).items():
         payload = f"vt_{c['id']}_{seq}"

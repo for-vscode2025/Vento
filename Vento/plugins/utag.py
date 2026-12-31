@@ -346,9 +346,15 @@ async def _handle_atag_userbot(client, owner_id, chat_id, text, args, access_has
     import requests
     try:
         bot_info = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getMe").json()
-        bot_username = bot_info.get("result", {}).get("username", "VentoBot")
+        bot_username = bot_info.get("result", {}).get("username", "")
     except:
-        bot_username = "VentoBot"
+        bot_username = ""
+    if not bot_username:
+        try:
+            import config as _cfg
+            bot_username = getattr(_cfg, "BOT_USERNAME", "") or ""
+        except Exception:
+            bot_username = ""
     start_msg = f"🚀 VentoTag boshlandi(@{bot_username})..."
 
     start_message_id = None

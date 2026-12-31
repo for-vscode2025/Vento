@@ -151,6 +151,36 @@ def get_main_vento_bot_token():
     return None
 
 
+_main_bot_username_cache = {"v": "", "ts": 0.0}
+
+
+def get_main_vento_bot_username() -> str:
+    """Live main Vento bot username: bot_settings 'main_bot_username' → getMe(main_token) → env.
+    Cached for 1h; safe to call from sync code."""
+    import time as _t
+    now = _t.time()
+    if _main_bot_username_cache["v"] and now - _main_bot_username_cache["ts"] < 3600:
+        return _main_bot_username_cache["v"]
+    uname = (_db_setting("main_bot_username") or "").strip().lstrip("@")
+    if not uname:
+        token = get_main_vento_bot_token()
+        if token:
+            try:
+                import json
+                import urllib.request
+                with urllib.request.urlopen(
+                    f"https://api.telegram.org/bot{token}/getMe", timeout=8
+                ) as r:
+                    uname = (json.loads(r.read().decode())
+                             .get("result", {}).get("username", "") or "")
+            except Exception:
+                uname = ""
+    uname = (uname or "").strip().lstrip("@")
+    if uname:
+        _main_bot_username_cache.update({"v": uname, "ts": now})
+    return uname
+
+
 def get_bot_token_from_db():
     """Read BOT_TOKEN from main Vento database bot_settings first, then fallback to local .env."""
     vento_path = MAIN_VENTO_DB_PATH

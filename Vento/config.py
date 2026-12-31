@@ -76,6 +76,42 @@ MINI_APP_URL = _resolve_mini_app_url()
 VENTOGHOST_URL = os.getenv("VENTOGHOST_URL", "")
 VENTOAPI_URL = os.getenv("VENTOAPI_URL", "")
 
+# --- Runtime bot identity (populated on startup via get_me) ---
+BOT_ID = 0
+BOT_USERNAME = ""
+BOT_NAME = ""
+
+
+def set_bot_identity(bot_id=0, username="", name=""):
+    """Populate runtime identity from get_me(); call once after app.start()."""
+    global BOT_ID, BOT_USERNAME, BOT_NAME
+    try:
+        BOT_ID = int(bot_id or 0)
+    except (TypeError, ValueError):
+        BOT_ID = 0
+    BOT_USERNAME = (username or "").strip().lstrip("@")
+    BOT_NAME = (name or "").strip()
+
+
+def get_bot_username() -> str:
+    """Sync accessor: runtime identity → BOT_USERNAME env."""
+    return BOT_USERNAME or os.getenv("BOT_USERNAME", "").strip().lstrip("@")
+
+
+async def get_main_bot_username() -> str:
+    """Live main bot username: runtime identity → bot_settings → env.
+    Safe to call from any service that shares the bot DB."""
+    if BOT_USERNAME:
+        return BOT_USERNAME
+    try:
+        from database import get_bot_setting
+        uname = await get_bot_setting("main_bot_username")
+        if uname:
+            return uname.strip().lstrip("@")
+    except Exception:
+        pass
+    return os.getenv("BOT_USERNAME", "").strip().lstrip("@")
+
 config = {
     "API_ID": API_ID,
     "API_HASH": API_HASH,

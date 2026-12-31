@@ -32,6 +32,12 @@ async def handle_referral_menu(client: Client, message: Message):
         bot_username = me.username if me else None
     except Exception as e:
         logger.warning(f"Failed to resolve bot username for referral menu: {e}")
+    if not bot_username:
+        try:
+            import config as _cfg
+            bot_username = getattr(_cfg, "BOT_USERNAME", "") or None
+        except Exception:
+            pass
 
     if bot_username:
         link = f"https://t.me/{bot_username}?start=ref_{uid}"
