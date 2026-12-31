@@ -1,8 +1,9 @@
 import { NavLink } from 'react-router-dom'
-import { HomeIcon, GiftIcon, TrophyIcon, CalendarIcon, UserIcon } from './icons'
+import { HomeIcon, GiftIcon, TrophyIcon, CalendarIcon, UserIcon, TvIcon } from './icons'
 
 const ITEMS = [
   { to: '/', icon: HomeIcon, label: 'Asosiy', end: true },
+  { to: '/tv', icon: TvIcon, label: 'VentoTV' },
   { to: '/gifts', icon: GiftIcon, label: "Sovg'alar" },
   { to: '/top', icon: TrophyIcon, label: 'TOP' },
   { to: '/holidays', icon: CalendarIcon, label: 'Bayramlar' },

@@ -12,6 +12,7 @@ import Gifts from './pages/Gifts'
 import Top from './pages/Top'
 import Shop from './pages/Shop'
 import Holidays from './pages/Holidays'
+import VentoTV from './pages/VentoTV'
 import LoadingScreen from './components/LoadingScreen'
 import LandingPage from './pages/LandingPage'
 import LoginSession from './pages/LoginSession'
@@ -350,6 +351,7 @@ export default function App() {
         <Route path="/top" element={<Top />} />
         <Route path="/shop" element={<Shop />} />
         <Route path="/holidays" element={<Holidays />} />
+        <Route path="/tv" element={<VentoTV />} />
         {user?.is_admin && (
           <Route path="/admin" element={<AdminPanel user={user} />} />
         )}

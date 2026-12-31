@@ -91,7 +91,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from routers import users, subscription, commands, admin, stats, login, dashboard, gifts, vencoin, engage
+from routers import users, subscription, commands, admin, stats, login, dashboard, gifts, vencoin, engage, ventotv
 
 # Dashboard router first so GET /api/stats (community) wins over /api/stats/ (user stats)
 app.include_router(dashboard.router, prefix="/api", tags=["Dashboard"])
@@ -105,6 +105,7 @@ app.include_router(commands.router, prefix="/api/commands", tags=["Commands"])
 app.include_router(admin.router, prefix="/api/admin", tags=["Admin"])
 app.include_router(stats.router, prefix="/api/stats", tags=["Stats"])
 app.include_router(login.router, prefix="/api/login", tags=["Login"])
+app.include_router(ventotv.router, prefix="/api/ventotv", tags=["VentoTV"])
 
 # ===== Arena WebSocket Multiplayer =====
 

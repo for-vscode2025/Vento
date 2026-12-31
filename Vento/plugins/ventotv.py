@@ -19,13 +19,18 @@ from typing import Optional, List, Dict
 from datetime import datetime
 
 from pyrogram import Client, filters
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, WebAppInfo
 
 logger = logging.getLogger(__name__)
 
 # Database path
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventotv.db")
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+
+try:
+    import httpx as _httpx
+except ImportError:
+    _httpx = None
 
 # Global FFmpeg process reference
 _ffmpeg_process: Optional[subprocess.Popen] = None
@@ -639,6 +644,9 @@ async def admin_tv_menu(client: Client, cq: CallbackQuery):
         InlineKeyboardButton("➕ Kanal qo'shish", callback_data="tv_admin_add_preset"),
         InlineKeyboardButton("📋 Kanallar ro'yxati", callback_data="tv_admin_presets")
     ])
+    buttons.append([
+        InlineKeyboardButton("📺 Mini App kanallari (HLS)", callback_data="vtv_channels")
+    ])
     buttons.append([InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin")])
     
     await cq.message.edit_text(
@@ -1092,9 +1100,223 @@ async def ventotv_menu_handler(client: Client, message: Message):
         "Jonli efirni kuzatish uchun yangiliklar kanaliga obuna bo'ling."
     )
     
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")],
-    ])
+    keyboard_buttons = []
+    _base = await _mini_app_base()
+    if _base:
+        keyboard_buttons.append([InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", web_app=WebAppInfo(url=f"{_base}/tv"))])
+    keyboard_buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
     
-    await message.reply_text(text, reply_markup=keyboard, parse_mode="Markdown")
+    await message.reply_text(text, reply_markup=InlineKeyboardMarkup(keyboard_buttons), parse_mode="Markdown")
     await message.stop_propagation()
+
+
+# ===================== VentoTV Mini App Channels (HLS) =====================
+
+async def _mini_app_base() -> str:
+    """Return valid HTTPS MINI_APP_URL base (no trailing slash) or ''."""
+    try:
+        import config as _config
+        url = (getattr(_config, "MINI_APP_URL", "") or "").strip()
+        if url.startswith("https://"):
+            return url.rstrip("/")
+    except Exception:
+        pass
+    return ""
+
+
+def _is_admin_uid(uid: int) -> bool:
+    """Admin/owner guard for VentoTV channel management."""
+    try:
+        import config as _config
+        if _config.is_admin(uid):
+            return True
+        _owner = getattr(_config, "is_owner", None)
+        if callable(_owner) and _owner(uid):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def test_channel_url(url: str) -> tuple:
+    """Ping an .m3u8 URL. Returns (ok: bool, detail: str)."""
+    if not url.startswith(("http://", "https://")):
+        return False, "URL http:// yoki https:// bilan boshlanishi kerak"
+    if _httpx is None:
+        return True, "httpx o'rnatilmagan — tekshiruv o'tkazib yuborildi"
+    try:
+        async with _httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            r = await client.get(url, headers={"User-Agent": "VentoTV/1.0"})
+        if r.status_code == 200:
+            return True, "200 OK"
+        return False, f"HTTP {r.status_code}"
+    except Exception as e:
+        return False, str(e)[:120]
+
+
+@Client.on_callback_query(filters.regex("^vtv_channels$"))
+async def vtv_channels_callback(client: Client, cq: CallbackQuery):
+    """List all Mini App TV channels with toggle/test/delete controls."""
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import get_ventotv_channels
+
+    channels = await get_ventotv_channels(active_only=False)
+    lines = ["📺 **VentoTV — Mini App Kanallari (HLS)**\n"]
+    buttons = []
+
+    if not channels:
+        lines.append("Hali kanallar yo'q. ➕ Yangi kanal qo'shing.")
+    for ch in channels:
+        status = "🟢" if ch["is_active"] else "🔴"
+        lines.append(f"{status} #{ch['id']} {ch['logo_emoji']} {ch['name']} — {ch['category']}")
+        toggle_label = "⏸ O'chirish" if ch["is_active"] else "▶️ Yoqish"
+        buttons.append([
+            InlineKeyboardButton(toggle_label, callback_data=f"vtv_toggle_{ch['id']}"),
+            InlineKeyboardButton("🧪 Test", callback_data=f"vtv_test_{ch['id']}"),
+            InlineKeyboardButton("🗑 O'chirish", callback_data=f"vtv_del_{ch['id']}"),
+        ])
+
+    buttons.append([InlineKeyboardButton("➕ Yangi kanal", callback_data="vtv_add")])
+    buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")])
+
+    await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_toggle_(\d+)$"))
+async def vtv_toggle_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import get_ventotv_channel, set_ventotv_channel_active
+    cid = int(cq.matches[0].group(1))
+    ch = await get_ventotv_channel(cid)
+    if not ch:
+        await cq.answer("❌ Kanal topilmadi", show_alert=True)
+        return
+    await set_ventotv_channel_active(cid, not ch["is_active"])
+    await cq.answer(f"{'🟢 Yoqildi' if not ch['is_active'] else '🔴 O‘chirildi'}: {ch['name']}", show_alert=True)
+    await vtv_channels_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_del_(\d+)$"))
+async def vtv_del_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import delete_ventotv_channel
+    cid = int(cq.matches[0].group(1))
+    await delete_ventotv_channel(cid)
+    await cq.answer("🗑 Kanal o'chirildi", show_alert=True)
+    await vtv_channels_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_test_(\d+)$"))
+async def vtv_test_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import get_ventotv_channel
+    cid = int(cq.matches[0].group(1))
+    ch = await get_ventotv_channel(cid)
+    if not ch:
+        await cq.answer("❌ Kanal topilmadi", show_alert=True)
+        return
+    await cq.answer("⏳ Tekshirilmoqda...", show_alert=False)
+    ok, detail = await test_channel_url(ch["stream_url"])
+    await cq.answer(f"{'✅' if ok else '❌'} {ch['name']}: {detail}", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^vtv_add$"))
+async def vtv_add_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from config import user_states
+    user_states[cq.from_user.id] = "vtv_add_name"
+    await cq.message.edit_text(
+        "➕ **Yangi VentoTV kanali**\n\n"
+        "1/3 — Kanal nomini yuboring (masalan: `Sport TV HD`):",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_channels")]]),
+        parse_mode="Markdown",
+    )
+    await cq.answer()
+
+
+@Client.on_message(filters.private & filters.text, group=-9)
+async def vtv_add_input_handler(client: Client, message: Message):
+    """3-step add flow: name -> category -> .m3u8 URL (with ping test)."""
+    from config import user_states
+    from pyrogram import ContinuePropagation
+    from database import add_ventotv_channel
+
+    uid = message.from_user.id
+    if not _is_admin_uid(uid):
+        raise ContinuePropagation
+    state = user_states.get(uid)
+    if not (isinstance(state, str) and state.startswith("vtv_add_")):
+        raise ContinuePropagation
+
+    text = (message.text or "").strip()
+
+    if state == "vtv_add_name":
+        if not text:
+            await message.reply_text("❌ Nom bo'sh bo'lishi mumkin emas.")
+            return
+        user_states[uid] = f"vtv_add_cat|{text}"
+        await message.reply_text(
+            f"2/3 — Kategoriya tanlang (`{text}`):\n\n"
+            "Masalan: `O'zbekiston`, `Sport`, `Yangiliklar`, `Kino`, `Musiqa`, `Jahon`",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_channels")]]),
+        )
+        await message.stop_propagation()
+        return
+
+    if state.startswith("vtv_add_cat|"):
+        name = state.split("|", 1)[1]
+        category = text or "Jahon"
+        user_states[uid] = f"vtv_add_url|{name}|{category}"
+        await message.reply_text(
+            f"3/3 — Ochik `.m3u8` URL yuboring (`{name}` / {category}):\n\n"
+            "Masalan: `https://example.com/live/stream.m3u8`",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_channels")]]),
+        )
+        await message.stop_propagation()
+        return
+
+    if state.startswith("vtv_add_url|"):
+        parts = state.split("|", 2)
+        name = parts[1] if len(parts) > 1 else "Kanal"
+        category = parts[2] if len(parts) > 2 else "Jahon"
+        url = text
+
+        if not url.startswith(("http://", "https://")):
+            await message.reply_text("❌ Noto'g'ri URL. http:// yoki https:// bilan boshlanadigan `.m3u8` URL yuboring.")
+            return
+
+        await message.reply_text("⏳ URL tekshirilmoqda...")
+        ok, detail = await test_channel_url(url)
+        if not ok:
+            await message.reply_text(
+                f"❌ URL ishlamayapti: {detail}\n\n"
+                "To'g'ri `.m3u8` URL yuboring yoki ❌ Bekor qilish tugmasini bosing."
+            )
+            return
+
+        new_id = await add_ventotv_channel(name=name, category=category, stream_url=url, logo_emoji="📺")
+        user_states.pop(uid, None)
+        if new_id:
+            await message.reply_text(
+                f"✅ Kanal qo'shildi! (#{new_id})\n\n"
+                f"Nom: {name}\nKategoriya: {category}\nURL: `{url}`\nTest: {detail}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Kanallar", callback_data="vtv_channels")]]),
+                parse_mode="Markdown",
+            )
+        else:
+            await message.reply_text("❌ Kanal saqlashda xatolik.")
+        await message.stop_propagation()
+        return
+
+    raise ContinuePropagation

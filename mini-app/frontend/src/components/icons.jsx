@@ -350,6 +350,26 @@ export function PaletteIcon({ size = 24, ...p }) {
   )
 }
 
+export function TvIcon({ size = 24, ...p }) {
+  return (
+    <S size={size} {...p}>
+      <defs>
+        <linearGradient id="tv-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fda4af" />
+          <stop offset="0.5" stopColor="#e11d48" />
+          <stop offset="1" stopColor="#7c3aed" />
+        </linearGradient>
+      </defs>
+      <rect x="3" y="6" width="18" height="13" rx="3" fill="url(#tv-g)" />
+      <rect x="3" y="6" width="18" height="13" rx="3" fill="#fff" opacity="0.14" />
+      <rect x="8" y="21" width="8" height="1.6" rx="0.8" fill="#94a3b8" />
+      <rect x="10.5" y="22.6" width="3" height="1.2" rx="0.6" fill="#64748b" />
+      <circle cx="8" cy="10.5" r="1.4" fill="#fecdd3" opacity="0.9" />
+      <path d="M12 9.5l3.5 2-3.5 2z" fill="#fff" opacity="0.95" />
+    </S>
+  )
+}
+
 export function CakeIcon({ size = 24, ...p }) {
   return (
     <S size={size} {...p}>

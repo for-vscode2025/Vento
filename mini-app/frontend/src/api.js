@@ -1,6 +1,7 @@
 import axios from 'axios'
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api'
+export { API_BASE }
 
 export function getInitData() {
   if (typeof window === 'undefined') return ''
@@ -75,6 +76,10 @@ export const loginApi = {
 
 export const dashboardApi = {
   get: () => api.get('/dashboard'),
+}
+
+export const ventotvApi = {
+  channels: () => api.get('/ventotv/channels'),
 }
 
 export const checkinApi = {

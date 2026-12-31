@@ -6157,3 +6157,148 @@ async def set_bot_setting(key: str, value: str) -> None:
             (key, value, value)
         )
         await db.commit()
+
+
+# ===================== VentoTV live channels =====================
+
+VENTOTV_SEED_CHANNELS = [
+    # (name, category, stream_url, logo_emoji, sort_order)
+    ("O'zbekiston yangiliklari", "O'zbekiston", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "🇺🇿", 1),
+    ("Toshkent TV", "O'zbekiston", "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8", "📺", 2),
+    ("Sport TV O'zbekiston", "Sport", "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8", "⚽", 3),
+    ("Football Live HD", "Sport", "https://test-streams.mux.dev/pts_shift/master.m3u8", "🏆", 4),
+    ("NBA Live", "Sport", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", "🏀", 5),
+    ("Yangiliklar 24/7", "Yangiliklar", "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8", "📰", 6),
+    ("World News Live", "Yangiliklar", "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8", "🌍", 7),
+    ("Kino klassika", "Kino", "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8", "🎬", 8),
+    ("Multfilmlar TV", "Kino", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "🧸", 9),
+    ("Musiqa uzluksiz", "Musiqa", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", "🎵", 10),
+    ("Jahon kanallari", "Jahon", "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_hevc/master.m3u8", "🌐", 11),
+    ("Demo Live 1", "Jahon", "https://test-streams.mux.dev/pts_shift/master.m3u8", "📡", 12),
+]
+
+
+async def _ensure_ventotv_channels():
+    """Create ventotv_channels table and seed starter catalog if empty."""
+    try:
+        async with get_db_connection() as db:
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS ventotv_channels (
+                    id BIGSERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'Jahon',
+                    stream_url TEXT NOT NULL,
+                    logo_emoji TEXT DEFAULT '📺',
+                    is_active INTEGER DEFAULT 1,
+                    sort_order INTEGER DEFAULT 0
+                )
+            ''')
+            await db.commit()
+            async with db.execute("SELECT COUNT(*) FROM ventotv_channels") as cur:
+                row = await cur.fetchone()
+                count = int(row[0]) if row else 0
+            if count == 0:
+                for name, category, url, emoji, order in VENTOTV_SEED_CHANNELS:
+                    await db.execute(
+                        "INSERT INTO ventotv_channels (name, category, stream_url, logo_emoji, is_active, sort_order) VALUES (?, ?, ?, ?, 1, ?)",
+                        (name, category, url, emoji, order),
+                    )
+                await db.commit()
+                logger.info(f"VentoTV: seeded {len(VENTOTV_SEED_CHANNELS)} starter channels")
+    except Exception as e:
+        logger.warning(f"_ensure_ventotv_channels failed: {e}")
+
+
+async def get_ventotv_channels(active_only: bool = True) -> list:
+    await _ensure_ventotv_channels()
+    try:
+        async with get_db_connection() as db:
+            sql = "SELECT id, name, category, stream_url, logo_emoji, is_active, sort_order FROM ventotv_channels"
+            if active_only:
+                sql += " WHERE is_active = 1"
+            sql += " ORDER BY sort_order ASC, id ASC"
+            async with db.execute(sql) as cur:
+                rows = await cur.fetchall()
+            return [
+                {
+                    "id": int(r[0]),
+                    "name": r[1],
+                    "category": r[2],
+                    "stream_url": r[3],
+                    "logo_emoji": r[4] or "📺",
+                    "is_active": bool(r[5]),
+                    "sort_order": int(r[6] or 0),
+                }
+                for r in rows
+            ]
+    except Exception as e:
+        logger.warning(f"get_ventotv_channels failed: {e}")
+        return []
+
+
+async def get_ventotv_channel(channel_id: int) -> Optional[dict]:
+    await _ensure_ventotv_channels()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT id, name, category, stream_url, logo_emoji, is_active, sort_order FROM ventotv_channels WHERE id = ?",
+                (int(channel_id),)
+            ) as cur:
+                r = await cur.fetchone()
+            if not r:
+                return None
+            return {
+                "id": int(r[0]),
+                "name": r[1],
+                "category": r[2],
+                "stream_url": r[3],
+                "logo_emoji": r[4] or "📺",
+                "is_active": bool(r[5]),
+                "sort_order": int(r[6] or 0),
+            }
+    except Exception as e:
+        logger.warning(f"get_ventotv_channel failed: {e}")
+        return None
+
+
+async def add_ventotv_channel(name: str, category: str, stream_url: str, logo_emoji: str = "📺", sort_order: int = 0) -> Optional[int]:
+    await _ensure_ventotv_channels()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "INSERT INTO ventotv_channels (name, category, stream_url, logo_emoji, is_active, sort_order) VALUES (?, ?, ?, ?, 1, ?) RETURNING id",
+                (name, category, stream_url, logo_emoji, int(sort_order)),
+            ) as cur:
+                row = await cur.fetchone()
+            await db.commit()
+            return int(row[0]) if row else None
+    except Exception as e:
+        logger.warning(f"add_ventotv_channel failed: {e}")
+        return None
+
+
+async def set_ventotv_channel_active(channel_id: int, is_active: bool) -> bool:
+    await _ensure_ventotv_channels()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "UPDATE ventotv_channels SET is_active = ? WHERE id = ?",
+                (1 if is_active else 0, int(channel_id)),
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"set_ventotv_channel_active failed: {e}")
+        return False
+
+
+async def delete_ventotv_channel(channel_id: int) -> bool:
+    await _ensure_ventotv_channels()
+    try:
+        async with get_db_connection() as db:
+            await db.execute("DELETE FROM ventotv_channels WHERE id = ?", (int(channel_id),))
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"delete_ventotv_channel failed: {e}")
+        return False
