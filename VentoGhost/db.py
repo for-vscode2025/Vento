@@ -103,10 +103,10 @@ def init_ghost_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS pricing (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                story_cost INTEGER DEFAULT 10,
-                post_cost INTEGER DEFAULT 5,
-                api_story_cost INTEGER DEFAULT 15,
-                api_post_cost INTEGER DEFAULT 8,
+                story_cost INTEGER DEFAULT 2,
+                post_cost INTEGER DEFAULT 2,
+                api_story_cost INTEGER DEFAULT 2,
+                api_post_cost INTEGER DEFAULT 2,
                 free_daily_limit INTEGER DEFAULT 3
             )
         """)
@@ -173,7 +173,14 @@ def init_ghost_db():
 
         conn.execute("""
             INSERT OR IGNORE INTO pricing (id, story_cost, post_cost, api_story_cost, api_post_cost, free_daily_limit)
-            VALUES (1, 10, 5, 15, 8, 3)
+            VALUES (1, 2, 2, 2, 2, 3)
+        """)
+
+        # One-time safe migration: reset legacy default prices (10/5/15/8) to 2 VC.
+        # Only touches rows still holding the old defaults — admin-customized values are preserved.
+        conn.execute("""
+            UPDATE pricing SET story_cost = 2, post_cost = 2, api_story_cost = 2, api_post_cost = 2
+            WHERE id = 1 AND story_cost = 10 AND post_cost = 5 AND api_story_cost = 15 AND api_post_cost = 8
         """)
 
 

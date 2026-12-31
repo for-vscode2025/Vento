@@ -435,6 +435,7 @@ async def _admin_list_view(client: Client, cq: Optional[CallbackQuery] = None, m
             buttons.append(InlineKeyboardButton(f"🎉 {h['name'][:20]}", callback_data=f"hol_adm_{h['id']}"))
 
     buttons.append(InlineKeyboardButton("➕ Yangi bayram qo'shish", callback_data="hol_adm_add"))
+    buttons.append(InlineKeyboardButton("🎁 Bayram sovg'asi (airdrop)", callback_data="hol_adm_drop"))
     buttons.append(InlineKeyboardButton("⚡ Hozir tezkor tabrik yuborish", callback_data="hol_adm_bc"))
     buttons.append(InlineKeyboardButton("🔙 Admin panel", callback_data="menu_admin"))
     kb = InlineKeyboardMarkup([[b] for b in buttons])
@@ -558,6 +559,23 @@ async def hol_adm_add_callback(client: Client, cq: CallbackQuery):
     await cq.answer()
 
 
+@Client.on_callback_query(filters.regex("^hol_adm_drop$"))
+async def hol_adm_drop_callback(client: Client, cq: CallbackQuery):
+    if not await can_manage_vencoin(cq.from_user.id):
+        await cq.answer("❌ Ruxsat yo'q.", show_alert=True)
+        return
+    _purge_drafts()
+    _user_drafts[cq.from_user.id] = {"step": "amount", "data": {}, "ts": time.time()}
+    user_states[cq.from_user.id] = "adm_hol_drop"
+    await cq.message.edit_text(
+        "🎁 **Bayram sovg'asi (airdrop)**\n\n"
+        "1/2 — Har bir foydalanuvchiga beriladigan **VenCoin miqdorini** yuboring:\n"
+        "(musbat son, masalan `10` yoki `7.5` — amal qilish muddati **3 kun**)",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="adm_holidays")]])
+    )
+    await cq.answer()
+
+
 @Client.on_callback_query(filters.regex("^hol_adm_bc$"))
 async def hol_adm_bc_callback(client: Client, cq: CallbackQuery):
     if not await can_manage_vencoin(cq.from_user.id):
@@ -575,6 +593,60 @@ async def hol_adm_bc_callback(client: Client, cq: CallbackQuery):
 
 async def _handle_admin_state_input(client: Client, message: Message, uid: int, state: str):
     _purge_drafts()
+
+    # 3-day VenCoin airdrop: amount -> optional note -> create + broadcast
+    if state == "adm_hol_drop":
+        draft = _user_drafts.get(uid)
+        if not draft:
+            user_states.pop(uid, None)
+            await message.reply_text("❌ Vaqt o'tdi, qaytadan boshlang.")
+            return
+        step = draft["step"]
+        text = (message.text or "").strip()
+
+        if step == "amount":
+            try:
+                amount = float(text.replace(",", "."))
+            except ValueError:
+                await message.reply_text("❌ Raqam yuboring (masalan `10` yoki `7.5`):")
+                return
+            if amount <= 0 or amount > 100000:
+                await message.reply_text("❌ Miqdor 0 dan katta va 100000 dan kichik bo'lsin:")
+                return
+            draft["data"]["amount"] = amount
+            draft["step"] = "note"
+            await message.reply_text(
+                "2/2 — Qo'shimcha **tabrik xabari**ni yuboring (ixtiyoriy, `-` bosib o'tkazib yuborish mumkin):"
+            )
+            return
+        if step == "note":
+            note = None if text in ("-", "—", "") else text[:500]
+            amount = draft["data"]["amount"]
+            drop_id = await db.create_holiday_drop(amount, title="Bayram sovg'asi", note=note, ttl_hours=72)
+            _user_drafts.pop(uid, None)
+            user_states.pop(uid, None)
+            if not drop_id:
+                await message.reply_text("❌ Sovg'a yaratilmadi, qaytadan urinib ko'ring.")
+                return
+            users = await db.get_all_users()
+            ids = [u["user_id"] for u in users]
+            from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
+            markup = _IKM([[_IKB(f"🎁 Sovg'ani olish (+{db.fmt_vc(amount)} 🪙)", callback_data=f"claim_drop:{drop_id}")]])
+            greet = f"\n\n💌 {note}" if note else ""
+            body = (
+                f"🎉 **Bayram sovg'asi!**\n\n"
+                f"Har bir foydalanuvchiga **+{db.fmt_vc(amount)} 🪙 VenCoin** taqdim etiladi!{greet}\n\n"
+                f"⏳ Amal qilish muddati: **3 kun** (keyin o'chadi)."
+            )
+            status = await message.reply_text(f"⏳ {len(ids)} ta foydalanuvchiga sovg'a yuborilmoqda...")
+            sent, failed = await broadcast_text(client, body, ids, markup=markup)
+            await status.edit_text(
+                f"✅ **Sovg'a yuborildi!** (ID: `{drop_id}`)\n\n"
+                f"💰 Miqdor: **+{db.fmt_vc(amount)} 🪙** har biriga\n"
+                f"📨 Yuborildi: **{sent}** ta | ❌ Xatolik: **{failed}** ta\n"
+                f"⏳ Amal qilish: 3 kun"
+            )
+            return
 
     # Broadcast: any text goes out immediately
     if state == "adm_hol_broadcast":
@@ -683,6 +755,72 @@ async def _handle_admin_state_input(client: Client, message: Message, uid: int, 
             await message.reply_text(f"✅ Bayram qo'shildi: **{d['name']}** ({d['date_str']} 🕒{d.get('send_time', '09:00')})")
             await _admin_list_view(client, message=message)
         return
+
+
+# ===================== Holiday Drop claim =====================
+
+@Client.on_callback_query(filters.regex(r"^claim_drop[:_](\d+)$"))
+async def claim_drop_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    drop_id = int(cq.matches[0].group(1))
+    drop = await db.get_holiday_drop(drop_id)
+    if not drop:
+        await cq.answer("❌ Sovg'a topilmadi.", show_alert=True)
+        return
+    # Expiry check (Tashkent time, string ISO compare)
+    if db._drop_now_str() >= (drop.get("expires_at") or ""):
+        try:
+            await cq.message.edit_text("⏳ Ushbu sovg'aning amal qilish muddati (3 kun) tugagan.")
+        except Exception:
+            pass
+        await cq.answer("⏳ Muddat tugagan.", show_alert=True)
+        return
+    if await db.has_claimed_drop(drop_id, uid):
+        await cq.answer("✅ Siz ushbu sovg'ani allaqachon olgansiz.", show_alert=True)
+        return
+    claimed, already = await db.claim_holiday_drop(drop_id, uid)
+    if already:
+        await cq.answer("✅ Siz ushbu sovg'ani allaqachon olgansiz.", show_alert=True)
+        return
+    if not claimed:
+        await cq.answer("❌ Xatolik yuz berdi, qaytadan urinib ko'ring.", show_alert=True)
+        return
+    amount = drop["amount"]
+    try:
+        await db.add_vencoin(uid, amount)
+    except Exception as e:
+        logger.error(f"claim_drop add_vencoin failed ({uid}, drop {drop_id}): {e}")
+        await cq.answer("❌ Balansga qo'shishda xatolik, administratorga murojaat qiling.", show_alert=True)
+        return
+    try:
+        await cq.message.edit_text(
+            f"🎉 **Tabriklaymiz!**\n\n"
+            f"Siz **+{db.fmt_vc(amount)} 🪙 VenCoin** sovg'asini oldingiz!\n"
+            f"⏳ Esda tuting: sovg'alar 3 kun ichida olinishi kerak."
+        )
+    except Exception:
+        pass
+    await cq.answer(f"🎁 +{db.fmt_vc(amount)} 🪙 qabul qilindi!", show_alert=True)
+
+
+async def maybe_offer_holiday_drop(client: Client, message: Message, uid: int):
+    """On /start: if an active (non-expired) holiday drop exists that this user
+    hasn't claimed yet, send the claim prompt. Non-fatal, silent on any error."""
+    try:
+        drop = await db.get_unclaimed_active_drop_for_user(uid)
+        if not drop:
+            return
+        from pyrogram.types import InlineKeyboardMarkup as _IKM, InlineKeyboardButton as _IKB
+        markup = _IKM([[_IKB(f"🎁 Sovg'ani olish (+{db.fmt_vc(drop['amount'])} 🪙)", callback_data=f"claim_drop:{drop['id']}")]])
+        note = f"\n\n💌 {drop['note']}" if drop.get("note") else ""
+        await message.reply_text(
+            f"🎉 **Sizga sovg'a tayyor!**\n\n"
+            f"Botdan **+{db.fmt_vc(drop['amount'])} 🪙 VenCoin** sovg'asi keldi!{note}\n\n"
+            f"⏳ Amal qilish muddati: **3 kun** — tugmasini bosing va oling!",
+            reply_markup=markup,
+        )
+    except Exception as e:
+        logger.debug(f"maybe_offer_holiday_drop failed ({uid}): {e}")
 
 
 # ===================== Scheduler =====================

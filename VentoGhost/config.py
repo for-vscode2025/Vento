@@ -233,10 +233,10 @@ MAX_STORIES_LIMIT = _int_env("MAX_STORIES_LIMIT", required=False, default=10)
 FREE_DAILY_LIMIT = 3
 
 # VenCoin pricing (default values, configurable in admin panel)
-STORY_COST = _int_env("STORY_COST", required=False, default=10)
-POST_COST = _int_env("POST_COST", required=False, default=5)
-API_STORY_COST = _int_env("API_STORY_COST", required=False, default=15)
-API_POST_COST = _int_env("API_POST_COST", required=False, default=8)
+STORY_COST = _int_env("STORY_COST", required=False, default=2)
+POST_COST = _int_env("POST_COST", required=False, default=2)
+API_STORY_COST = _int_env("API_STORY_COST", required=False, default=2)
+API_POST_COST = _int_env("API_POST_COST", required=False, default=2)
 
 # API rate limiting
 API_RATE_LIMIT_PER_MINUTE = 6

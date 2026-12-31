@@ -2377,6 +2377,26 @@ async def init_database_tables():
         except Exception:
             pass
 
+        # 3-day expiring mass VenCoin gift (Bayram Sovg'asi / Airdrop)
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS holiday_drops (
+                id SERIAL PRIMARY KEY,
+                amount REAL NOT NULL,
+                title TEXT,
+                note TEXT,
+                created_at TEXT,
+                expires_at TEXT
+            )
+        ''')
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS holiday_drop_claims (
+                drop_id INTEGER NOT NULL,
+                user_id BIGINT NOT NULL,
+                claimed_at TEXT,
+                UNIQUE(drop_id, user_id)
+            )
+        ''')
+
         # VenCoin currency columns (canonical store: known_users)
         # NOTE: vencoin uses REAL for fractional (2-decimal) support.
         # SQLite INTEGER-affinity columns already preserve non-lossless REALs,
@@ -2488,13 +2508,22 @@ async def init_database_tables():
                 _gcnt = await _cur.fetchone()
             if not _gcnt or _gcnt[0] == 0:
                 for _gn, _ge, _gp in [
-                    ("Atirgul", "🌹", 5), ("Tort", "🎂", 15),
-                    ("Olmos", "💎", 30), ("Toj", "👑", 50),
+                    ("Atirgul", "🌹", 3), ("Tort", "🎂", 5),
+                    ("Olmos", "💎", 10), ("Toj", "👑", 15),
                 ]:
                     await db.execute(
                         "INSERT INTO gift_catalog (name, emoji, price) VALUES (?, ?, ?)",
                         (_gn, _ge, _gp),
                     )
+            # One-time safe migration: scale legacy default gift prices (5/15/30/50) down.
+            # Only rows still holding old defaults are touched; admin-customized prices preserved.
+            for _gn, _old, _new in [
+                ("Atirgul", 5, 3), ("Tort", 15, 5), ("Olmos", 30, 10), ("Toj", 50, 15),
+            ]:
+                await db.execute(
+                    "UPDATE gift_catalog SET price = ? WHERE name = ? AND price = ?",
+                    (_new, _gn, _old),
+                )
         except Exception as e:
             logger.warning(f"Gift catalog seed failed: {e}")
 
@@ -3798,6 +3827,106 @@ async def mark_holiday_sent(holiday_id: int, year: int):
             "UPDATE holidays SET last_sent_year = ? WHERE id = ?", (int(year), holiday_id)
         )
         await db.commit()
+
+
+# ===================== Holiday Drops (3-day VenCoin airdrop) =====================
+
+def _drop_now_str():
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone(timedelta(hours=5))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+async def create_holiday_drop(amount: float, title: str = None, note: str = None, ttl_hours: int = 72):
+    """Create a holiday drop expiring `ttl_hours` from now (Tashkent UTC+5)."""
+    from datetime import datetime, timedelta, timezone
+    tz = timezone(timedelta(hours=5))
+    now = datetime.now(tz)
+    created = now.strftime("%Y-%m-%d %H:%M:%S")
+    expires = (now + timedelta(hours=ttl_hours)).strftime("%Y-%m-%d %H:%M:%S")
+    async with get_db_connection() as db:
+        async with db.execute(
+            "INSERT INTO holiday_drops (amount, title, note, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (float(amount), title, note, created, expires),
+        ) as cursor:
+            await db.commit()
+            return getattr(cursor, "lastrowid", None)
+
+
+async def get_holiday_drop(drop_id: int):
+    async with get_db_connection() as db:
+        async with db.execute(
+            "SELECT id, amount, title, note, created_at, expires_at FROM holiday_drops WHERE id = ?",
+            (int(drop_id),)
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0], "amount": row[1], "title": row[2], "note": row[3],
+                "created_at": row[4], "expires_at": row[5],
+            }
+
+
+async def get_active_holiday_drops():
+    """All drops whose expires_at is still in the future (Tashkent time)."""
+    now = _drop_now_str()
+    async with get_db_connection() as db:
+        async with db.execute(
+            "SELECT id, amount, title, note, created_at, expires_at FROM holiday_drops WHERE expires_at > ? ORDER BY id DESC",
+            (now,)
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [{
+                "id": r[0], "amount": r[1], "title": r[2], "note": r[3],
+                "created_at": r[4], "expires_at": r[5],
+            } for r in rows]
+
+
+async def has_claimed_drop(drop_id: int, user_id: int):
+    async with get_db_connection() as db:
+        async with db.execute(
+            "SELECT 1 FROM holiday_drop_claims WHERE drop_id = ? AND user_id = ?",
+            (int(drop_id), int(user_id))
+        ) as cursor:
+            return await cursor.fetchone() is not None
+
+
+async def get_unclaimed_active_drop_for_user(user_id: int):
+    """Latest active (non-expired) drop the user has NOT claimed yet, else None."""
+    now = _drop_now_str()
+    async with get_db_connection() as db:
+        async with db.execute(
+            """SELECT d.id, d.amount, d.title, d.note, d.created_at, d.expires_at
+               FROM holiday_drops d
+               WHERE d.expires_at > ?
+                 AND NOT EXISTS (SELECT 1 FROM holiday_drop_claims c WHERE c.drop_id = d.id AND c.user_id = ?)
+               ORDER BY d.id DESC LIMIT 1""",
+            (now, int(user_id))
+        ) as cursor:
+            row = await cursor.fetchone()
+            if not row:
+                return None
+            return {
+                "id": row[0], "amount": row[1], "title": row[2], "note": row[3],
+                "created_at": row[4], "expires_at": row[5],
+            }
+
+
+async def claim_holiday_drop(drop_id: int, user_id: int):
+    """Atomically record a claim. Returns (claimed: bool, already: bool).
+    claimed=True means this call recorded the claim (caller should credit VC)."""
+    now = _drop_now_str()
+    async with get_db_connection() as db:
+        try:
+            await db.execute(
+                "INSERT INTO holiday_drop_claims (drop_id, user_id, claimed_at) VALUES (?, ?, ?)",
+                (int(drop_id), int(user_id), now)
+            )
+            await db.commit()
+            return True, False
+        except Exception:
+            # UNIQUE(drop_id, user_id) violation -> already claimed
+            return False, True
 
 
 async def set_user_birthday(user_id: int, birthday: str):

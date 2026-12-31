@@ -278,6 +278,13 @@ async def start_handler(client: Client, message: Message):
     if uid is None:
         return
 
+    # 3-day VenCoin airdrop auto-offer (non-fatal)
+    try:
+        from plugins.holidays import maybe_offer_holiday_drop
+        await maybe_offer_holiday_drop(client, message, uid)
+    except Exception as e:
+        logger.warning(f"Holiday drop offer failed for {uid}: {e}")
+
     try:
         # /start = fresh start: clear ALL non-critical input/chat states
         # (ai_support_chat, weather, promo/quest, admin flows...).

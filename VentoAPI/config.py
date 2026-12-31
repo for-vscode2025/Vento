@@ -237,8 +237,8 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 
 # VenCoin Pricing (fractional rates, displayed via db.fmt_vc)
 AI_MODEL_DEFAULT_COST = 0.5      # fallback per-request price for AI models
-AI_MODEL_PRICE_MIN = 0.2         # default AI model price range
-AI_MODEL_PRICE_MAX = 1.0
+AI_MODEL_PRICE_MIN = 0.5         # default AI model price range
+AI_MODEL_PRICE_MAX = 2.0
 GHOST_STORY_COST = 1.5
 GHOST_POST_COST = 1.5
 CORE_API_COST = 0.5
