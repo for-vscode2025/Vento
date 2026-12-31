@@ -1,3 +1,4 @@
+import { Component } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { usersApi, getInitData } from './api'
@@ -32,6 +33,52 @@ function Referrals() {
 }
 
 initTheme()
+
+export class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  componentDidCatch(error, info) {
+    console.error('Vento Mini App crash:', error, info)
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={{
+          minHeight: '100vh', display: 'flex', flexDirection: 'column',
+          alignItems: 'center', justifyContent: 'center', padding: 24,
+          background: '#0b0f1a', color: '#e2e8f0', fontFamily: 'system-ui, sans-serif',
+          textAlign: 'center', gap: 12,
+        }}>
+          <div style={{ fontSize: 40 }}>⚠️</div>
+          <div style={{ fontWeight: 700, fontSize: 18 }}>Ilovada xatolik yuz berdi</div>
+          <pre style={{
+            maxWidth: '100%', overflow: 'auto', textAlign: 'left', fontSize: 12,
+            background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)',
+            borderRadius: 12, padding: 12, color: '#fca5a5', whiteSpace: 'pre-wrap',
+          }}>
+            {String(this.state.error?.message || this.state.error)}
+            {'\n\n'}{String(this.state.error?.stack || '').slice(0, 800)}
+          </pre>
+          <button
+            onClick={() => window.location.reload()}
+            style={{
+              padding: '10px 22px', borderRadius: 12, border: 'none', cursor: 'pointer',
+              background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', fontWeight: 600,
+            }}
+          >
+            🔄 Qayta yuklash
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 // Signal Telegram WebApp immediately (before first paint)
 try {
