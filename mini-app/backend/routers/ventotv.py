@@ -4,8 +4,10 @@
 - GET /stream/{id}.m3u8    -> stateless HLS relay (playlist rewrite, no disk)
 - GET /proxy?u=<url>       -> segment/key passthrough streaming (no disk)
 """
+import asyncio
 import logging
 import re
+import time
 import urllib.parse
 from typing import Optional
 
@@ -41,6 +43,7 @@ async def list_channels(user: dict = Depends(get_current_user)):
             "logo_emoji": ch["logo_emoji"],
             "sort_order": ch["sort_order"],
             "stream_url": f"/api/ventotv/stream/{ch['id']}.m3u8",
+            "direct_url": ch["stream_url"] if ch["stream_url"].startswith("https://") else None,
         })
     categories = [
         {"name": cat, "channels": items}
@@ -103,6 +106,74 @@ async def stream_playlist(channel_id: int, user: dict = Depends(get_current_user
         media_type=M3U8_CT,
         headers={**CORS_HEADERS, "Cache-Control": "no-store"},
     )
+
+
+# ---------- Vento TV 24/7 virtual channel (YouTube playlist, zero-disk) ----------
+
+_yt_stream_cache = {}  # youtube_url -> (direct_url, expiry_ts)
+_YT_CACHE_TTL = 3 * 3600
+
+
+async def _resolve_youtube_stream(youtube_url: str) -> Optional[str]:
+    """Resolve a YouTube URL to a direct playable stream via yt-dlp -g (cached 3h)."""
+    cached = _yt_stream_cache.get(youtube_url)
+    if cached and cached[1] > time.time():
+        return cached[0]
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "yt-dlp", "-g", "-f", "best[height<=720][ext=mp4]/best[height<=720]/best",
+            "--no-playlist", youtube_url,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=90)
+        if proc.returncode == 0:
+            url = stdout.decode().strip().split("\n")[0].strip()
+            if url.startswith("http"):
+                _yt_stream_cache[youtube_url] = (url, time.time() + _YT_CACHE_TTL)
+                return url
+        logger.warning(f"yt-dlp -g failed for {youtube_url[:60]}: {stderr.decode()[:200]}")
+    except Exception as e:
+        logger.warning(f"yt-dlp resolve error: {e}")
+    return None
+
+
+@router.get("/vento-live")
+async def vento_live(user: dict = Depends(get_current_user)):
+    """Synchronized 24/7 broadcast: every viewer gets the same item + seek offset."""
+    items = await bot_db.get_ventotv_playlist(active_only=True)
+    items = [i for i in items if i.get("duration_sec", 0) > 0]
+    if not items:
+        raise HTTPException(status_code=404, detail="Vento TV pleylisti bo'sh")
+
+    total = sum(i["duration_sec"] for i in items)
+    t = int(time.time()) % total
+    acc = 0
+    current = items[-1]
+    seek = 0
+    for idx, it in enumerate(items):
+        if t < acc + it["duration_sec"]:
+            current = it
+            seek = t - acc
+            break
+        acc += it["duration_sec"]
+    next_item = items[(items.index(current) + 1) % len(items)]
+
+    stream_url = await _resolve_youtube_stream(current["youtube_url"])
+    if not stream_url:
+        raise HTTPException(status_code=502, detail="Video streami aniqlanmadi")
+
+    return {
+        "id": f"vento-live-{current['id']}",
+        "title": current["title"],
+        "youtube_url": current["youtube_url"],
+        "stream_url": stream_url,
+        "is_hls": ".m3u8" in stream_url.split("?")[0],
+        "seek_seconds": seek,
+        "duration_sec": current["duration_sec"],
+        "next_title": next_item["title"],
+        "queue_size": len(items),
+    }
 
 
 @router.get("/proxy")

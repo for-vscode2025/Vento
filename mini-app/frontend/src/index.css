@@ -1542,3 +1542,8 @@ body {
   font-weight: 700;
   box-shadow: 0 6px 18px rgba(48,209,88,0.35), inset 0 1px 0 rgba(255,255,255,0.4);
 }
+
+/* Clear the floating iOS back-bar pill on app screens */
+.app-screen-body > .page {
+  padding-top: calc(84px + var(--tg-safe-top, 0px));
+}

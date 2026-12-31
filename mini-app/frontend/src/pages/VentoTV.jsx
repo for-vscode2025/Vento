@@ -19,6 +19,17 @@ function streamSrc(path) {
   return `${base}${path}`
 }
 
+const VENTO_LIVE_CH = {
+  id: 'vento-live',
+  name: 'Vento TV (24/7)',
+  category: '🎬 Vento TV',
+  logo_emoji: '🎬',
+  sort_order: -1,
+  stream_url: '',
+  direct_url: null,
+  is_virtual: true,
+}
+
 export default function VentoTV() {
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(true)
@@ -27,6 +38,7 @@ export default function VentoTV() {
   const [query, setQuery] = useState('')
   const [favs, setFavs] = useState(loadFavs)
   const [current, setCurrent] = useState(null)
+  const [liveInfo, setLiveInfo] = useState(null)
 
   // player state
   const videoRef = useRef(null)
@@ -41,6 +53,9 @@ export default function VentoTV() {
   const [levels, setLevels] = useState([])
   const [quality, setQuality] = useState(-1)
   const retryRef = useRef(0)
+  const forceProxyRef = useRef(false)
+  const seekToRef = useRef(0)
+  const liveMetaRef = useRef(null)
 
   const load = useCallback(() => {
     setLoading(true); setError(null)
@@ -81,6 +96,14 @@ export default function VentoTV() {
   }, [])
 
   const playChannel = useCallback((ch) => {
+    if (ch.is_virtual) {
+      playVentoLive()
+      return
+    }
+    forceProxyRef.current = false
+    seekToRef.current = 0
+    liveMetaRef.current = null
+    setLiveInfo(null)
     setCurrent(ch)
     setStreamError(null)
     setBuffering(true)
@@ -91,58 +114,117 @@ export default function VentoTV() {
     setTimeout(() => startPlayback(ch), 50)
   }, [])
 
+  const playVentoLive = useCallback(async () => {
+    setCurrent(VENTO_LIVE_CH)
+    setStreamError(null)
+    setBuffering(true)
+    setPlaying(false)
+    setAudioTracks([]); setAudioTrack(-1); setLevels([]); setQuality(-1)
+    retryRef.current = 0
+    try {
+      const r = await ventotvApi.ventoLive()
+      const d = r.data
+      liveMetaRef.current = d
+      setLiveInfo(d)
+      const pseudo = {
+        ...VENTO_LIVE_CH,
+        name: d.title,
+        stream_url: d.stream_url,
+        direct_url: d.stream_url,
+        is_hls: d.is_hls,
+      }
+      forceProxyRef.current = false
+      seekToRef.current = d.seek_seconds || 0
+      setCurrent(pseudo)
+      setTimeout(() => startPlayback(pseudo), 50)
+    } catch (e) {
+      setStreamError(e.response?.data?.detail || 'Vento TV yuklanmadi')
+      setBuffering(false)
+    }
+  }, [])
+
   const startPlayback = useCallback((ch) => {
     const video = videoRef.current
     if (!video || !ch) return
     destroyHls()
-    const src = streamSrc(ch.stream_url)
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        backBufferLength: 30,
-        maxBufferLength: 30,
-        manifestLoadingMaxRetry: 3,
-        levelLoadingMaxRetry: 4,
-        fragLoadingMaxRetry: 6,
-      })
-      hlsRef.current = hls
-      hls.loadSource(src)
-      hls.attachMedia(video)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
-        setAudioTracks(hls.audioTracks.map((t, i) => ({ index: i, name: t.name || t.lang || `Audio ${i + 1}` })))
+    // Direct client playback first (viewer IP -> geo-unlocked UZ channels);
+    // fall back to /api/ventotv/stream proxy only on network/CORS failure.
+    const useDirect = !forceProxyRef.current && !!ch.direct_url
+    const raw = ch.stream_url || ''
+    const src = useDirect
+      ? ch.direct_url
+      : (raw.startsWith('http') ? raw : streamSrc(raw))
+    const seekTo = seekToRef.current || 0
+    const applySeek = () => {
+      if (seekTo > 0 && video.duration && isFinite(video.duration)) {
+        try { video.currentTime = Math.min(seekTo, video.duration - 1) } catch {}
+        seekToRef.current = 0
+      }
+    }
+    if (ch.is_hls || src.includes('.m3u8')) {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          backBufferLength: 30,
+          maxBufferLength: 30,
+          manifestLoadingMaxRetry: 3,
+          levelLoadingMaxRetry: 4,
+          fragLoadingMaxRetry: 6,
+        })
+        hlsRef.current = hls
+        hls.loadSource(src)
+        hls.attachMedia(video)
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
+          setAudioTracks(hls.audioTracks.map((t, i) => ({ index: i, name: t.name || t.lang || `Audio ${i + 1}` })))
+          applySeek()
+          video.play().catch(() => {})
+        })
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+          setAudioTracks(hls.audioTracks.map((t, i) => ({ index: i, name: t.name || t.lang || `Audio ${i + 1}` })))
+        })
+        hls.on(Hls.Events.LEVELS_UPDATED, () => {
+          setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
+        })
+        hls.on(Hls.Events.FRAG_BUFFERED, () => setBuffering(false))
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (!data.fatal) return
+          // Direct URL failed -> retry once through the backend proxy
+          if (useDirect && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            forceProxyRef.current = true
+            retryRef.current = 0
+            setBuffering(true)
+            setTimeout(() => startPlayback(ch), 300)
+            return
+          }
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && retryRef.current < 5) {
+            retryRef.current += 1
+            setBuffering(true)
+            setTimeout(() => { try { hls.startLoad() } catch {} }, 1200 * retryRef.current)
+            return
+          }
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retryRef.current < 3) {
+            retryRef.current += 1
+            try { hls.recoverMediaError() } catch {}
+            return
+          }
+          setStreamError('Strim uzildi yoki kanal hozir ishlamayapti')
+          setBuffering(false)
+        })
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = src
+        video.addEventListener('loadedmetadata', applySeek, { once: true })
         video.play().catch(() => {})
-      })
-      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
-        setAudioTracks(hls.audioTracks.map((t, i) => ({ index: i, name: t.name || t.lang || `Audio ${i + 1}` })))
-      })
-      hls.on(Hls.Events.LEVELS_UPDATED, () => {
-        setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
-      })
-      hls.on(Hls.Events.FRAG_BUFFERED, () => setBuffering(false))
-      hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && retryRef.current < 5) {
-          retryRef.current += 1
-          setBuffering(true)
-          setTimeout(() => { try { hls.startLoad() } catch {} }, 1200 * retryRef.current)
-          return
-        }
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retryRef.current < 3) {
-          retryRef.current += 1
-          try { hls.recoverMediaError() } catch {}
-          return
-        }
-        setStreamError('Strim uzildi yoki kanal hozir ishlamayapti')
+      } else {
+        setStreamError('Brauzeringiz HLS ni qo\'llab-quvvatlamaydi')
         setBuffering(false)
-      })
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = src
-      video.play().catch(() => {})
+      }
     } else {
-      setStreamError('Brauzeringiz HLS ni qo\'llab-quvvatlamaydi')
-      setBuffering(false)
+      // Progressive MP4 (YouTube direct stream)
+      video.src = src
+      video.addEventListener('loadedmetadata', applySeek, { once: true })
+      video.play().catch(() => {})
     }
   }, [destroyHls])
 
@@ -153,17 +235,23 @@ export default function VentoTV() {
     const onPause = () => setPlaying(false)
     const onWaiting = () => setBuffering(true)
     const onPlaying = () => setBuffering(false)
+    const onEnded = () => {
+      // Vento TV 24/7: auto-advance to next queue item when current finishes
+      if (current?.is_virtual) playVentoLive()
+    }
     video.addEventListener('play', onPlay)
     video.addEventListener('pause', onPause)
     video.addEventListener('waiting', onWaiting)
     video.addEventListener('playing', onPlaying)
+    video.addEventListener('ended', onEnded)
     return () => {
       video.removeEventListener('play', onPlay)
       video.removeEventListener('pause', onPause)
       video.removeEventListener('waiting', onWaiting)
       video.removeEventListener('playing', onPlaying)
+      video.removeEventListener('ended', onEnded)
     }
-  }, [current])
+  }, [current, playVentoLive])
 
   useEffect(() => () => destroyHls(), [destroyHls])
 
@@ -202,7 +290,12 @@ export default function VentoTV() {
     else video.requestFullscreen?.()
   }
 
-  const catNames = [CAT_ALL, CAT_FAV, ...categories.map(c => c.name)]
+  const catNames = [CAT_ALL, VENTO_LIVE_CH.category, CAT_FAV, ...categories.map(c => c.name)]
+
+  // Pinned 🎬 Vento TV (24/7) at the top of the channel list
+  const showPinned = activeCat === CAT_ALL || activeCat === VENTO_LIVE_CH.category ||
+    (query.trim() && query.trim().toLowerCase().includes('vento'))
+  const pinnedVisible = showPinned ? [VENTO_LIVE_CH, ...visible] : visible
 
   return (
     <div className="page">
@@ -232,8 +325,17 @@ export default function VentoTV() {
             )}
             {!streamError && (
               <div style={{ position: 'absolute', top: 10, left: 10, display: 'flex', gap: 8, alignItems: 'center' }}>
-                <span style={{ background: 'rgba(239,68,68,0.9)', color: '#fff', fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 999, letterSpacing: 1 }}>🔴 LIVE</span>
+                {current.is_virtual ? (
+                  <span style={{ background: 'rgba(220,38,38,0.95)', color: '#fff', fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 999, letterSpacing: 1 }}>🔴 JONLI</span>
+                ) : (
+                  <span style={{ background: 'rgba(239,68,68,0.9)', color: '#fff', fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 999, letterSpacing: 1 }}>🔴 LIVE</span>
+                )}
                 <span style={{ background: 'rgba(0,0,0,0.55)', color: '#fff', fontSize: 12, fontWeight: 600, padding: '3px 10px', borderRadius: 999 }}>{current.logo_emoji} {current.name}</span>
+              </div>
+            )}
+            {!streamError && current.is_virtual && liveInfo && (
+              <div style={{ position: 'absolute', bottom: 10, left: 10, right: 10, background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: 11, padding: '6px 10px', borderRadius: 10 }}>
+                ▶️ {liveInfo.title} • Keyingi: {liveInfo.next_title}
               </div>
             )}
           </div>
@@ -306,13 +408,13 @@ export default function VentoTV() {
           <div style={{ marginBottom: 12 }}>{error}</div>
           <button className="btn btn-primary" style={{ width: 'auto', padding: '10px 22px' }} onClick={load}>🔄 Qayta urinish</button>
         </div>
-      ) : visible.length === 0 ? (
+      ) : pinnedVisible.length === 0 ? (
         <div className="glass" style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
           {activeCat === CAT_FAV ? '⭐ Hali sevimli kanal yo\'q. Yulduzcha bilan belgilang!' : 'Hech qanday kanal topilmadi'}
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
-          {visible.map(ch => {
+          {pinnedVisible.map(ch => {
             const isCurrent = current?.id === ch.id
             const isFav = favs.includes(ch.id)
             return (
@@ -339,7 +441,7 @@ export default function VentoTV() {
                 <div style={{ fontWeight: 700, fontSize: 13, lineHeight: 1.3, marginBottom: 4 }}>{ch.name}</div>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{ch.category}</div>
                 {isCurrent && (
-                  <div style={{ position: 'absolute', top: 10, right: 34, background: 'rgba(239,68,68,0.9)', color: '#fff', fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999 }}>LIVE</div>
+                  <div style={{ position: 'absolute', top: 10, right: 34, background: ch.is_virtual ? 'rgba(220,38,38,0.95)' : 'rgba(239,68,68,0.9)', color: '#fff', fontSize: 9, fontWeight: 800, padding: '2px 7px', borderRadius: 999 }}>{ch.is_virtual ? 'JONLI' : 'LIVE'}</div>
                 )}
               </div>
             )

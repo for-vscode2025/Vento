@@ -80,6 +80,7 @@ export const dashboardApi = {
 
 export const ventotvApi = {
   channels: () => api.get('/ventotv/channels'),
+  ventoLive: () => api.get('/ventotv/vento-live'),
 }
 
 export const checkinApi = {

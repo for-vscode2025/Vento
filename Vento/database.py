@@ -6211,20 +6211,33 @@ async def set_bot_setting(key: str, value: str) -> None:
 
 # ===================== VentoTV live channels =====================
 
+# Real open HLS channels (iptv-org Uzbekistan + well-known international feeds)
 VENTOTV_SEED_CHANNELS = [
     # (name, category, stream_url, logo_emoji, sort_order)
-    ("O'zbekiston yangiliklari", "O'zbekiston", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "🇺🇿", 1),
-    ("Toshkent TV", "O'zbekiston", "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8", "📺", 2),
-    ("Sport TV O'zbekiston", "Sport", "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8", "⚽", 3),
-    ("Football Live HD", "Sport", "https://test-streams.mux.dev/pts_shift/master.m3u8", "🏆", 4),
-    ("NBA Live", "Sport", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", "🏀", 5),
-    ("Yangiliklar 24/7", "Yangiliklar", "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8", "📰", 6),
-    ("World News Live", "Yangiliklar", "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8", "🌍", 7),
-    ("Kino klassika", "Kino", "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8", "🎬", 8),
-    ("Multfilmlar TV", "Kino", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "🧸", 9),
-    ("Musiqa uzluksiz", "Musiqa", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", "🎵", 10),
-    ("Jahon kanallari", "Jahon", "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_hevc/master.m3u8", "🌐", 11),
-    ("Demo Live 1", "Jahon", "https://test-streams.mux.dev/pts_shift/master.m3u8", "📡", 12),
+    ("BIZ TV", "O'zbekiston", "https://fl.biztv.media/biz_tv_720_uni8jhub4h8fub4idejswh8dh3j94finbu4nidj39inwsj92in3d/index.m3u8", "📺", 1),
+    ("BIZ Cinema", "O'zbekiston", "https://fl.biztv.media/cinema_720_EMfSyXgoRdiIHgldXTZICucKTIeCKO/index.m3u8", "🎬", 2),
+    ("BIZ Music", "O'zbekiston", "https://fl.biztv.media/music_720_QAKpGmVUjaPApCNjpsgBxrdqNihAkl/index.m3u8", "🎵", 3),
+    ("Cheksiz TV", "O'zbekiston", "https://fl.biztv.media/cheksiz_tv_480_unif7hujidth7f4du83jrhuid3k94j8hfj8d93eubych8eju93n4ubt/tracks-v1a1/mono.m3u8", "📶", 4),
+    ("MiMi TV", "O'zbekiston", "https://fl.biztv.media/MiMiTV_720/playlist.m3u8", "🧸", 5),
+    ("Milliy", "O'zbekiston", "http://milliy.tv/hls/index.m3u8", "📰", 6),
+    ("Navo", "O'zbekiston", "http://185.121.1.163:8083/Navo/index.m3u8", "📻", 7),
+    ("Kinoteatr", "O'zbekiston", "http://185.121.1.163:8083/Kinoteatr/index.m3u8", "🍿", 8),
+    ("Al Jazeera English", "Jahon", "https://live-hls-web-aje.getaj.net/AJE/index.m3u8", "🌍", 9),
+    ("France 24", "Jahon", "https://live.france24.com/hls/live/2031088/F24_EN_HI_HLS/master.m3u8", "🇫🇷", 10),
+    ("DW News", "Jahon", "https://dwamdstream102.akamaized.net/hls/live/2015520/dwstream102/index.m3u8", "🇩🇪", 11),
+    ("NASA TV", "Jahon", "https://ntv1.akamaized.net/hls/live/2014071/NASA-NTV1-HLS/master.m3u8", "🚀", 12),
+    ("Al Zahra TV", "Jahon", "https://live.al-zahratv.com/live/playlist.m3u8", "🕌", 13),
+]
+
+# Dead placeholder/test streams from the old seed — purge on ensure
+VENTOTV_DEAD_URLS = [
+    "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+    "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8",
+    "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8",
+    "https://test-streams.mux.dev/pts_shift/master.m3u8",
+    "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8",
+    "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
+    "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_hevc/master.m3u8",
 ]
 
 
@@ -6244,17 +6257,25 @@ async def _ensure_ventotv_channels():
                 )
             ''')
             await db.commit()
-            async with db.execute("SELECT COUNT(*) FROM ventotv_channels") as cur:
-                row = await cur.fetchone()
-                count = int(row[0]) if row else 0
-            if count == 0:
-                for name, category, url, emoji, order in VENTOTV_SEED_CHANNELS:
-                    await db.execute(
-                        "INSERT INTO ventotv_channels (name, category, stream_url, logo_emoji, is_active, sort_order) VALUES (?, ?, ?, ?, 1, ?)",
-                        (name, category, url, emoji, order),
-                    )
+            # Purge dead placeholder streams from older seeds
+            for dead in VENTOTV_DEAD_URLS:
+                await db.execute("DELETE FROM ventotv_channels WHERE stream_url = ?", (dead,))
+            await db.commit()
+            # Existing stream_urls for dedupe
+            async with db.execute("SELECT stream_url FROM ventotv_channels") as cur:
+                existing = {r[0] for r in await cur.fetchall()}
+            added = 0
+            for name, category, url, emoji, order in VENTOTV_SEED_CHANNELS:
+                if url in existing:
+                    continue
+                await db.execute(
+                    "INSERT INTO ventotv_channels (name, category, stream_url, logo_emoji, is_active, sort_order) VALUES (?, ?, ?, ?, 1, ?)",
+                    (name, category, url, emoji, order),
+                )
+                added += 1
+            if added:
                 await db.commit()
-                logger.info(f"VentoTV: seeded {len(VENTOTV_SEED_CHANNELS)} starter channels")
+                logger.info(f"VentoTV: seeded {added} starter channels")
     except Exception as e:
         logger.warning(f"_ensure_ventotv_channels failed: {e}")
 
@@ -6351,4 +6372,134 @@ async def delete_ventotv_channel(channel_id: int) -> bool:
         return True
     except Exception as e:
         logger.warning(f"delete_ventotv_channel failed: {e}")
+        return False
+
+
+# ===================== VentoTV 24/7 virtual channel playlist =====================
+
+async def _ensure_ventotv_playlist():
+    """Create ventotv_playlist table for the 24/7 YouTube virtual channel."""
+    try:
+        async with get_db_connection() as db:
+            await db.execute('''
+                CREATE TABLE IF NOT EXISTS ventotv_playlist (
+                    id BIGSERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    youtube_url TEXT NOT NULL,
+                    duration_sec INTEGER DEFAULT 0,
+                    sort_order INTEGER DEFAULT 0,
+                    is_active INTEGER DEFAULT 1,
+                    added_at BIGINT DEFAULT 0
+                )
+            ''')
+            await db.commit()
+    except Exception as e:
+        logger.warning(f"_ensure_ventotv_playlist failed: {e}")
+
+
+async def get_ventotv_playlist(active_only: bool = True) -> list:
+    await _ensure_ventotv_playlist()
+    try:
+        async with get_db_connection() as db:
+            sql = "SELECT id, title, youtube_url, duration_sec, sort_order, is_active, added_at FROM ventotv_playlist"
+            if active_only:
+                sql += " WHERE is_active = 1"
+            sql += " ORDER BY sort_order ASC, id ASC"
+            async with db.execute(sql) as cur:
+                rows = await cur.fetchall()
+            return [
+                {
+                    "id": int(r[0]),
+                    "title": r[1],
+                    "youtube_url": r[2],
+                    "duration_sec": int(r[3] or 0),
+                    "sort_order": int(r[4] or 0),
+                    "is_active": bool(r[5]),
+                    "added_at": int(r[6] or 0),
+                }
+                for r in rows
+            ]
+    except Exception as e:
+        logger.warning(f"get_ventotv_playlist failed: {e}")
+        return []
+
+
+async def add_ventotv_playlist_item(title: str, youtube_url: str, duration_sec: int = 0) -> Optional[int]:
+    await _ensure_ventotv_playlist()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM ventotv_playlist") as cur:
+                row = await cur.fetchone()
+            nxt = int(row[0]) if row else 1
+            import time as _time
+            async with db.execute(
+                "INSERT INTO ventotv_playlist (title, youtube_url, duration_sec, sort_order, is_active, added_at) VALUES (?, ?, ?, ?, 1, ?) RETURNING id",
+                (title, youtube_url, int(duration_sec or 0), nxt, int(_time.time())),
+            ) as cur:
+                row = await cur.fetchone()
+            await db.commit()
+            return int(row[0]) if row else None
+    except Exception as e:
+        logger.warning(f"add_ventotv_playlist_item failed: {e}")
+        return None
+
+
+async def set_ventotv_playlist_active(item_id: int, is_active: bool) -> bool:
+    await _ensure_ventotv_playlist()
+    try:
+        async with get_db_connection() as db:
+            await db.execute(
+                "UPDATE ventotv_playlist SET is_active = ? WHERE id = ?",
+                (1 if is_active else 0, int(item_id)),
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"set_ventotv_playlist_active failed: {e}")
+        return False
+
+
+async def delete_ventotv_playlist_item(item_id: int) -> bool:
+    await _ensure_ventotv_playlist()
+    try:
+        async with get_db_connection() as db:
+            await db.execute("DELETE FROM ventotv_playlist WHERE id = ?", (int(item_id),))
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"delete_ventotv_playlist_item failed: {e}")
+        return False
+
+
+async def move_ventotv_playlist_item(item_id: int, direction: int) -> bool:
+    """Swap sort_order with neighbour. direction: -1 up, +1 down."""
+    await _ensure_ventotv_playlist()
+    try:
+        async with get_db_connection() as db:
+            async with db.execute(
+                "SELECT id, sort_order FROM ventotv_playlist WHERE id = ?", (int(item_id),)
+            ) as cur:
+                row = await cur.fetchone()
+            if not row:
+                return False
+            cur_order = int(row[1] or 0)
+            async with db.execute(
+                "SELECT id, sort_order FROM ventotv_playlist WHERE sort_order {} ? ORDER BY sort_order {} LIMIT 1".format(
+                    "<" if direction < 0 else ">", "DESC" if direction < 0 else "ASC"
+                ),
+                (cur_order,),
+            ) as cur:
+                neighbour = await cur.fetchone()
+            if not neighbour:
+                return False
+            await db.execute(
+                "UPDATE ventotv_playlist SET sort_order = ? WHERE id = ?", (int(neighbour[1]), int(item_id),)
+            )
+            await db.execute(
+                "UPDATE ventotv_playlist SET sort_order = ? WHERE id = ?", (cur_order, int(neighbour[0]),)
+            )
+            await db.commit()
+        return True
+    except Exception as e:
+        logger.warning(f"move_ventotv_playlist_item failed: {e}")
         return False

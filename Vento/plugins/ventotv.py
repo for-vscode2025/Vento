@@ -14,6 +14,7 @@ import asyncio
 import aiosqlite
 import logging
 import os
+import re
 import subprocess
 from typing import Optional, List, Dict
 from datetime import datetime
@@ -1006,8 +1007,300 @@ async def tv_admin_input_handler(client: Client, message: Message):
         )
         await message.stop_propagation()
         return
-    
+
+    if state == "vtv_m3u_url":
+        url = text
+        if not url.startswith(("http://", "https://")) or ".m3u" not in url:
+            await message.reply_text("❌ Noto'g'ri URL. `.m3u` pleylist URL yuboring.")
+            return
+        await message.reply_text("⏳ Pleylist yuklanmoqda...")
+        added, skipped, err = await import_m3u_playlist(url, default_category="Jahon")
+        user_states.pop(uid, None)
+        if err:
+            await message.reply_text(f"❌ Import xatosi: {err}")
+        else:
+            await message.reply_text(
+                f"✅ M3U import tugadi!\n\n"
+                f"➕ Qo'shildi: {added} ta kanal\n"
+                f"⏭ O'tkazib yuborildi (dublikat): {skipped} ta",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Kanallar", callback_data="vtv_channels")]]),
+            )
+        await message.stop_propagation()
+        return
+
+    if state == "vtv_live_add":
+        url = text
+        if not ("youtube.com" in url or "youtu.be" in url):
+            await message.reply_text("❌ YouTube video havolasi yuboring (youtube.com yoki youtu.be).")
+            return
+        await message.reply_text("⏳ YouTube ma'lumotlari aniqlanmoqda (yt-dlp)...")
+        meta = await get_youtube_metadata(url)
+        if not meta:
+            await message.reply_text("❌ YouTube ma'lumotini olishda xatolik. Boshqa havola yuboring.")
+            return
+        from database import add_ventotv_playlist_item
+        new_id = await add_ventotv_playlist_item(meta["title"], url, meta["duration_sec"])
+        user_states.pop(uid, None)
+        if new_id:
+            dur = meta["duration_sec"]
+            dur_str = f"{dur // 60}:{dur % 60:02d}" if dur else "?"
+            await message.reply_text(
+                f"✅ Vento TV pleylistiga qo'shildi! (#{new_id})\n\n"
+                f"🎬 {meta['title']}\n⏱ {dur_str}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Vento TV", callback_data="vtv_live")]]),
+            )
+        else:
+            await message.reply_text("❌ Saqlashda xatolik.")
+        await message.stop_propagation()
+        return
+
     raise ContinuePropagation
+
+
+# ===================== M3U Import & Vento TV 24/7 Playlist =====================
+
+IPTV_ORG_UZ_M3U = "https://iptv-org.github.io/iptv/countries/uz.m3u"
+
+
+def parse_m3u(text: str) -> list:
+    """Parse M3U playlist -> [{name, url, group}]."""
+    items = []
+    pending_name = None
+    pending_group = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#EXTINF"):
+            pending_name = None
+            pending_group = None
+            if "," in line:
+                pending_name = line.rsplit(",", 1)[1].strip()
+            m = re.search(r'group-title="([^"]*)"', line)
+            if m:
+                pending_group = m.group(1).strip()
+            continue
+        if line.startswith("#"):
+            continue
+        if line.startswith(("http://", "https://")):
+            name = pending_name or pending_group or "Kanal"
+            name = re.sub(r"\s*\(\d{3,4}p\)\s*$", "", name).strip() or name
+            items.append({"name": name[:80], "url": line, "group": pending_group or ""})
+            pending_name = None
+            pending_group = None
+    return items
+
+
+async def import_m3u_playlist(url: str, default_category: str = "Jahon", max_items: int = 300) -> tuple:
+    """Fetch + parse M3U, dedupe by stream_url, insert new channels.
+    Returns (added, skipped, error)."""
+    from database import get_ventotv_channels, add_ventotv_channel
+    if _httpx is None:
+        return 0, 0, "httpx o'rnatilmagan"
+    try:
+        async with _httpx.AsyncClient(timeout=30.0, follow_redirects=True,
+                                      headers={"User-Agent": "VentoTV/1.0"}) as client:
+            r = await client.get(url)
+        if r.status_code != 200:
+            return 0, 0, f"HTTP {r.status_code}"
+        items = parse_m3u(r.text)
+    except Exception as e:
+        return 0, 0, str(e)[:150]
+
+    existing = {ch["stream_url"] for ch in await get_ventotv_channels(active_only=False)}
+    added = 0
+    skipped = 0
+    for it in items[:max_items]:
+        if it["url"] in existing:
+            skipped += 1
+            continue
+        category = it["group"] if it["group"] else default_category
+        if category.lower() in ("general", "entertainment", "news", "kids", "movies", "music", "religious"):
+            category = default_category
+        new_id = await add_ventotv_channel(
+            name=it["name"], category=category, stream_url=it["url"],
+            logo_emoji="📺", sort_order=100 + added,
+        )
+        if new_id:
+            added += 1
+            existing.add(it["url"])
+        else:
+            skipped += 1
+    return added, skipped, None
+
+
+async def get_youtube_metadata(url: str) -> Optional[dict]:
+    """Extract title + duration via yt-dlp --dump-json --no-download (zero disk)."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "yt-dlp", "--dump-json", "--no-download", "--no-playlist", url,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=60)
+        if proc.returncode != 0:
+            logger.warning(f"yt-dlp metadata failed: {stderr.decode()[:200]}")
+            return None
+        import json as _json
+        data = _json.loads(stdout.decode().strip().split("\n")[0])
+        return {
+            "title": (data.get("title") or "YouTube video")[:120],
+            "duration_sec": int(data.get("duration") or 0),
+        }
+    except Exception as e:
+        logger.error(f"get_youtube_metadata failed: {e}")
+        return None
+
+
+@Client.on_callback_query(filters.regex("^vtv_m3u_menu$"))
+async def vtv_m3u_menu_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    await cq.message.edit_text(
+        "📥 **M3U pleylist import**\n\n"
+        "1-click preset yoki o'z `.m3u` URL'ingizni yuboring.\n"
+        "Dublikat kanallar `stream_url` bo'yicha o'tkazib yuboriladi.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🇺🇿 O'zbekiston (iptv-org)", callback_data="vtv_m3u_uz")],
+            [InlineKeyboardButton("🔗 Custom .m3u URL", callback_data="vtv_m3u_custom")],
+            [InlineKeyboardButton("🔙 Orqaga", callback_data="vtv_channels")],
+        ]),
+        parse_mode="Markdown",
+    )
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex("^vtv_m3u_uz$"))
+async def vtv_m3u_uz_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    await cq.answer("⏳ iptv-org O'zbekiston pleylisti import qilinmoqda...", show_alert=False)
+    added, skipped, err = await import_m3u_playlist(IPTV_ORG_UZ_M3U, default_category="O'zbekiston")
+    if err:
+        await cq.message.edit_text(
+            f"❌ Import xatosi: {err}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 M3U", callback_data="vtv_m3u_menu")]]),
+        )
+    else:
+        await cq.message.edit_text(
+            f"✅ **M3U import tugadi!**\n\n"
+            f"➕ Qo'shildi: {added} ta kanal\n"
+            f"⏭ Dublikat: {skipped} ta",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📺 Kanallar", callback_data="vtv_channels")],
+                [InlineKeyboardButton("🔙 M3U", callback_data="vtv_m3u_menu")],
+            ]),
+            parse_mode="Markdown",
+        )
+
+
+@Client.on_callback_query(filters.regex("^vtv_m3u_custom$"))
+async def vtv_m3u_custom_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from config import user_states
+    user_states[cq.from_user.id] = "vtv_m3u_url"
+    await cq.message.edit_text(
+        "🔗 **Custom M3U URL**\n\n"
+        ".m3u pleylist havolasini yuboring:\n"
+        "Masalan: `https://example.com/tv.m3u`",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_m3u_menu")]]),
+        parse_mode="Markdown",
+    )
+    await cq.answer()
+
+
+# ---------- Vento TV 24/7 playlist admin ----------
+
+@Client.on_callback_query(filters.regex("^vtv_live$"))
+async def vtv_live_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import get_ventotv_playlist
+    items = await get_ventotv_playlist(active_only=False)
+    lines = ["🎬 **Vento TV (24/7 Efir)**\n"]
+    buttons = []
+    if not items:
+        lines.append("Pleylist bo'sh. YouTube video havolasini qo'shing.")
+    for it in items:
+        status = "🟢" if it["is_active"] else "🔴"
+        dur = it["duration_sec"]
+        dur_str = f"{dur // 60}:{dur % 60:02d}" if dur else "?"
+        lines.append(f"{status} #{it['id']} {it['title']} — {dur_str}")
+        toggle_label = "⏸ O'chirish" if it["is_active"] else "▶️ Yoqish"
+        buttons.append([
+            InlineKeyboardButton(toggle_label, callback_data=f"vtv_live_toggle_{it['id']}"),
+            InlineKeyboardButton("⬆️", callback_data=f"vtv_live_up_{it['id']}"),
+            InlineKeyboardButton("⬇️", callback_data=f"vtv_live_down_{it['id']}"),
+            InlineKeyboardButton("🗑", callback_data=f"vtv_live_del_{it['id']}"),
+        ])
+    buttons.append([InlineKeyboardButton("➕ YouTube link qo'shish", callback_data="vtv_live_add")])
+    buttons.append([InlineKeyboardButton("🔙 Kanallar", callback_data="vtv_channels")])
+    await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
+    await cq.answer()
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_live_toggle_(\d+)$"))
+async def vtv_live_toggle_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import get_ventotv_playlist, set_ventotv_playlist_active
+    iid = int(cq.matches[0].group(1))
+    items = await get_ventotv_playlist(active_only=False)
+    item = next((x for x in items if x["id"] == iid), None)
+    if not item:
+        await cq.answer("❌ Topilmadi", show_alert=True)
+        return
+    await set_ventotv_playlist_active(iid, not item["is_active"])
+    await cq.answer("✅ Holat o'zgartirildi", show_alert=True)
+    await vtv_live_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_live_del_(\d+)$"))
+async def vtv_live_del_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import delete_ventotv_playlist_item
+    iid = int(cq.matches[0].group(1))
+    await delete_ventotv_playlist_item(iid)
+    await cq.answer("🗑 O'chirildi", show_alert=True)
+    await vtv_live_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex(r"^vtv_live_(up|down)_(\d+)$"))
+async def vtv_live_move_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from database import move_ventotv_playlist_item
+    direction = -1 if cq.matches[0].group(1) == "up" else 1
+    iid = int(cq.matches[0].group(2))
+    await move_ventotv_playlist_item(iid, direction)
+    await cq.answer()
+    await vtv_live_callback(client, cq)
+
+
+@Client.on_callback_query(filters.regex("^vtv_live_add$"))
+async def vtv_live_add_callback(client: Client, cq: CallbackQuery):
+    if not _is_admin_uid(cq.from_user.id):
+        await cq.answer("⛔️ Admin ruxsati kerak", show_alert=True)
+        return
+    from config import user_states
+    user_states[cq.from_user.id] = "vtv_live_add"
+    await cq.message.edit_text(
+        "➕ **Vento TV — YouTube video qo'shish**\n\n"
+        "YouTube video/film havolasini yuboring.\n"
+        "Sarlavha va davomiylik `yt-dlp` orqali avtomatik aniqlanadi (diskga yuklanmaydi).",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Bekor qilish", callback_data="vtv_live")]]),
+        parse_mode="Markdown",
+    )
+    await cq.answer()
 
 
 @Client.on_callback_query(filters.regex("^tv_cat_(football|movies|cartoons|tv)$"))
@@ -1179,7 +1472,9 @@ async def vtv_channels_callback(client: Client, cq: CallbackQuery):
         ])
 
     buttons.append([InlineKeyboardButton("➕ Yangi kanal", callback_data="vtv_add")])
-    buttons.append([InlineKeyboardButton("🔙 Orqaga", callback_data="admin_tv")])
+    buttons.append([InlineKeyboardButton("� M3U pleylist import", callback_data="vtv_m3u_menu")])
+    buttons.append([InlineKeyboardButton("🎬 Vento TV (24/7 Efir)", callback_data="vtv_live")])
+    buttons.append([InlineKeyboardButton("�🔙 Orqaga", callback_data="admin_tv")])
 
     await cq.message.edit_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons), parse_mode="Markdown")
     await cq.answer()
@@ -1256,7 +1551,7 @@ async def vtv_add_input_handler(client: Client, message: Message):
     if not _is_admin_uid(uid):
         raise ContinuePropagation
     state = user_states.get(uid)
-    if not (isinstance(state, str) and state.startswith("vtv_add_")):
+    if not (isinstance(state, str) and (state.startswith("vtv_add_") or state in ("vtv_m3u_url", "vtv_live_add"))):
         raise ContinuePropagation
 
     text = (message.text or "").strip()
