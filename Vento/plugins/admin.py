@@ -2836,6 +2836,8 @@ async def givevc_command(client: Client, message: Message):
     """Quick VenCoin adjustment.
     Usage: /givevc <user_id> <amount>  OR  reply to a user with /givevc <amount>
     Amount supports fractions (10.5) and negatives (-5)."""
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
     args = message.text.split()
     target_id = None
     amount = None

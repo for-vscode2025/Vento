@@ -30,7 +30,7 @@ except Exception as _ntp_err:
     logger.warning(f"NTP sync skipped: {_ntp_err}")
 
 from pyrogram import Client, idle
-from pyrogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats, MenuButtonWebApp, WebAppInfo
+from pyrogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats, BotCommandScopeChat, MenuButtonWebApp, WebAppInfo
 import fork_recovery  # noqa: E402
 import vento_supervision  # noqa: E402
 from config import API_ID, API_HASH, BOT_TOKEN, BASE_DIR, SESSIONS_DIR, bot_client
@@ -138,7 +138,17 @@ async def register_bot_commands():
         await app.set_bot_commands(default_commands, scope=BotCommandScopeAllGroupChats())
 
         await app.set_bot_commands(private_commands, scope=BotCommandScopeAllPrivateChats())
-        
+
+        # Admin-only commands: visible ONLY in admin private chats, never in default scope
+        admin_commands = [
+            BotCommand("givevc", "VenCoin balansini o'zgartirish (faqat admin)"),
+        ]
+        for _aid in getattr(config, "ADMIN_IDS", []) or []:
+            try:
+                await app.set_bot_commands(admin_commands, scope=BotCommandScopeChat(chat_id=_aid))
+            except Exception:
+                pass
+
         logger.info("Bot commands registered successfully (default, group & private scopes)")
     except Exception as e:
         logger.warning("Bot command registration failed: %r", e)

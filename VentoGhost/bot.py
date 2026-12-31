@@ -7,7 +7,7 @@ import logging
 import asyncio
 from pyrogram import Client, filters, idle
 from pyrogram.enums import ChatAction
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, BotCommand, BotCommandScopeDefault
 from pyrogram.errors import FloodWait, UserNotParticipant, MessageNotModified
 import config
 import db
@@ -1077,6 +1077,13 @@ if __name__ == "__main__":
     async def main():
         asyncio.create_task(token_watchdog())
         await app.start()
+        try:
+            await app.set_bot_commands(
+                [BotCommand("start", "Botni ishga tushirish")],
+                scope=BotCommandScopeDefault(),
+            )
+        except Exception as e:
+            logger.warning(f"set_bot_commands failed: {e}")
         me = await app.get_me()
         logger.info(f"ONLINE: @{me.username} (ID: {me.id})")
         helper = await ensure_helper_running()
