@@ -677,10 +677,9 @@ async def restore_archived_file(
                     return "ℹ️ Bu fayl allaqachon tiklangan"
                 owner_user_id = row[2]
         
-        # Verify ownership (owner can restore any, users only their own)
-        from config import is_owner
-        if user_id != owner_user_id and not is_owner(user_id):
-            return "❌ Siz faqat o'z fayllaringizni tiklashingiz mumkin"
+        # Verify ownership — ONLY the protected account owner (recipient) may restore
+        if user_id != owner_user_id:
+            return "⛔️ Bu amal faqat faylni qabul qilgan akkaunt egasi uchun!"
         
         # Copy message back to user — server-side copy_message, zero media download
         await user_client.copy_message(user_id, archive_target, archive_message_id)
@@ -728,9 +727,9 @@ async def confirm_virus(user_id: int, guard_id: int) -> str:
                     return "❌ Arxiv yozuvi topilmadi"
                 owner_user_id = row[0]
         
-        # Verify ownership
+        # Verify ownership — ONLY the protected account owner (recipient) may confirm
         if user_id != owner_user_id:
-            return "❌ Siz faqat o'z fayllaringizni tasdiqlashingiz mumkin"
+            return "⛔️ Bu amal faqat faylni qabul qilgan akkaunt egasi uchun!"
         
         async with aiosqlite.connect(DB_PATH) as db:
             await db.execute("""
@@ -745,6 +744,20 @@ async def confirm_virus(user_id: int, guard_id: int) -> str:
     except Exception as e:
         logger.error(f"Virus confirmation failed for {user_id}: {e}")
         return f"❌ Xatolik: {str(e)}"
+
+
+async def get_archive_owner_id(guard_id: int) -> Optional[int]:
+    """Return the protected account owner (recipient) for a quarantined file."""
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT user_id FROM archived_files WHERE guard_id = ?",
+                (guard_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+                return int(row[0]) if row else None
+    except Exception:
+        return None
 
 
 async def get_quarantine_history(user_id: int, limit: int = 10) -> List[Dict]:

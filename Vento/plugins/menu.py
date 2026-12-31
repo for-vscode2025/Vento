@@ -2177,7 +2177,16 @@ async def vg_confirm_virus_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
     guard_id = int(cq.matches[0].group(1))
     
-    from plugins.ventoguard import confirm_virus
+    from plugins.ventoguard import confirm_virus, get_archive_owner_id
+    
+    # Strict ownership guard: only the protected account owner (recipient) may confirm
+    owner_id = await get_archive_owner_id(guard_id)
+    if owner_id is None:
+        await cq.answer("❌ Arxiv yozuvi topilmadi.", show_alert=True)
+        return
+    if uid != owner_id:
+        await cq.answer("⛔️ Bu amal faqat faylni qabul qilgan akkaunt egasi uchun!", show_alert=True)
+        return
     
     result = await confirm_virus(uid, guard_id)
     await cq.answer(result, show_alert=True)
@@ -2192,7 +2201,17 @@ async def vg_restore_file_callback(client: Client, cq: CallbackQuery):
     uid = cq.from_user.id
     guard_id = int(cq.matches[0].group(1))
     
-    from plugins.ventoguard import restore_archived_file
+    from plugins.ventoguard import restore_archived_file, get_archive_owner_id
+    
+    # Strict ownership guard: only the protected account owner (recipient) may restore
+    owner_id = await get_archive_owner_id(guard_id)
+    if owner_id is None:
+        await cq.answer("❌ Arxiv yozuvi topilmadi.", show_alert=True)
+        return
+    if uid != owner_id:
+        await cq.answer("⛔️ Bu amal faqat faylni qabul qilgan akkaunt egasi uchun!", show_alert=True)
+        return
+    
     from session_manager import get_user_client
     
     try:
