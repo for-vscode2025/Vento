@@ -6211,23 +6211,35 @@ async def set_bot_setting(key: str, value: str) -> None:
 
 # ===================== VentoTV live channels =====================
 
-# Real open HLS channels (iptv-org Uzbekistan + well-known international feeds)
+# Real open HLS channels — modern, entertaining Uzbekistan TV + international feeds
 VENTOTV_SEED_CHANNELS = [
     # (name, category, stream_url, logo_emoji, sort_order)
-    ("BIZ TV", "O'zbekiston", "https://fl.biztv.media/biz_tv_720_uni8jhub4h8fub4idejswh8dh3j94finbu4nidj39inwsj92in3d/index.m3u8", "📺", 1),
-    ("BIZ Cinema", "O'zbekiston", "https://fl.biztv.media/cinema_720_EMfSyXgoRdiIHgldXTZICucKTIeCKO/index.m3u8", "🎬", 2),
-    ("BIZ Music", "O'zbekiston", "https://fl.biztv.media/music_720_QAKpGmVUjaPApCNjpsgBxrdqNihAkl/index.m3u8", "🎵", 3),
-    ("Cheksiz TV", "O'zbekiston", "https://fl.biztv.media/cheksiz_tv_480_unif7hujidth7f4du83jrhuid3k94j8hfj8d93eubych8eju93n4ubt/tracks-v1a1/mono.m3u8", "📶", 4),
-    ("MiMi TV", "O'zbekiston", "https://fl.biztv.media/MiMiTV_720/playlist.m3u8", "🧸", 5),
-    ("Milliy", "O'zbekiston", "http://milliy.tv/hls/index.m3u8", "📰", 6),
-    ("Navo", "O'zbekiston", "http://185.121.1.163:8083/Navo/index.m3u8", "📻", 7),
-    ("Kinoteatr", "O'zbekiston", "http://185.121.1.163:8083/Kinoteatr/index.m3u8", "🍿", 8),
-    ("Al Jazeera English", "Jahon", "https://live-hls-web-aje.getaj.net/AJE/index.m3u8", "🌍", 9),
-    ("France 24", "Jahon", "https://live.france24.com/hls/live/2031088/F24_EN_HI_HLS/master.m3u8", "🇫🇷", 10),
-    ("DW News", "Jahon", "https://dwamdstream102.akamaized.net/hls/live/2015520/dwstream102/index.m3u8", "🇩🇪", 11),
-    ("NASA TV", "Jahon", "https://ntv1.akamaized.net/hls/live/2014071/NASA-NTV1-HLS/master.m3u8", "🚀", 12),
-    ("Al Zahra TV", "Jahon", "https://live.al-zahratv.com/live/playlist.m3u8", "🕌", 13),
+    # 🇺🇿 O'zbekiston — ko'ngilochar & umumiy
+    ("Sevimli TV", "O'zbekiston", "https://stream8.cinerama.uz/1017/tracks-v1a1/playlist.m3u8", "❤️", 1),
+    ("Zo'r TV", "O'zbekiston", "https://stream8.cinerama.uz/1016/tracks-v1a1/mono.m3u8", "✨", 2),
+    ("Milliy TV", "O'zbekiston", "http://milliy.tv/hls/index.m3u8", "📰", 3),
+    ("BIZ TV", "O'zbekiston", "https://fl.biztv.media/biz_tv_720_36367652424234562245/playlist.m3u8", "📺", 4),
+    # 🎬 Kino & ko'ngilochar
+    ("BIZ Cinema", "Kino & Ko'ngilochar", "https://fl.biztv.media/cinema_720_EMfSyXgoRdiIHgldXTZICucKTIeCKO/index.m3u8", "🎬", 5),
+    ("Kinoteatr", "Kino & Ko'ngilochar", "http://185.121.1.163:8083/Kinoteatr/index.m3u8", "🍿", 6),
+    ("MiMi TV (Bolalar)", "Kino & Ko'ngilochar", "https://fl.biztv.media/MiMiTV_720/playlist.m3u8", "🧸", 7),
+    # 🎵 Musiqa
+    ("FTV", "Musiqa", "https://stream8.cinerama.uz/1018/playlist.m3u8", "🎵", 8),
+    ("BIZ Music", "Musiqa", "https://fl.biztv.media/music_720_73026269529687735399/index.m3u8", "🎶", 9),
+    # 📰 Yangiliklar
+    ("O'zbekiston 24", "Yangiliklar", "https://stream8.cinerama.uz/1002/tracks-v1a1/playlist.m3u8", "🗞", 10),
+    # ⚽ Sport
+    ("Sport TV", "Sport", "https://stream8.cinerama.uz/1004/tracks-v1a1/playlist.m3u8", "⚽", 11),
+    # Jahon
+    ("Al Jazeera English", "Jahon", "https://live-hls-web-aje.getaj.net/AJE/index.m3u8", "🌍", 12),
+    ("France 24", "Jahon", "https://live.france24.com/hls/live/2031088/F24_EN_HI_HLS/master.m3u8", "🇫🇷", 13),
+    ("DW News", "Jahon", "https://dwamdstream102.akamaized.net/hls/live/2015520/dwstream102/index.m3u8", "🇩🇪", 14),
+    ("NASA TV", "Jahon", "https://ntv1.akamaized.net/hls/live/2014071/NASA-NTV1-HLS/master.m3u8", "🚀", 15),
+    ("Al Zahra TV", "Jahon", "https://live.al-zahratv.com/live/playlist.m3u8", "🕌", 16),
 ]
+
+# Legacy/old channels — purged on startup, never re-seeded
+VENTOTV_LEGACY_NAMES = ["Navo", "Yoshlar", "Mahalla", "Madaniyat", "O'zbekiston tarixi", "Milliy", "MiMi TV"]
 
 # Dead placeholder/test streams from the old seed — purge on ensure
 VENTOTV_DEAD_URLS = [
@@ -6238,6 +6250,9 @@ VENTOTV_DEAD_URLS = [
     "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8",
     "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
     "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_hevc/master.m3u8",
+    # superseded seed URLs (replaced by updated catalog above)
+    "https://fl.biztv.media/biz_tv_720_uni8jhub4h8fub4idejswh8dh3j94finbu4nidj39inwsj92in3d/index.m3u8",
+    "https://fl.biztv.media/music_720_QAKpGmVUjaPApCNjpsgBxrdqNihAkl/index.m3u8",
 ]
 
 
@@ -6257,9 +6272,11 @@ async def _ensure_ventotv_channels():
                 )
             ''')
             await db.commit()
-            # Purge dead placeholder streams from older seeds
+            # Purge dead placeholder streams + legacy/old channels
             for dead in VENTOTV_DEAD_URLS:
                 await db.execute("DELETE FROM ventotv_channels WHERE stream_url = ?", (dead,))
+            for legacy in VENTOTV_LEGACY_NAMES:
+                await db.execute("DELETE FROM ventotv_channels WHERE name = ?", (legacy,))
             await db.commit()
             # Existing stream_urls for dedupe
             async with db.execute("SELECT stream_url FROM ventotv_channels") as cur:

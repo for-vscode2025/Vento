@@ -1061,6 +1061,9 @@ async def tv_admin_input_handler(client: Client, message: Message):
 
 IPTV_ORG_UZ_M3U = "https://iptv-org.github.io/iptv/countries/uz.m3u"
 
+# Legacy/old channels never imported from M3U playlists
+M3U_LEGACY_KEYWORDS = ("navo", "yoshlar", "mahalla", "madaniyat", "tarixi")
+
 
 def parse_m3u(text: str) -> list:
     """Parse M3U playlist -> [{name, url, group}]."""
@@ -1111,6 +1114,10 @@ async def import_m3u_playlist(url: str, default_category: str = "Jahon", max_ite
     added = 0
     skipped = 0
     for it in items[:max_items]:
+        name_lower = it["name"].lower()
+        if any(kw in name_lower for kw in M3U_LEGACY_KEYWORDS):
+            skipped += 1
+            continue
         if it["url"] in existing:
             skipped += 1
             continue
