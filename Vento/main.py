@@ -306,7 +306,16 @@ async def main():
                 log_level="info",
             )
             server = uvicorn.Server(uvicorn_config)
-            asyncio.create_task(server.serve())
+
+            async def _mini_app_sidecar():
+                try:
+                    await server.serve()
+                except Exception as e:
+                    logger.error(f"[MINIAPP] FastAPI sidecar on :8080 CRASHED: {e}")
+                    logger.exception("[MINIAPP] sidecar traceback:")
+                    raise
+
+            asyncio.create_task(_mini_app_sidecar())
             logger.info("Mini App FastAPI server started on port 8080")
         else:
             logger.warning(f"Mini App backend not found at {mini_app_path}")
