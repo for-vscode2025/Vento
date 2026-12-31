@@ -1348,9 +1348,9 @@ async def tv_admin_video_upload_handler(client: Client, message: Message):
     raise ContinuePropagation
 
 
-@Client.on_message(filters.private & filters.text & filters.regex("^📺 VentoTV$"), group=-1)
 async def ventotv_menu_handler(client: Client, message: Message):
-    """Handle VentoTV menu button — inline keyboard with Mini App /tv + admin mgmt."""
+    """Handle VentoTV menu button — inline keyboard with Mini App /tv + admin mgmt.
+    NOTE: invoked ONLY from plugins/menu.py (single registration — no duplicate handler)."""
     try:
         uid = message.from_user.id if message.from_user else 0
 
