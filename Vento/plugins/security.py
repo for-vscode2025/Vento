@@ -22,7 +22,7 @@ VALID_CALLBACK_PATTERNS = [
     "complaints_", "chat_", "group_search", "guide_", "owner_", "broadcast_retry",
     "bc_", "language", "account_link", "feat|", "fj_", "admin_fj_", "acc_",
     # Plugin namespaces (giveaway, vencoin, holidays, privacy, chat, stats, xp, etc.)
-    "gw_", "vc_", "hol_", "priv_", "gift_hol", "gstats_", "statset_",
+    "gw_", "vc_", "hol_", "priv_", "gift_hol", "claim_drop", "gstats_", "statset_",
     "xp_", "xpadmin_", "ch_", "miniapp_login_", "eco", "pscore",
     "ignore_click", "set_lang_", "confirm_lang_", "action_", "alarm_", "pen_",
     "plan_", "card_", "weather_", "ai_support_", "ai_admin", "ai_adm",
