@@ -1376,20 +1376,34 @@ async def ventotv_menu_handler(client: Client, message: Message):
         keyboard_buttons = []
         _base = await _mini_app_base()
         if _base:
-            keyboard_buttons.append([
-                InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", web_app=WebAppInfo(url=f"{_base}/tv"))
-            ])
+            _tv_url = f"{_base}/tv"
+            try:
+                keyboard_buttons.append([
+                    InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", web_app=WebAppInfo(url=_tv_url))
+                ])
+            except Exception:
+                # Fallback: plain URL button if WebAppInfo fails on this client
+                keyboard_buttons.append([
+                    InlineKeyboardButton("📱 Mini App'da ochish (📺 VentoTV)", url=_tv_url)
+                ])
         if _is_admin_uid(uid):
             keyboard_buttons.append([
                 InlineKeyboardButton("⚙️ Admin boshqaruvi", callback_data="tv_admin_rtmp")
             ])
         keyboard_buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
 
-        await message.reply_text(
-            text,
-            reply_markup=InlineKeyboardMarkup(keyboard_buttons),
-            parse_mode="Markdown"
-        )
+        try:
+            await message.reply_text(
+                text,
+                reply_markup=InlineKeyboardMarkup(keyboard_buttons),
+                parse_mode="Markdown"
+            )
+        except Exception:
+            # Fallback: plain text if Markdown parsing fails
+            await message.reply_text(
+                text,
+                reply_markup=InlineKeyboardMarkup(keyboard_buttons)
+            )
         await message.stop_propagation()
     except Exception:
         import traceback

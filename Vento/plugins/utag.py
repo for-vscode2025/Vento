@@ -464,7 +464,7 @@ async def _handle_atag_userbot(client, owner_id, chat_id, text, args, access_has
                         members.append({"type": "html_mention", "id": u.id, "first_name": u.first_name})
             else:
                 # Fallback to regular method if no access_hash
-                member_filter = None if is_admin else ChatMembersFilter.ADMINISTRATORS
+                member_filter = ChatMembersFilter.SEARCH if is_admin else ChatMembersFilter.ADMINISTRATORS
                 logger.info(f"[UTAG_USERBOT] Fetching members with high-level API: filter={member_filter}, is_admin={is_admin}")
                 async for member in client.get_chat_members(chat_id, filter=member_filter):
                     u = member.user
@@ -1597,7 +1597,7 @@ async def custom_utag_command_handler(client: Client, message: Message):
         sample_logged = False
 
         # Fetch members based on role: admins get all, regular members get only admins
-        member_filter = None if is_admin else ChatMembersFilter.ADMINISTRATORS
+        member_filter = ChatMembersFilter.SEARCH if is_admin else ChatMembersFilter.ADMINISTRATORS
         async for member in user_client.get_chat_members(chat_id, filter=member_filter):
             member_count += 1
             u = member.user

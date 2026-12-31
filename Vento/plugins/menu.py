@@ -1297,7 +1297,10 @@ async def my_cabinet_handler(client: Client, message: Message):
     # (legacy parse_mode="Markdown" breaks on *_[]()~`| in names)
     _md_strip = "*_[]()~`|"
     full_name = "".join(c for c in full_name if c not in _md_strip)
-    username = f"@{user.username}" if user.username else "❌ Yo'q"
+    # Username may contain '_' (Telegram allows it) which breaks legacy
+    # parse_mode="Markdown" — wrap in backticks and strip markdown chars.
+    _uname_raw = (user.username or "").strip()
+    username = f"`@{''.join(c for c in _uname_raw if c not in _md_strip)}`" if _uname_raw else "❌ Yo'q"
     
     lines = [
         "👤 **Mening Kabinetim**\n",
@@ -1311,7 +1314,7 @@ async def my_cabinet_handler(client: Client, message: Message):
         sub_val = await get_user_subscription(uid)
         if isinstance(sub_val, dict):
             days_left = sub_val.get("days_left", 0)
-            plan = sub_val.get("plan", "Free Trial")
+            plan = "".join(c for c in str(sub_val.get("plan", "Free Trial")) if c not in _md_strip)
         else:
             days_left = sub_val or 0
             plan = "Free Trial" if days_left > 0 else "Yo'q"
@@ -1361,7 +1364,7 @@ async def my_cabinet_handler(client: Client, message: Message):
             level = xp_data.get("level", 1)
             lines.append(f"   XP / Level: {xp} / {level}")
         else:
-            lines.append(f"   XP / Level: {xp_data} / 1")
+            lines.append(f"   XP / Level: {''.join(c for c in str(xp_data) if c not in _md_strip)} / 1")
     except Exception:
         lines.append("💳 **Hamyon & Reyting:** ❌ Ma'lumot yo'q")
     
@@ -1376,8 +1379,8 @@ async def my_cabinet_handler(client: Client, message: Message):
         lines.append(f"   Userbot: {'🟢 Ulangan' if _has_session(uid) else '❌ Ulanmagan'}")
         
         if isinstance(guard_stats, dict):
-            last_2fa = guard_stats.get("last_2fa_check", "Hech qachon")
-            last_spambot = guard_stats.get("last_spambot_check", "Hech qachon")
+            last_2fa = "".join(c for c in str(guard_stats.get("last_2fa_check", "Hech qachon")) if c not in _md_strip)
+            last_spambot = "".join(c for c in str(guard_stats.get("last_spambot_check", "Hech qachon")) if c not in _md_strip)
             blocked = guard_stats.get("blocked_count", 0)
             
             lines.append(f"   Oxirgi 2FA tekshiruvi: {last_2fa}")
@@ -1420,11 +1423,20 @@ async def my_cabinet_handler(client: Client, message: Message):
     buttons.append([InlineKeyboardButton("📊 Shaxsiy Hisobchi", callback_data="menu_personal_accountant")])
     buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
     
-    await message.reply_text(
-        "\n".join(lines),
-        reply_markup=InlineKeyboardMarkup(buttons),
-        parse_mode="Markdown"
-    )
+    try:
+        await message.reply_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons),
+            parse_mode="Markdown"
+        )
+    except Exception:
+        # Fallback: send as plain text if Markdown parsing fails
+        import traceback
+        traceback.print_exc()
+        await message.reply_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons)
+        )
 
 
 @Client.on_callback_query(filters.regex("^do_link_account$"))
