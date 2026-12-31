@@ -243,7 +243,24 @@ async def main():
     await app.start()
     
     await register_bot_commands()
-    
+
+    # Startup announcement to support group (📢 Tizim e'lonlari) — non-fatal
+    try:
+        from utils import log_group
+        _gid = await log_group.get_support_group_id()
+        if not _gid:
+            logger.warning("Startup announcement skipped: support_group_id not set in DB")
+        else:
+            _mini_app = getattr(config, "MINI_APP_URL", "") or "—"
+            await log_group.send_admin_log(
+                app,
+                "system",
+                f"✅ Vento tizimi ishga tushdi (Railway)\n🌐 Mini App: {_mini_app}",
+            )
+            logger.info("Startup announcement sent to support group.")
+    except Exception as e:
+        logger.warning(f"Startup announcement failed (non-fatal): {e}")
+
     logger.info("Bot tayyor! Smart plaginlar yuklandi.")
 
 
