@@ -58,9 +58,66 @@ export default function VentoTV() {
   const [levels, setLevels] = useState([])
   const [quality, setQuality] = useState(-1)
   const retryRef = useRef(0)
-  const forceProxyRef = useRef(false)
+  const urlIdxRef = useRef(0)
+  const candidatesRef = useRef([])
+  const stallTimerRef = useRef(null)
+  const lastTimeRef = useRef(0)
+  const currentChRef = useRef(null)
   const seekToRef = useRef(0)
   const liveMetaRef = useRef(null)
+
+  const PROMO_RE = /promo|limit|stub|banner|cinerama\.uz\/tv/i
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current) { clearInterval(stallTimerRef.current); stallTimerRef.current = null }
+  }, [])
+
+  // Ordered failover candidates: direct stream_urls first, then per-index relay URLs
+  const getCandidates = useCallback((ch) => {
+    const cands = []
+    const urls = ch.stream_urls || []
+    urls.forEach(u => { if (u && u.startsWith('http') && !cands.includes(u)) cands.push(u) })
+    urls.forEach((_, i) => {
+      const relay = streamSrc(`/api/ventotv/stream/${ch.id}.m3u8?u=${i}`)
+      if (!cands.includes(relay)) cands.push(relay)
+    })
+    if (ch.direct_url && !cands.includes(ch.direct_url)) cands.push(ch.direct_url)
+    const raw = ch.stream_url || ''
+    if (raw) {
+      const legacy = raw.startsWith('http') ? raw : streamSrc(raw)
+      if (!cands.includes(legacy)) cands.push(legacy)
+    }
+    return cands
+  }, [])
+
+  const switchToNext = useCallback((ch) => {
+    const cands = candidatesRef.current
+    urlIdxRef.current += 1
+    if (urlIdxRef.current >= cands.length) {
+      setStreamError('Kanal hozir ishlamayapti — barcha manbalar sinab ko\'rildi')
+      setBuffering(false)
+      setPlaying(false)
+      return
+    }
+    setBuffering(true)
+    startPlayback(ch)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const startStallWatch = useCallback((ch) => {
+    clearStallTimer()
+    lastTimeRef.current = -1
+    stallTimerRef.current = setInterval(() => {
+      const v = videoRef.current
+      if (!v || v.paused || v.ended || v.readyState < 3) return
+      if (v.currentTime === lastTimeRef.current) {
+        // 4s stall — silent failover to next source
+        switchToNext(ch)
+      } else {
+        lastTimeRef.current = v.currentTime
+      }
+    }, 4000)
+  }, [clearStallTimer, switchToNext])
 
   const load = useCallback(() => {
     setLoading(true); setError(null)
@@ -105,19 +162,21 @@ export default function VentoTV() {
       playVentoLive()
       return
     }
-    forceProxyRef.current = false
+    urlIdxRef.current = 0
+    retryRef.current = 0
+    clearStallTimer()
     seekToRef.current = 0
     liveMetaRef.current = null
     setLiveInfo(null)
     setCurrent(ch)
+    currentChRef.current = ch
     setStreamError(null)
     setBuffering(true)
     setPlaying(false)
     setAudioTracks([]); setAudioTrack(-1); setLevels([]); setQuality(-1)
-    retryRef.current = 0
     // defer to next tick so video element is mounted
     setTimeout(() => startPlayback(ch), 50)
-  }, [])
+  }, [playVentoLive, clearStallTimer])
 
   const playVentoLive = useCallback(async () => {
     setCurrent(VENTO_LIVE_CH)
@@ -126,6 +185,8 @@ export default function VentoTV() {
     setPlaying(false)
     setAudioTracks([]); setAudioTrack(-1); setLevels([]); setQuality(-1)
     retryRef.current = 0
+    urlIdxRef.current = 0
+    candidatesRef.current = []
     try {
       const r = await ventotvApi.ventoLive()
       const d = r.data
@@ -138,9 +199,9 @@ export default function VentoTV() {
         direct_url: d.stream_url,
         is_hls: d.is_hls,
       }
-      forceProxyRef.current = false
       seekToRef.current = d.seek_seconds || 0
       setCurrent(pseudo)
+      currentChRef.current = pseudo
       setTimeout(() => startPlayback(pseudo), 50)
     } catch (e) {
       setStreamError(e.response?.data?.detail || 'Vento TV yuklanmadi')
@@ -152,13 +213,12 @@ export default function VentoTV() {
     const video = videoRef.current
     if (!video || !ch) return
     destroyHls()
-    // Direct client playback first (viewer IP -> geo-unlocked UZ channels);
-    // fall back to /api/ventotv/stream proxy only on network/CORS failure.
-    const useDirect = !forceProxyRef.current && !!ch.direct_url
-    const raw = ch.stream_url || ''
-    const src = useDirect
-      ? ch.direct_url
-      : (raw.startsWith('http') ? raw : streamSrc(raw))
+    clearStallTimer()
+    const cands = getCandidates(ch)
+    candidatesRef.current = cands
+    const idx = Math.min(urlIdxRef.current, cands.length - 1)
+    const src = cands[idx] || ''
+    if (!src) { setStreamError('Strim manbai topilmadi'); setBuffering(false); return }
     const seekTo = seekToRef.current || 0
     const applySeek = () => {
       if (seekTo > 0 && video.duration && isFinite(video.duration)) {
@@ -184,6 +244,7 @@ export default function VentoTV() {
           setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
           setAudioTracks(hls.audioTracks.map((t, i) => ({ index: i, name: t.name || t.lang || `Audio ${i + 1}` })))
           applySeek()
+          startStallWatch(ch)
           video.play().catch(() => {})
         })
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
@@ -193,25 +254,38 @@ export default function VentoTV() {
           setLevels(hls.levels.map((l, i) => ({ index: i, height: l.height, bitrate: l.bitrate })))
         })
         hls.on(Hls.Events.FRAG_BUFFERED, () => setBuffering(false))
+        // Silent failover: detect promo/stub/concurrency-limit fragments
+        hls.on(Hls.Events.FRAG_LOADED, (_e2, data) => {
+          const u = data?.frag?.url || ''
+          if (PROMO_RE.test(u)) switchToNext(ch)
+        })
+        hls.on(Hls.Events.LEVEL_LOADED, (_e2, data) => {
+          const u = data?.url || data?.details?.url || ''
+          const pt = data?.details?.playlistType
+          if (PROMO_RE.test(u) || pt === 'VOD') switchToNext(ch)
+        })
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return
-          // Direct URL failed -> retry once through the backend proxy
-          if (useDirect && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            forceProxyRef.current = true
+          // Fatal network error: retry same source briefly, then failover
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (retryRef.current < 3) {
+              retryRef.current += 1
+              setBuffering(true)
+              setTimeout(() => { try { hls.startLoad() } catch {} }, 1200 * retryRef.current)
+              return
+            }
             retryRef.current = 0
-            setBuffering(true)
-            setTimeout(() => startPlayback(ch), 300)
+            switchToNext(ch)
             return
           }
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && retryRef.current < 5) {
-            retryRef.current += 1
-            setBuffering(true)
-            setTimeout(() => { try { hls.startLoad() } catch {} }, 1200 * retryRef.current)
-            return
-          }
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retryRef.current < 3) {
-            retryRef.current += 1
-            try { hls.recoverMediaError() } catch {}
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            if (retryRef.current < 2) {
+              retryRef.current += 1
+              try { hls.recoverMediaError() } catch {}
+              return
+            }
+            retryRef.current = 0
+            switchToNext(ch)
             return
           }
           setStreamError('Strim uzildi yoki kanal hozir ishlamayapti')
@@ -231,7 +305,7 @@ export default function VentoTV() {
       video.addEventListener('loadedmetadata', applySeek, { once: true })
       video.play().catch(() => {})
     }
-  }, [destroyHls])
+  }, [destroyHls, getCandidates, switchToNext, startStallWatch, clearStallTimer])
 
   useEffect(() => {
     const video = videoRef.current
@@ -258,7 +332,7 @@ export default function VentoTV() {
     }
   }, [current, playVentoLive])
 
-  useEffect(() => () => destroyHls(), [destroyHls])
+  useEffect(() => () => { destroyHls(); clearStallTimer() }, [destroyHls, clearStallTimer])
 
   // Fetch EPG schedule for the active channel
   useEffect(() => {

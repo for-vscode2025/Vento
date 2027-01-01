@@ -186,31 +186,90 @@ export default function VentoCast() {
       cancelled = true
       if (wsRef.current) { try { wsRef.current.close() } catch {} wsRef.current = null }
       if (hlsRef.current) { try { hlsRef.current.destroy() } catch {} hlsRef.current = null }
+      clearStallTimer()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paramCode])
 
-  // ---------- player ----------
+  // ---------- player (silent multi-source failover) ----------
+  const urlIdxRef = useRef(0)
+  const candidatesRef = useRef([])
+  const stallTimerRef = useRef(null)
+  const lastTimeRef = useRef(0)
+  const PROMO_RE = /promo|limit|stub|banner|cinerama\.uz\/tv/i
+
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current) { clearInterval(stallTimerRef.current); stallTimerRef.current = null }
+  }, [])
+
+  const getCandidates = useCallback((ch) => {
+    const cands = []
+    const urls = ch.stream_urls || []
+    urls.forEach(u => { if (u && u.startsWith('http') && !cands.includes(u)) cands.push(u) })
+    if (ch.id != null) {
+      urls.forEach((_, i) => {
+        const relay = streamSrc(`/api/ventotv/stream/${ch.id}.m3u8?u=${i}`)
+        if (!cands.includes(relay)) cands.push(relay)
+      })
+    }
+    const raw = resolveStream(ch)
+    if (raw && !cands.includes(raw)) cands.push(raw)
+    return cands
+  }, [])
+
   const startPlayback = useCallback((ch) => {
     const video = videoRef.current
     if (!video) return
     if (hlsRef.current) { try { hlsRef.current.destroy() } catch {} hlsRef.current = null }
-    const src = resolveStream(ch)
+    clearStallTimer()
+    const cands = getCandidates(ch)
+    candidatesRef.current = cands
+    const idx = Math.min(urlIdxRef.current, Math.max(cands.length - 1, 0))
+    const src = cands[idx] || ''
     if (!src) return
+    const switchToNext = () => {
+      urlIdxRef.current += 1
+      if (urlIdxRef.current >= cands.length) return false
+      startPlayback(ch)
+      return true
+    }
     if (src.includes('.m3u8') && Hls.isSupported()) {
       const hls = new Hls({ enableWorker: true, lowLatencyMode: true, maxBufferLength: 30 })
       hlsRef.current = hls
       hls.loadSource(src)
       hls.attachMedia(video)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}))
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        video.play().catch(() => {})
+        lastTimeRef.current = -1
+        stallTimerRef.current = setInterval(() => {
+          const v = videoRef.current
+          if (!v || v.paused || v.ended || v.readyState < 3) return
+          if (v.currentTime === lastTimeRef.current) switchToNext()
+          else lastTimeRef.current = v.currentTime
+        }, 4000)
+      })
+      hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+        if (PROMO_RE.test(data?.frag?.url || '')) switchToNext()
+      })
+      hls.on(Hls.Events.LEVEL_LOADED, (_e, data) => {
+        const u = data?.url || data?.details?.url || ''
+        if (PROMO_RE.test(u) || data?.details?.playlistType === 'VOD') switchToNext()
+      })
+      hls.on(Hls.Events.ERROR, (_e, data) => {
+        if (!data.fatal) return
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) { switchToNext(); return }
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) { try { hls.recoverMediaError() } catch {} }
+      })
     } else {
       video.src = src
       video.play().catch(() => {})
     }
-  }, [])
+  }, [getCandidates, clearStallTimer])
 
   useEffect(() => {
     if (room?.stream_url && videoRef.current) {
+      urlIdxRef.current = 0
+      candidatesRef.current = []
       startPlayback({ stream_url: room.stream_url, is_hls: true })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

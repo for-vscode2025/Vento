@@ -11,6 +11,7 @@ import time
 import urllib.parse
 from typing import Optional
 
+import aiohttp
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -32,11 +33,151 @@ _http = httpx.AsyncClient(
 )
 
 
+# ---------- Multi-source failover: iptv-org Uzbekistan + health probe ----------
+
+IPTV_ORG_UZ = "https://iptv-org.github.io/iptv/countries/uz.m3u8"
+_iptv_cache = {"ts": 0.0, "by_name": {}}
+_IPTV_TTL = 6 * 3600
+
+# name (lowercased) -> iptv-org tvg-name keywords to match
+_CHANNEL_ALIASES = {
+    "sevimli tv": ["sevimli"],
+    "zor tv": ["zor tv", "zorro", "zor"],
+    "my5": ["my5"],
+    "milliy tv": ["milliy"],
+    "sport tv": ["sport uz", "sport tv", "sport"],
+    "sport uz": ["sport uz", "sport"],
+    "o'zbekiston 24": ["o'zbekiston 24", "ozbekiston 24", "uz24", "o'zbekiston"],
+    "ozbekiston 24": ["o'zbekiston 24", "ozbekiston 24", "uz24", "o'zbekiston"],
+    "kinoteatr": ["kinoteatr"],
+    "yoshlar": ["yoshlar"],
+    "toshkent": ["toshkent"],
+    "ftv": ["ftv"],
+    "biz tv": ["biz tv", "biztv"],
+    "biz cinema": ["biz cinema", "cinema"],
+    "biz music": ["biz music", "music"],
+    "mimi tv (bolalar)": ["mimi"],
+    "mimi tv": ["mimi"],
+    "al jazeera english": ["al jazeera", "aljazeera"],
+    "al zahra tv": ["al zahra", "alzahra"],
+}
+
+
+def _norm_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9']", "", (s or "").lower())
+
+
+async def _load_iptv_org_uz() -> dict:
+    """Fetch iptv-org Uzbekistan playlist (cached 6h). Returns {norm_name: [urls]}."""
+    if time.time() - _iptv_cache["ts"] < _IPTV_TTL and _iptv_cache["by_name"]:
+        return _iptv_cache["by_name"]
+    by_name = {}
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=15),
+            headers={"User-Agent": "VentoTV/1.0"},
+        ) as session:
+            async with session.get(IPTV_ORG_UZ) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"HTTP {r.status}")
+                text = await r.text()
+        last_name = ""
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("#EXTINF"):
+                # name is after the last comma
+                last_name = line.rsplit(",", 1)[-1].strip()
+            elif line and not line.startswith("#") and last_name:
+                key = _norm_name(last_name)
+                if key:
+                    by_name.setdefault(key, []).append(line)
+                last_name = ""
+    except Exception as e:
+        logger.warning(f"iptv-org UZ playlist fetch failed: {e}")
+        # keep stale cache if any
+        if _iptv_cache["by_name"]:
+            return _iptv_cache["by_name"]
+        return {}
+    _iptv_cache["ts"] = time.time()
+    _iptv_cache["by_name"] = by_name
+    return by_name
+
+
+def _extra_streams_for(ch: dict, by_name: dict) -> list:
+    """Ordered extra HLS URLs for a channel from iptv-org UZ playlist."""
+    name = (ch.get("name") or "").lower()
+    aliases = _CHANNEL_ALIASES.get(name, [name])
+    out = []
+    for alias in aliases:
+        key = _norm_name(alias)
+        for k, urls in by_name.items():
+            if key and (key in k or k in key):
+                for u in urls:
+                    if u.startswith("http") and u not in out:
+                        out.append(u)
+            if len(out) >= 3:
+                return out
+    return out[:3]
+
+
+_probe_cache = {}  # channel_id -> (ts, [ordered_urls])
+_PROBE_TTL = 180
+_probe_sem = asyncio.Semaphore(8)
+
+
+async def _probe_url(session: aiohttp.ClientSession, url: str) -> bool:
+    """Lightweight health probe: HTTP 200 + #EXTM3U header, 2.5s timeout."""
+    try:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=2.5)) as r:
+            if r.status != 200:
+                return False
+            chunk = await r.content.read(512)
+            return chunk.lstrip().startswith(b"#EXTM3U")
+    except Exception:
+        return False
+
+
+async def _channel_stream_urls(ch: dict) -> list:
+    """Ordered, health-prioritized stream URLs for a channel (cached 180s)."""
+    cid = ch.get("id")
+    cached = _probe_cache.get(cid)
+    if cached and time.time() - cached[0] < _PROBE_TTL:
+        return cached[1]
+
+    primary = ch.get("stream_url") or ""
+    by_name = await _load_iptv_org_uz()
+    extras = _extra_streams_for(ch, by_name)
+    urls = []
+    for u in [primary, *extras]:
+        if u and u.startswith("http") and u not in urls:
+            urls.append(u)
+    urls = urls[:5]
+    if not urls:
+        return []
+
+    async with aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=3),
+        headers={"User-Agent": "VentoTV/1.0"},
+    ) as session:
+        async def _probe(u):
+            async with _probe_sem:
+                return await _probe_url(session, u)
+        results = await asyncio.gather(*[_probe(u) for u in urls])
+
+    working = [u for u, ok in zip(urls, results) if ok]
+    failed = [u for u, ok in zip(urls, results) if not ok]
+    ordered = working + failed
+    _probe_cache[cid] = (time.time(), ordered)
+    return ordered
+
+
 @router.get("/channels")
 async def list_channels(user: dict = Depends(get_current_user)):
     channels = await bot_db.get_ventotv_channels(active_only=True)
+    # Resolve multi-source URLs concurrently (cached 180s)
+    url_lists = await asyncio.gather(*[_channel_stream_urls(ch) for ch in channels])
     grouped = {}
-    for ch in channels:
+    for ch, urls in zip(channels, url_lists):
         grouped.setdefault(ch["category"] or "Jahon", []).append({
             "id": ch["id"],
             "name": ch["name"],
@@ -45,6 +186,7 @@ async def list_channels(user: dict = Depends(get_current_user)):
             "sort_order": ch["sort_order"],
             "stream_url": f"/api/ventotv/stream/{ch['id']}.m3u8",
             "direct_url": ch["stream_url"] if ch["stream_url"].startswith("https://") else None,
+            "stream_urls": urls,
         })
     categories = [
         {"name": cat, "channels": items}
@@ -89,24 +231,31 @@ def _rewrite_m3u8(text: str, base_url: str) -> str:
 
 
 @router.get("/stream/{channel_id}.m3u8")
-async def stream_playlist(channel_id: int, user: dict = Depends(get_current_user)):
+async def stream_playlist(channel_id: int, u: int = Query(0, ge=0, le=9), user: dict = Depends(get_current_user)):
     ch = await bot_db.get_ventotv_channel(channel_id)
     if not ch or not ch.get("is_active"):
         raise HTTPException(status_code=404, detail="Kanal topilmadi")
-    upstream = ch["stream_url"]
-    try:
-        r = await _http.get(upstream)
-    except Exception as e:
-        logger.warning(f"VentoTV upstream fetch failed {channel_id}: {e}")
-        raise HTTPException(status_code=502, detail="Strim serveriga ulanib bo'lmadi")
-    if r.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Strim xato: HTTP {r.status_code}")
-    body = _rewrite_m3u8(r.text, str(r.url))
-    return Response(
-        content=body,
-        media_type=M3U8_CT,
-        headers={**CORS_HEADERS, "Cache-Control": "no-store"},
-    )
+    # Silent multi-source failover: try health-ordered URLs until one works
+    urls = await _channel_stream_urls(ch)
+    if not urls:
+        urls = [ch["stream_url"]]
+    upstream = urls[u] if u < len(urls) else urls[0]
+    last_status = 502
+    for candidate in [upstream, *[x for x in urls if x != upstream]]:
+        try:
+            r = await _http.get(candidate)
+        except Exception as e:
+            logger.warning(f"VentoTV upstream fetch failed {channel_id} {candidate[:80]}: {e}")
+            continue
+        if r.status_code == 200 and r.text.lstrip().startswith("#EXTM3U"):
+            body = _rewrite_m3u8(r.text, str(r.url))
+            return Response(
+                content=body,
+                media_type=M3U8_CT,
+                headers={**CORS_HEADERS, "Cache-Control": "no-store"},
+            )
+        last_status = r.status_code
+    raise HTTPException(status_code=502, detail=f"Strim serveriga ulanib bo'lmadi (HTTP {last_status})")
 
 
 # ---------- Vento TV 24/7 virtual channel (YouTube playlist, zero-disk) ----------
