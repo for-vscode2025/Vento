@@ -12,7 +12,7 @@ import logging
 import time
 from typing import Optional, Dict
 
-from pyrogram import Client, filters
+from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import (
     Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
 )
@@ -275,14 +275,14 @@ async def drop_pending_handler(client: Client, message: Message):
     """Capture the next media/text after bare /drop to create a drop."""
     uid = getattr(message.from_user, "id", None)
     if uid is None:
-        return
+        raise ContinuePropagation
     _clean_pending()
     pending = _pending_drop.get(uid)
     if not pending:
-        return
+        raise ContinuePropagation
     # Only plain media/text (no commands)
     if message.text and message.text.startswith("/"):
-        return
+        raise ContinuePropagation
     _pending_drop.pop(uid, None)
     await _create_from_message(client, message, pending.get("custom_pin"))
 

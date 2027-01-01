@@ -2152,7 +2152,7 @@ async def paybot_admin_input_handler(client: Client, message: Message):
     else:
         # Check if user is admin with paybot permission
         if not await can_manage_paybot(user_id):
-            return
+            raise ContinuePropagation
 
     if state == "paybot_check_user":
         try:
@@ -2466,6 +2466,9 @@ async def paybot_admin_input_handler(client: Client, message: Message):
         except Exception as e:
             logger.error(f"PayBot log bind error: {e}")
             await message.reply_text("❌ Xatolik yuz berdi")
+
+    # Not a PayBot state — let later handlers (baza, etc.) process the message
+    raise ContinuePropagation
 
 
 # ===================== Pay Log Group Commands =====================
