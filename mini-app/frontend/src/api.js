@@ -85,6 +85,11 @@ export const ventotvApi = {
   remind: (data) => api.post('/ventotv/remind', data),
 }
 
+export const dropApi = {
+  meta: (code) => api.get(`/drop/${code}`),
+  unlock: (code, pin) => api.post(`/drop/${code}/unlock`, { pin }),
+}
+
 export const checkinApi = {
   claim: () => api.post('/checkin'),
   buyFreeze: () => api.post('/buy-freeze'),

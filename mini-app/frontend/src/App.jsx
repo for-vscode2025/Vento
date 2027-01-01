@@ -14,6 +14,7 @@ import Top from './pages/Top'
 import Shop from './pages/Shop'
 import Holidays from './pages/Holidays'
 import VentoTV from './pages/VentoTV'
+import VentoDrop from './pages/VentoDrop'
 import Settings from './pages/Settings'
 import HomeScreen from './pages/HomeScreen'
 import Weather from './pages/Weather'
@@ -341,6 +342,7 @@ export default function App() {
         <Route path="/" element={<HomeScreen user={user} />} />
         <Route path="/vencoin" element={<AppScreen title="VenCoin"><Dashboard user={user} onStartLogin={handleStartLogin} /></AppScreen>} />
         <Route path="/tv" element={<AppScreen title="VentoTV"><VentoTV /></AppScreen>} />
+        <Route path="/drop" element={<AppScreen title="VentoDrop"><VentoDrop /></AppScreen>} />
         <Route path="/shop" element={<AppScreen title="Do'kon"><Shop /></AppScreen>} />
         <Route path="/devil" element={<DevilGame />} />
         <Route path="/weather" element={<AppScreen title="Ob-havo"><Weather /></AppScreen>} />

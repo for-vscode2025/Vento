@@ -265,6 +265,21 @@ async def start_handler(client: Client, message: Message):
             except (ValueError, IndexError):
                 await message.reply_text("❌ Havola noto'g'ri.")
             return
+        if payload.startswith("drop_"):
+            from services import ventodrop_service as _vd
+            _code = payload[5:].strip()
+            _meta = await _vd.get_drop_meta(_code)
+            if _meta is None:
+                await message.reply_text("❌ VentoDrop topilmadi yoki muddati o'tgan.")
+                return
+            await message.reply_text(
+                f"🔐 <b>VentoDrop #{_code}</b> topildi!\n\n"
+                f"📁 Tur: {_meta.get('media_type')}\n"
+                f"📏 Hajmi: {_meta.get('file_size') or '—'} bayt\n\n"
+                "PIN-kodni yuboring: <code>/drop " + _code + " &lt;PIN&gt;</code>",
+                parse_mode="HTML",
+            )
+            return
     
     logger.info("[START_TRACE] STEP1: Handler entered")
     logger.info(f"[DIAGNOSTIC] /start received from user {message.from_user.id if message.from_user else 'unknown'}")

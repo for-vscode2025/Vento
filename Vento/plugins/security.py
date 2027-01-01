@@ -32,7 +32,9 @@ VALID_CALLBACK_PATTERNS = [
     # VirusTotal scanner (VentoGuard)
     "vt_scan:", "vt_flagged:", "vt_summary:",
     # VentoScan auto-quarantine scanner (VentoGuard)
-    "vs_scan:", "vs_flagged:", "vs_summary:", "vs_toggle_auto:"
+    "vs_scan:", "vs_flagged:", "vs_summary:", "vs_toggle_auto:",
+    # VentoDrop PIN-protected transfer
+    "vd_burn:", "vd_del:", "vd_hide_pin:", "vd_my:", "vd_create:"
 ]
 
 MAX_BUTTON_ROWS = 10
