@@ -29,8 +29,11 @@ from pyrogram import ContinuePropagation
 
 logger = logging.getLogger(__name__)
 
-# Database path
-DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventoguard.db")
+# Database path — Railway /data volume when mounted, else local Vento/data/
+if os.path.isdir("/data"):
+    DB_PATH = "/data/ventoguard.db"
+else:
+    DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventoguard.db")
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 # VirusTotal scan results keyed by sha256 prefix (for vt_flagged:/vt_summary: callbacks)

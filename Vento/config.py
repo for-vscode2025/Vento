@@ -12,7 +12,9 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def _resolve_data_dir() -> str:
-    """Persistent data dir: Railway volume > VENTO_DATA_DIR > local data/."""
+    """Persistent data dir: /data volume > Railway volume > VENTO_DATA_DIR > local data/."""
+    if os.path.isdir("/data"):
+        return os.path.join("/data", "vento")
     volume = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
     if volume:
         return os.path.join(volume, "vento")

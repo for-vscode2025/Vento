@@ -32,7 +32,9 @@ SQLITE_MODE = (not _DB_URL) or _DB_URL.lower().startswith(("sqlite:", "sqlite3:"
 if SQLITE_MODE:
     _volume = os.getenv("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
     _vdata = os.getenv("VENTO_DATA_DIR", "").strip()
-    if _volume:
+    if os.path.isdir("/data"):
+        _DATA_DIR = os.path.join("/data", "vento")
+    elif _volume:
         _DATA_DIR = os.path.join(_volume, "vento")
     elif _vdata:
         _DATA_DIR = _vdata
