@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventoguard.db")
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
+# VirusTotal scan results keyed by sha256 prefix (for vt_flagged:/vt_summary: callbacks)
+_vt_scan_cache: Dict[str, dict] = {}
+
 # Dangerous file extensions
 DANGEROUS_EXTENSIONS = {
     ".apk", ".exe", ".bat", ".scr", ".msi", ".dll", ".com", ".pif",
@@ -1290,15 +1293,197 @@ async def vg_quarantine_callback(client: Client, query: CallbackQuery):
             
             text = "\n".join(lines)
         
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")]
-        ])
-        
+        kb_rows = []
+        # VirusTotal scan buttons for the most recent items (keyboard row limit = 10)
+        for item in history[:8]:
+            gid = item["guard_id"]
+            kb_rows.append([InlineKeyboardButton(
+                f"🔬 VT skan #{gid}", callback_data=f"vt_scan:{gid}"
+            )])
+        kb_rows.append([InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_back_main")])
+        kb = InlineKeyboardMarkup(kb_rows)
+
         await query.message.edit_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN)
     except Exception as e:
         logger.error(f"Quarantine check failed for {uid}: {e}")
         await query.message.edit_text(f"❌ Xatolik: {str(e)}")
-    
+
+    await query.stop_propagation()
+
+
+# ===================== VirusTotal Scanner (zero-disk) =====================
+
+def _vt_verdict_badge(verdict: str) -> str:
+    return {
+        "malicious": "🔴 XAVFLI",
+        "suspicious": "🟡 SHUBHALI",
+        "clean": "🟢 XAVFSIZ",
+    }.get(verdict, "⚪️ NOMALUM")
+
+
+def _vt_summary_text(res: dict) -> str:
+    badge = _vt_verdict_badge(res.get("verdict", ""))
+    mal = res.get("malicious", 0)
+    sus = res.get("suspicious", 0)
+    total = res.get("total_engines", 0)
+    flagged_n = res.get("flagged_count", mal + sus)
+    lines = [
+        f"🦠 <b>VirusTotal Hisoboti</b>\n",
+        f"<b>Verdikt:</b> {badge}\n",
+        f"<b>Deteksiya:</b> {mal + sus} / {total} antivirus xavf aniqladi\n",
+    ]
+    label = res.get("threat_label")
+    if label:
+        lines.append(f"<b>Tahdid turi:</b> {html.escape(str(label))}\n")
+    _fname = html.escape(str(res.get("file_name") or "Noma'lum"))
+    lines.append(
+        f"\n📁 <b>Fayl:</b> <code>{_fname}</code>\n"
+        f"📏 <b>Hajmi:</b> {res.get('file_size', 0)} bayt\n"
+        f"🔑 <b>SHA-256:</b> <code>{res.get('sha256', '')}</code>"
+    )
+    if res.get("from_cache"):
+        lines.append("\n\n<i>📦 Natija keshdan olindi.</i>")
+    return "".join(lines)
+
+
+def _vt_summary_keyboard(res: dict) -> InlineKeyboardMarkup:
+    rows = []
+    n = res.get("flagged_count", 0)
+    if n > 0:
+        prefix = (res.get("sha256") or "")[:12]
+        rows.append([InlineKeyboardButton(
+            f"📋 Xavf aniqlaganlar ({n})", callback_data=f"vt_flagged:{prefix}"
+        )])
+    rows.append([InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_quarantine")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _vt_render_summary(query: CallbackQuery, res: dict) -> None:
+    await query.message.edit_text(
+        _vt_summary_text(res),
+        reply_markup=_vt_summary_keyboard(res),
+        parse_mode="HTML",
+    )
+
+
+@Client.on_callback_query(filters.regex("^vt_scan:(\\d+)$"), group=-5)
+async def vt_scan_callback(client: Client, query: CallbackQuery):
+    """Scan an archived quarantine file via VirusTotal (zero-disk streaming)."""
+    uid = query.from_user.id
+    guard_id = int(query.matches[0].group(1))
+    await query.answer("🔬 VirusTotal skanerlash boshlandi...")
+
+    try:
+        async with aiosqlite.connect(DB_PATH) as db:
+            async with db.execute(
+                "SELECT archive_chat_id, archive_message_id, file_name, file_size "
+                "FROM archived_files WHERE guard_id = ? AND user_id = ?",
+                (guard_id, uid),
+            ) as cur:
+                row = await cur.fetchone()
+        if not row:
+            await query.answer("❌ Fayl topilmadi.", show_alert=True)
+            return
+        archive_chat_id, archive_msg_id, file_name, file_size = row
+
+        if not archive_msg_id:
+            await query.answer("❌ Arxiv xabari topilmadi.", show_alert=True)
+            return
+
+        from session_manager import get_user_client
+        user_client = await get_user_client(uid)
+
+        msg = await user_client.get_messages(archive_chat_id, archive_msg_id)
+        if not msg:
+            await query.answer("❌ Arxiv xabarini o'qib bo'lmadi.", show_alert=True)
+            return
+
+        data = await user_client.download_media(msg, in_memory=True)
+        if not data:
+            await query.answer("❌ Faylni yuklab bo'lmadi.", show_alert=True)
+            return
+
+        from services.virustotal_service import scan_bytes
+        res = await scan_bytes(data, file_name=file_name or "", file_size=file_size)
+        if not res:
+            await query.message.edit_text(
+                "❌ VirusTotal skanerlash muvaffaqiyatsiz.\n"
+                "(API kalit sozlanmagan yoki limit tugagan.)",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_quarantine")
+                ]]),
+            )
+            return
+
+        prefix = (res.get("sha256") or "")[:12]
+        _vt_scan_cache[prefix] = res
+        # Keep cache bounded
+        if len(_vt_scan_cache) > 200:
+            for k in list(_vt_scan_cache.keys())[:50]:
+                _vt_scan_cache.pop(k, None)
+
+        await _vt_render_summary(query, res)
+    except Exception as e:
+        logger.error(f"[VT] scan failed for user {uid} guard {guard_id}: {e}")
+        try:
+            await query.answer("❌ Xatolik yuz berdi.", show_alert=True)
+        except Exception:
+            pass
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vt_flagged:(.+)$"), group=-5)
+async def vt_flagged_callback(client: Client, query: CallbackQuery):
+    """Show ONLY the antivirus engines that flagged the file."""
+    uid = query.from_user.id
+    prefix = query.matches[0].group(1)
+    await query.answer()
+
+    res = _vt_scan_cache.get(prefix)
+    if not res:
+        await query.answer("❌ Ma'lumot topilmadi — qayta skanerlang.", show_alert=True)
+        return
+
+    engines = res.get("flagged_engines") or []
+    lines = ["🚨 <b>Xavf aniqlagan antiviruslar:</b>\n"]
+    used = len(lines[0])
+    shown = 0
+    for eng in engines:
+        _cat = html.escape(str(eng.get("category", "")))
+        line = (
+            f"• <b>{html.escape(str(eng.get('engine', '?')))}</b>: "
+            f"<code>{html.escape(str(eng.get('result', '—')))}</code> "
+            f"({_cat})\n"
+        )
+        if used + len(line) > 3800:
+            break
+        lines.append(line)
+        used += len(line)
+        shown += 1
+    remaining = len(engines) - shown
+    if remaining > 0:
+        lines.append(f"\n<i>…va yana {remaining} ta</i>")
+
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔙 Orqaga", callback_data=f"vt_summary:{prefix}")
+    ]])
+    await query.message.edit_text("".join(lines), reply_markup=kb, parse_mode="HTML")
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vt_summary:(.+)$"), group=-5)
+async def vt_summary_callback(client: Client, query: CallbackQuery):
+    """Back to the VirusTotal summary view."""
+    uid = query.from_user.id
+    prefix = query.matches[0].group(1)
+    await query.answer()
+
+    res = _vt_scan_cache.get(prefix)
+    if not res:
+        await query.answer("❌ Ma'lumot topilmadi — qayta skanerlang.", show_alert=True)
+        return
+
+    await _vt_render_summary(query, res)
     await query.stop_propagation()
 
 

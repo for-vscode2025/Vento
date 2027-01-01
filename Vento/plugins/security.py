@@ -28,7 +28,9 @@ VALID_CALLBACK_PATTERNS = [
     "plan_", "card_", "weather_", "ai_support_", "ai_admin", "ai_adm",
     "sec_", "tr_", "vg_", "vtv_",
     # Anti-Delete, Calculator (AI vision + currency converter)
-    "antidel_", "calc_", "curr_"
+    "antidel_", "calc_", "curr_",
+    # VirusTotal scanner (VentoGuard)
+    "vt_scan:", "vt_flagged:", "vt_summary:"
 ]
 
 MAX_BUTTON_ROWS = 10
