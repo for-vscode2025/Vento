@@ -15,6 +15,7 @@ import Shop from './pages/Shop'
 import Holidays from './pages/Holidays'
 import VentoTV from './pages/VentoTV'
 import VentoDrop from './pages/VentoDrop'
+import VentoCast from './pages/VentoCast'
 import Settings from './pages/Settings'
 import HomeScreen from './pages/HomeScreen'
 import Weather from './pages/Weather'
@@ -156,6 +157,15 @@ export default function App() {
     const tg = window.Telegram?.WebApp
     if (tg?.initData) {
       localStorage.setItem('tg_init_data', tg.initData)
+    }
+    // VentoCast deep-link: t.me/<bot>?startapp=cast_<roomCode>
+    const sp = tg?.initDataUnsafe?.start_param || ''
+    if (sp.startsWith('cast_')) {
+      const code = sp.slice(5).replace(/\D/g, '').slice(0, 6)
+      if (code.length === 6 && !window.location.pathname.startsWith('/cast')) {
+        window.history.pushState({}, '', `/cast/${code}`)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      }
     }
   }, [])
 
@@ -343,6 +353,8 @@ export default function App() {
         <Route path="/vencoin" element={<AppScreen title="VenCoin"><Dashboard user={user} onStartLogin={handleStartLogin} /></AppScreen>} />
         <Route path="/tv" element={<AppScreen title="VentoTV"><VentoTV /></AppScreen>} />
         <Route path="/drop" element={<AppScreen title="VentoDrop"><VentoDrop /></AppScreen>} />
+        <Route path="/cast" element={<VentoCast />} />
+        <Route path="/cast/:roomCode" element={<VentoCast />} />
         <Route path="/shop" element={<AppScreen title="Do'kon"><Shop /></AppScreen>} />
         <Route path="/devil" element={<DevilGame />} />
         <Route path="/weather" element={<AppScreen title="Ob-havo"><Weather /></AppScreen>} />

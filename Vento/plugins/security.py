@@ -34,7 +34,9 @@ VALID_CALLBACK_PATTERNS = [
     # VentoScan auto-quarantine scanner (VentoGuard)
     "vs_scan:", "vs_flagged:", "vs_summary:", "vs_toggle_auto:",
     # VentoDrop PIN-protected transfer
-    "vd_burn:", "vd_del:", "vd_hide_pin:", "vd_my:", "vd_create:"
+    "vd_burn:", "vd_del:", "vd_hide_pin:", "vd_my:", "vd_create:",
+    # VentoCast watch party
+    "vc_share:", "vc_close:", "vc_join:"
 ]
 
 MAX_BUTTON_ROWS = 10

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import Hls from 'hls.js'
 import { ventotvApi, API_BASE } from '../api'
 import PageHeader from '../components/PageHeader'
@@ -31,6 +32,8 @@ const VENTO_LIVE_CH = {
 }
 
 export default function VentoTV() {
+  const navigate = useNavigate()
+  const [castCode, setCastCode] = useState('')
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -395,10 +398,38 @@ export default function VentoTV() {
             )}
             <button className="btn btn-ghost" style={{ width: 'auto', padding: '8px 12px' }} onClick={togglePiP} title="Kichik oynatuv">🖼</button>
             <button className="btn btn-ghost" style={{ width: 'auto', padding: '8px 12px' }} onClick={toggleFullscreen} title="To'liq ekran">⛶</button>
+            <button className="btn btn-primary" style={{ width: 'auto', padding: '8px 14px' }} onClick={() => navigate('/cast', { state: { channel: current } })} title="VentoCast Watch Party">🎬 Watch Party</button>
             <button className="btn btn-ghost" style={{ width: 'auto', padding: '8px 12px' }} onClick={() => setCurrent(null)} title="Yopish">✕</button>
           </div>
         </div>
       )}
+
+      {/* ===== VentoCast entry card ===== */}
+      <div className="glass snow-target" style={{ padding: '14px 16px', marginBottom: 16, borderRadius: 20, display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ fontSize: 28 }}>🎬</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ color: '#fff', fontWeight: 700, fontSize: 14 }}>VentoCast — Watch Party</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Sinxron chat va jonli tomosha</div>
+        </div>
+        <input
+          className="input"
+          style={{ width: 110, padding: '8px 10px', fontSize: 14, textAlign: 'center', letterSpacing: '0.2em' }}
+          inputMode="numeric" maxLength={6} placeholder="Kod"
+          value={castCode}
+          onChange={e => setCastCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+        />
+        <button
+          className="btn btn-primary"
+          style={{ width: 'auto', padding: '8px 14px' }}
+          onClick={() => {
+            const code = castCode.trim()
+            if (code.length === 6) navigate(`/cast/${code}`)
+            else navigate('/cast')
+          }}
+        >
+          🎬
+        </button>
+      </div>
 
       {/* ===== Search ===== */}
       <div className="input-group" style={{ marginBottom: 12 }}>

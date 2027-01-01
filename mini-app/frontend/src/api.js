@@ -90,6 +90,13 @@ export const dropApi = {
   unlock: (code, pin) => api.post(`/drop/${code}/unlock`, { pin }),
 }
 
+export const castApi = {
+  create: (data) => api.post('/cast/create', data),
+  state: (code) => api.get(`/cast/${code}`),
+  rooms: () => api.get('/cast/rooms'),
+  end: (code) => api.delete(`/cast/${code}`),
+}
+
 export const checkinApi = {
   claim: () => api.post('/checkin'),
   buyFreeze: () => api.post('/buy-freeze'),
