@@ -13,7 +13,7 @@ import aiohttp
 import asyncio
 import io
 
-from pyrogram import Client, filters
+from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.enums import ParseMode
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from pyrogram.errors import FloodWait, MessageNotModified
@@ -470,16 +470,34 @@ async def dot_calc_command(client: Client, message: Message):
 async def calc_text_input_handler(client: Client, message: Message):
     """Handle text input while in calculator mode."""
     uid = message.from_user.id
-    state = get_calc_state(uid)
-    
-    # Only process if in calculator main mode
-    if state.get("mode") != "main":
-        return
-    
-    # Check if message looks like a math expression
+
+    # Never hijack input while another wizard/flow owns user_states
+    # (hol_bday_wiz, adm_*, paybot_*, sec_waiting_msg, etc.)
+    other_state = user_states.get(uid)
+    if other_state:
+        raise ContinuePropagation
+
+    # Only consume text when the calculator window is actually open
+    # (calc_msg_id is set by show_calculator / keypad usage). Do NOT
+    # auto-create state for arbitrary users.
+    if uid not in _calc_states:
+        raise ContinuePropagation
+    state = _calc_states[uid]
+    if state.get("mode") != "main" or not state.get("calc_msg_id"):
+        raise ContinuePropagation
+
+    if not await get_calc_enabled():
+        raise ContinuePropagation
+
+    # Date-like strings (DD.MM.YYYY / DD.MM) are never math — let other
+    # flows (birthday wizard, drop codes, PINs) handle them.
     text = message.text.strip()
+    if re.fullmatch(r"\d{1,2}\.\d{1,2}(?:\.\d{2,4})?", text):
+        raise ContinuePropagation
+
+    # Check if message looks like a math expression
     if not re.match(r'^[\d\s\+\-\*/().%\^]+$', text):
-        return
+        raise ContinuePropagation
     
     # Evaluate expression
     success, result = safe_eval(text)

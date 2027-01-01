@@ -4118,7 +4118,7 @@ async def save_birthday_profile(user_id: int, birthday: str, first_name, last_na
             ON CONFLICT(user_id) DO UPDATE SET
                 birthday = EXCLUDED.birthday,
                 first_name = COALESCE(EXCLUDED.first_name, known_users.first_name),
-                last_name = EXCLUDED.last_name,
+                last_name = COALESCE(EXCLUDED.last_name, known_users.last_name),
                 birthday_locked = 1
         ''', (user_id, now, now, birthday, first_name, last_name))
         await db.commit()
