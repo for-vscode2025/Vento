@@ -2,6 +2,7 @@ import asyncio
 import time
 import random
 import os
+import logging
 from pyrogram import Client, filters, ContinuePropagation
 from pyrogram.types import (
     Message,
@@ -37,6 +38,59 @@ from config import (
 from datetime import datetime
 import os
 from session_manager import get_user_client
+
+logger = logging.getLogger(__name__)
+
+
+def _uz_fail_reason(e) -> str:
+    if e is None:
+        return "foydalanuvchi topilmadi"
+    name = type(e).__name__
+    if name in ("UsernameNotOccupied", "UsernameInvalid", "PeerIdInvalid"):
+        return "foydalanuvchi topilmadi"
+    if name == "FloodWait":
+        return f"FloodWait {getattr(e, 'value', '?')}s"
+    return name
+
+
+async def _resolve_and_store_member(gid, username, user_client, bot_client):
+    """Resolve username/numeric ID (userbot first, bot fallback) and store in baza.
+    Returns (ok, reason)."""
+    from pyrogram.errors import FloodWait
+    u = None
+    last_err = None
+    for resolver in (user_client, bot_client):
+        if resolver is None:
+            continue
+        try:
+            u = await resolver.get_users(username)
+            break
+        except FloodWait as e:
+            await asyncio.sleep(min(int(getattr(e, "value", 5)) + 1, 60))
+            try:
+                u = await resolver.get_users(username)
+                break
+            except Exception as e2:
+                last_err = e2
+        except Exception as e:
+            last_err = e
+    if u is None and username.isdigit():
+        for resolver in (user_client, bot_client):
+            if resolver is None:
+                continue
+            try:
+                u = await resolver.get_users(int(username))
+                break
+            except Exception as e:
+                last_err = e
+    if u is None:
+        return False, _uz_fail_reason(last_err)
+    try:
+        await add_scraped_member(u.id, u.username or username, u.first_name or "", gid)
+        return True, ""
+    except Exception as e:
+        logger.exception("add_scraped_member failed (gid=%s, username=%s)", gid, username)
+        return False, _uz_fail_reason(e)
 
 
 def _is_admin(uid: int) -> bool:
@@ -666,59 +720,46 @@ async def baza_confirm_add_yes_callback(client: Client, cq: CallbackQuery):
     await add_scraped_group(gid, title, int(time.time()), owner_id=uid)
     added = 0
     failed = 0
-    
-    session_name = os.path.join(SESSIONS_DIR, f"user_{uid}")
-    if os.path.exists(session_name + ".session"):
-        try:
-            from pyrogram.errors import FloodWait
-            
-            user_client = await get_user_client(uid)
-            try: await cq.message.edit_text(f"🔄 0 / {len(user_list)} ta user tekshirilmoqda...\nIltimos kuting...")
+    failures = []
+
+    user_client = None
+    try:
+        user_client = await get_user_client(uid)
+    except Exception as e:
+        logger.warning(f"get_user_client failed for {uid}: {e}")
+
+    try: await cq.message.edit_text(f"🔄 0 / {len(user_list)} ta user tekshirilmoqda...\nIltimos kuting...")
+    except: pass
+
+    for i, username in enumerate(user_list, 1):
+        ok, reason = await _resolve_and_store_member(gid, username, user_client, client)
+        if ok:
+            added += 1
+        else:
+            failed += 1
+            if len(failures) < 5:
+                failures.append(f"• @{username} — {reason}")
+
+        await asyncio.sleep(0.3)
+        if i % 10 == 0:
+            try: await cq.message.edit_text(f"🔄 {i} / {len(user_list)} ta user tekshirilmoqda...\nIltimos kuting...")
             except: pass
-            
-            for i, username in enumerate(user_list, 1):
-                try:
-                    u = await user_client.get_users(username)
-                    await add_scraped_member(u.id, u.username, u.first_name, gid)
-                    added += 1
-                except FloodWait as e:
-                    await asyncio.sleep(e.value + 1)
-                    try:
-                        u = await user_client.get_users(username)
-                        await add_scraped_member(u.id, u.username, u.first_name, gid)
-                        added += 1
-                    except:
-                        failed += 1
-                except:
-                    failed += 1
-                
-                await asyncio.sleep(0.3)
-                if i % 10 == 0:
-                    try: await cq.message.edit_text(f"🔄 {i} / {len(user_list)} ta user tekshirilmoqda...\nIltimos kuting...")
-                    except: pass
-                    await asyncio.sleep(2)
-        except Exception as e:
-            if "sessiya" in str(e).lower() or "session" in str(e).lower():
-                await cq.message.edit_text("❌ Sessiya tugagan, qaytadan bosing. /start")
-            else:
-                await cq.message.edit_text(f"❌ Xatolik: {e}")
-            user_states.pop(uid, None)
-            return
-    else:
-        for username in user_list:
-            try:
-                await add_scraped_member(0, username, "", gid)
-                added += 1
-            except:
-                failed += 1
-    
+            await asyncio.sleep(2)
+
     user_states.pop(uid, None)
-    await cq.message.edit_text(
+    result_text = (
         f"✅ **Baza yaratildi va userlar qo'shildi!**\n\n"
         f"📁 Baza nomi: **{title}**\n"
         f"🆔 Baza ID: `{gid}`\n"
         f"✅ Qo'shildi: **{added}** ta\n"
-        f"❌ Xato: **{failed}** ta",
+        f"❌ Xato: **{failed}** ta"
+    )
+    if failures:
+        result_text += "\n\n❌ Xatolar:\n" + "\n".join(failures)
+        if failed > len(failures):
+            result_text += f"\n... va yana {failed - len(failures)} ta"
+    await cq.message.edit_text(
+        result_text,
         reply_markup=InlineKeyboardMarkup(
             [
                 [
@@ -914,50 +955,41 @@ async def baza_state_handler(client: Client, message: Message):
         lines = message.text.strip().split()
         targets = [l.strip().lstrip("@") for l in lines if l.strip()]
 
-        session_name = os.path.join(SESSIONS_DIR, f"user_{uid}")
-        if not os.path.exists(session_name + ".session"):
-            await message.reply_text("❌ Akkauntingiz ulanmagan. Avval /start bosing.")
-            return
-
         msg = await message.reply_text(f"🔄 {len(targets)} ta user tekshirilmoqda...")
 
         added = 0
         failed = 0
+        failures = []
 
+        user_client = None
         try:
-            from pyrogram.errors import FloodWait
-            
             user_client = await get_user_client(uid)
-            try: await msg.edit_text(f"🔄 0 / {len(targets)} ta user tekshirilmoqda...\nIltimos kuting...")
-            except: pass
-            
-            for i, username in enumerate(targets, 1):
-                try:
-                    u = await user_client.get_users(username)
-                    await add_scraped_member(u.id, u.username, u.first_name, gid)
-                    added += 1
-                except FloodWait as e:
-                    await asyncio.sleep(e.value + 1)
-                    try:
-                        u = await user_client.get_users(username)
-                        await add_scraped_member(u.id, u.username, u.first_name, gid)
-                        added += 1
-                    except:
-                        failed += 1
-                except:
-                    failed += 1
-                
-                await asyncio.sleep(0.3)
-                if i % 10 == 0:
-                    try: await msg.edit_text(f"🔄 {i} / {len(targets)} ta user tekshirilmoqda...\nIltimos kuting...")
-                    except: pass
-                    await asyncio.sleep(2)
         except Exception as e:
-            await msg.edit_text(f"❌ Xatolik: {e}")
-            return
+            logger.warning(f"get_user_client failed for {uid}: {e}")
+
+        for i, username in enumerate(targets, 1):
+            ok, reason = await _resolve_and_store_member(gid, username, user_client, client)
+            if ok:
+                added += 1
+            else:
+                failed += 1
+                if len(failures) < 5:
+                    failures.append(f"• @{username} — {reason}")
+
+            await asyncio.sleep(0.3)
+            if i % 10 == 0:
+                try: await msg.edit_text(f"🔄 {i} / {len(targets)} ta user tekshirilmoqda...\nIltimos kuting...")
+                except: pass
+                await asyncio.sleep(2)
+
+        result_text = f"✅ Natija:\n\n✔️ Qo'shildi: **{added}** ta\n❌ Xato: **{failed}** ta"
+        if failures:
+            result_text += "\n\n❌ Xatolar:\n" + "\n".join(failures)
+            if failed > len(failures):
+                result_text += f"\n... va yana {failed - len(failures)} ta"
 
         await msg.edit_text(
-            f"✅ Natija:\n\n✔️ Qo'shildi: **{added}** ta\n❌ Xato: **{failed}** ta",
+            result_text,
             reply_markup=InlineKeyboardMarkup(
                 [
                     [
