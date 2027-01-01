@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Optional, Dict, List, Tuple
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery, ChatPermissions
 from pyrogram.errors import (
     HashInvalid,
     FloodWait,
@@ -35,6 +35,9 @@ os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 # VirusTotal scan results keyed by sha256 prefix (for vt_flagged:/vt_summary: callbacks)
 _vt_scan_cache: Dict[str, dict] = {}
+
+# VentoScan results keyed by sha256 prefix (for vs_flagged:/vs_summary: callbacks)
+_vs_scan_cache: Dict[str, dict] = {}
 
 # Dangerous file extensions
 DANGEROUS_EXTENSIONS = {
@@ -505,6 +508,97 @@ async def _ensure_userbot_in_archive(user_client: Client, bot_client: Client, ar
         return False
 
 
+# ===================== VentoScan helpers =====================
+
+async def _vs_restrict_sender(user_client: Client, chat_id: int, user_id: int, seconds: int = 60) -> bool:
+    """Temporarily mute a sender (60s quarantine). Graceful on admins/private/no-perms."""
+    try:
+        perms = ChatPermissions(
+            can_send_messages=False,
+            can_send_media_messages=False,
+            can_send_polls=False,
+            can_send_other_messages=False,
+            can_add_web_page_previews=False,
+            can_change_info=False,
+            can_invite_users=False,
+            can_pin_messages=False,
+        )
+        await user_client.restrict_chat_member(
+            chat_id, user_id, permissions=perms,
+            until_date=int(time.time()) + seconds,
+        )
+        return True
+    except Exception as e:
+        logger.info(f"[VentoScan] restrict skipped (admin/private/no-perms): {e}")
+        return False
+
+
+async def _vs_unrestrict_sender(user_client: Client, chat_id: int, user_id: int) -> bool:
+    """Lift the temporary quarantine mute."""
+    try:
+        perms = ChatPermissions(
+            can_send_messages=True,
+            can_send_media_messages=True,
+            can_send_polls=True,
+            can_send_other_messages=True,
+            can_add_web_page_previews=True,
+            can_change_info=False,
+            can_invite_users=True,
+            can_pin_messages=False,
+        )
+        await user_client.restrict_chat_member(
+            chat_id, user_id, permissions=perms, until_date=0,
+        )
+        return True
+    except Exception as e:
+        logger.info(f"[VentoScan] unrestrict skipped: {e}")
+        return False
+
+
+def _vs_verdict_badge(verdict: str) -> str:
+    return {
+        "malicious": "🔴 XAVFLI",
+        "suspicious": "🟡 SHUBHALI",
+        "clean": "🟢 XAVFSIZ",
+    }.get(verdict, "⚪️ NOMALUM")
+
+
+def _vs_summary_text(res: dict) -> str:
+    badge = _vs_verdict_badge(res.get("verdict", ""))
+    mal = res.get("malicious", 0)
+    sus = res.get("suspicious", 0)
+    total = res.get("total_engines", 0)
+    lines = [
+        "🛡 <b>VentoScan Tahlil Natijasi</b>\n",
+        f"<b>Verdikt:</b> {badge}\n",
+        f"<b>Deteksiya:</b> {mal + sus} / {total} antivirus xavf aniqladi\n",
+    ]
+    label = res.get("threat_label")
+    if label:
+        lines.append(f"<b>Tahdid turi:</b> {html.escape(str(label))}\n")
+    _fname = html.escape(str(res.get("file_name") or "Noma'lum"))
+    lines.append(
+        f"\n📁 <b>Fayl:</b> <code>{_fname}</code>\n"
+        f"📏 <b>Hajmi:</b> {res.get('file_size', 0)} bayt\n"
+        f"🔑 <b>SHA-256:</b> <code>{res.get('sha256', '')}</code>"
+    )
+    if res.get("from_cache"):
+        lines.append("\n\n<i>📦 Natija keshdan olindi.</i>")
+    return "".join(lines)
+
+
+def _vs_summary_keyboard(res: dict) -> InlineKeyboardMarkup:
+    rows = []
+    n = res.get("flagged_count", 0)
+    if n > 0:
+        prefix = (res.get("sha256") or "")[:12]
+        rows.append([InlineKeyboardButton(
+            f"📋 Xavf aniqlaganlar ({n})", callback_data=f"vs_flagged:{prefix}"
+        )])
+    rows.append([InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_quarantine")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def handle_dangerous_file(
     user_client: Client,
     bot_client: Client,
@@ -529,7 +623,7 @@ async def handle_dangerous_file(
         # (join via single-use invite link if it is not a member yet)
         if archive_chat_id:
             await _ensure_userbot_in_archive(user_client, bot_client, archive_chat_id)
-        
+
         # Archive via server-side forward_messages (<1s, zero media download/upload)
         archive_msg_id = None
         try:
@@ -544,24 +638,7 @@ async def handle_dangerous_file(
                 archive_msg_id = fwd.id
         except Exception as e:
             logger.warning(f"Archive forward failed for {user_id}: {e}")
-        
-        # Delete from original chat for BOTH sides (revoke)
-        try:
-            await user_client.delete_messages(message.chat.id, message.id, revoke=True)
-        except Exception:
-            try:
-                await message.delete()
-            except (ChatWriteForbidden, UserBannedInChannel) as e:
-                logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
-                # Notify user to delete manually
-                try:
-                    await bot_client.send_message(
-                        user_id,
-                        "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
-                    )
-                except Exception:
-                    pass
-        
+
         # Get sender info (from_user, or sender_chat for anonymous admins)
         sender_name = "Noma'lum"
         sender_username = None
@@ -576,25 +653,38 @@ async def handle_dangerous_file(
         elif getattr(message, "sender_chat", None):
             sender_name = getattr(message.sender_chat, "title", None) or "Noma'lum"
             sender_id = getattr(message.sender_chat, "id", None)
-        
+
         # Get chat info
         chat_title = getattr(message.chat, "title", getattr(message.chat, "first_name", "Private DM"))
         chat_id = message.chat.id
-        
+
         # File extension
         file_ext = os.path.splitext(file_name)[1].lower()
-        
+
         # Human-readable file size
         if file_size >= 1024 * 1024:
             size_str = f"{file_size / (1024 * 1024):.2f} MB"
         else:
             size_str = f"{file_size / 1024:.2f} KB"
-        
+
         # If archiving failed, still notify + count stats (file already deleted)
         if archive_msg_id is None:
+            try:
+                await user_client.delete_messages(message.chat.id, message.id, revoke=True)
+            except Exception:
+                try:
+                    await message.delete()
+                except (ChatWriteForbidden, UserBannedInChannel) as e:
+                    logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
+                    try:
+                        await bot_client.send_message(
+                            user_id,
+                            "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
+                        )
+                    except Exception:
+                        pass
             await increment_user_stat(user_id, "caught_count")
             await increment_user_stat(user_id, "deleted_count")
-            # Build sender line for the alert (clickable profile link)
             _sdisp = html.escape(sender_name or "Noma'lum")
             _slink = f'<a href="tg://user?id={sender_id}">{_sdisp}</a>' if sender_id else _sdisp
             _uname = f" (@{html.escape(sender_username)})" if sender_username else ""
@@ -612,16 +702,14 @@ async def handle_dangerous_file(
             except Exception as e:
                 logger.warning(f"Failed to send no-archive alert to {user_id}: {e}")
             return
-        
+
         # Generate unique guard_id (starting from 1000)
         async with aiosqlite.connect(DB_PATH) as db:
-            # Get next guard_id
             async with db.execute("SELECT MAX(guard_id) FROM archived_files") as cursor:
                 row = await cursor.fetchone()
                 max_guard_id = row[0] if row and row[0] else 999
                 guard_id = max_guard_id + 1
-            
-            # Store in database with guard_id
+
             await db.execute("""
                 INSERT INTO archived_files
                 (guard_id, user_id, archive_chat_id, archive_message_id, original_chat_id, original_message_id,
@@ -634,16 +722,42 @@ async def handle_dangerous_file(
                 sender_id, int(time.time())
             ))
             await db.commit()
-        
+
         # Increment stats
         await increment_user_stat(user_id, "caught_count")
         await increment_user_stat(user_id, "deleted_count")
-        
-        # Send detailed receipt to Saved Messages
-        timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-        unknown_label = "Noma'lum"
-        sender_part = f" (@{sender_username})" if sender_username else ""
-        receipt_text = f"""🛡 **VentoGuard Xavfsizlik Hisobot**
+
+        # ---- VentoScan auto-scan setting (per-chat, default OFF) ----
+        auto_scan = False
+        try:
+            from services.ventoscan_service import is_auto_scan_enabled
+            auto_scan = await is_auto_scan_enabled(chat_id) or await is_auto_scan_enabled(user_id)
+        except Exception as e:
+            logger.warning(f"[VentoScan] auto-scan check failed: {e}")
+
+        if not auto_scan:
+            # ===== Case A: manual scan on demand =====
+            # Delete from original chat for BOTH sides (revoke)
+            try:
+                await user_client.delete_messages(message.chat.id, message.id, revoke=True)
+            except Exception:
+                try:
+                    await message.delete()
+                except (ChatWriteForbidden, UserBannedInChannel) as e:
+                    logger.warning(f"Cannot delete dangerous file for {user_id}: {e}")
+                    try:
+                        await bot_client.send_message(
+                            user_id,
+                            "⚠️ Xavfli fayl topildi, lekin uni o'chirib bo'lmadi. Iltimos, uni o'zingiz o'chirib tashlang."
+                        )
+                    except Exception:
+                        pass
+
+            # Send detailed receipt to Saved Messages
+            timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+            unknown_label = "Noma'lum"
+            sender_part = f" (@{sender_username})" if sender_username else ""
+            receipt_text = f"""🛡 **VentoGuard Xavfsizlik Hisobot**
 
 🆔 **Karantin ID:** #VG_{guard_id}
 📅 **Vaqt:** {timestamp}
@@ -655,37 +769,116 @@ async def handle_dangerous_file(
 
 ⚠️ Bu fayl xavfli deb belgilandi va arxivlandi.
 Agar faylni tiklamoqchi bo'lsangiz, bot orqali murojaat qiling."""
-        
+
+            try:
+                await user_client.send_message("me", receipt_text)
+            except Exception as e:
+                logger.warning(f"Failed to send receipt to Saved Messages for {user_id}: {e}")
+
+            # Alert with VentoScan manual-scan button
+            _sdisp = html.escape(sender_name or "Noma'lum")
+            _slink = f'<a href="tg://user?id={sender_id}">{_sdisp}</a>' if sender_id else _sdisp
+            _uname = f" (@{html.escape(sender_username)})" if sender_username else ""
+            _sid = f" | <code>{sender_id}</code>" if sender_id else ""
+            alert_text = (
+                "🚨 <b>Xavfli fayl topildi!</b>\n\n"
+                f"🆔 <b>Karantin ID:</b> #VG_{guard_id}\n"
+                f"👤 <b>Kimdan:</b> {_slink}{_uname}{_sid}\n"
+                f"📁 <b>Fayl:</b> <code>{html.escape(file_name)}</code>\n"
+                f"📏 <b>Hajmi:</b> {size_str}\n\n"
+                f"Bu fayl xavfli formatda ({html.escape(file_ext)}) va avtomatik o'chirildi.\n"
+                "Arxivlangan nusxasi saqlanmoqda."
+            )
+
+            _vs_chat = str(archive_target)
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🛡 VentoScan bilan tekshirish",
+                                      callback_data=f"vs_scan:{_vs_chat}:{archive_msg_id}")],
+                [InlineKeyboardButton("🙏 Rahmat (virus deb tasdiqlash)", callback_data=f"vg_confirm_virus_{guard_id}")],
+                [InlineKeyboardButton("📦 Bu virus emas (tiklash)", callback_data=f"vg_restore_file_{guard_id}")],
+            ])
+
+            try:
+                await bot_client.send_message(user_id, alert_text, reply_markup=kb, parse_mode="HTML")
+            except Exception as e:
+                logger.warning(f"Failed to send alert to {user_id}: {e}")
+            return
+
+        # ===== Case B: automatic VentoScan =====
+        # 1) Restrict/mute sender for 60 seconds (graceful on admins/private/no-perms)
+        if sender_id:
+            await _vs_restrict_sender(user_client, chat_id, sender_id, seconds=60)
+
+        # 2) Status message
+        status_msg = None
         try:
-            await user_client.send_message("me", receipt_text)
+            status_msg = await bot_client.send_message(
+                user_id,
+                "⏳ <b>VentoScan</b> xavfsizlik tekshiruvi sababli 60 soniyaga karantinga olindi. "
+                "Tahlil tugaguncha kuting...",
+                parse_mode="HTML",
+            )
         except Exception as e:
-            logger.warning(f"Failed to send receipt to Saved Messages for {user_id}: {e}")
-        
-        # Send alert to user via bot with buttons (HTML, sender profile link)
-        _sdisp = html.escape(sender_name or "Noma'lum")
-        _slink = f'<a href="tg://user?id={sender_id}">{_sdisp}</a>' if sender_id else _sdisp
-        _uname = f" (@{html.escape(sender_username)})" if sender_username else ""
-        _sid = f" | <code>{sender_id}</code>" if sender_id else ""
-        alert_text = (
-            "🚨 <b>Xavfli fayl topildi!</b>\n\n"
-            f"🆔 <b>Karantin ID:</b> #VG_{guard_id}\n"
-            f"👤 <b>Kimdan:</b> {_slink}{_uname}{_sid}\n"
-            f"📁 <b>Fayl:</b> <code>{html.escape(file_name)}</code>\n"
-            f"📏 <b>Hajmi:</b> {size_str}\n\n"
-            f"Bu fayl xavfli formatda ({html.escape(file_ext)}) va avtomatik o'chirildi.\n"
-            "Arxivlangan nusxasi saqlanmoqda."
-        )
-        
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🙏 Rahmat (virus deb tasdiqlash)", callback_data=f"vg_confirm_virus_{guard_id}")],
-            [InlineKeyboardButton("📦 Bu virus emas (tiklash)", callback_data=f"vg_restore_file_{guard_id}")],
-        ])
-        
+            logger.warning(f"[VentoScan] status message failed for {user_id}: {e}")
+
+        # 3) Zero-disk scan of the archived copy
+        res = None
         try:
-            await bot_client.send_message(user_id, alert_text, reply_markup=kb, parse_mode="HTML")
+            arch_msg = await user_client.get_messages(archive_target, archive_msg_id)
+            if arch_msg:
+                data = await user_client.download_media(arch_msg, in_memory=True)
+                if data:
+                    from services.ventoscan_service import scan_bytes
+                    res = await scan_bytes(data, file_name=file_name or "", file_size=file_size)
         except Exception as e:
-            logger.warning(f"Failed to send alert to {user_id}: {e}")
-        
+            logger.error(f"[VentoScan] auto scan failed for {user_id}: {e}")
+
+        flagged = bool(res and (res.get("malicious", 0) > 0 or res.get("suspicious", 0) > 0))
+
+        if flagged:
+            # 4a) Malicious/suspicious: delete original, keep restriction, show report
+            try:
+                await user_client.delete_messages(message.chat.id, message.id, revoke=True)
+            except Exception:
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+
+            prefix = (res.get("sha256") or "")[:12]
+            _vs_scan_cache[prefix] = res
+            if len(_vs_scan_cache) > 200:
+                for k in list(_vs_scan_cache.keys())[:50]:
+                    _vs_scan_cache.pop(k, None)
+
+            report_text = _vs_summary_text(res)
+            report_kb = _vs_summary_keyboard(res)
+            try:
+                if status_msg:
+                    await status_msg.edit_text(report_text, reply_markup=report_kb, parse_mode="HTML")
+                else:
+                    await bot_client.send_message(user_id, report_text, reply_markup=report_kb, parse_mode="HTML")
+            except Exception as e:
+                logger.warning(f"[VentoScan] report send failed for {user_id}: {e}")
+        else:
+            # 4b) Clean: lift quarantine mute immediately
+            if sender_id:
+                await _vs_unrestrict_sender(user_client, chat_id, sender_id)
+            try:
+                if status_msg:
+                    await status_msg.edit_text(
+                        "🟢 <b>VentoScan</b>: Fayl xavfsiz (0 ta tahdid). Karantin bekor qilindi.",
+                        parse_mode="HTML",
+                    )
+                else:
+                    await bot_client.send_message(
+                        user_id,
+                        "🟢 <b>VentoScan</b>: Fayl xavfsiz (0 ta tahdid). Karantin bekor qilindi.",
+                        parse_mode="HTML",
+                    )
+            except Exception as e:
+                logger.warning(f"[VentoScan] clean-status edit failed for {user_id}: {e}")
+
     except Exception as e:
         logger.error(f"Dangerous file handling failed for {user_id}: {e}")
 
@@ -1068,6 +1261,18 @@ async def _build_ventoguard_view(uid: int, st: dict):
     ]
     if st["two_fa"] == "❌":
         buttons.append([InlineKeyboardButton("🔐 2FA Parol O'rnatish", url="tg://settings/privacy/two-step-verification")])
+    # Admin-only VentoScan auto-quarantine toggle
+    try:
+        import config as _config
+        if _config.is_admin(uid):
+            from services.ventoscan_service import is_auto_scan_enabled
+            _vs_on = await is_auto_scan_enabled(uid)
+            buttons.append([InlineKeyboardButton(
+                f"🛡 VentoScan Avto-karantin: {'🟢 ON' if _vs_on else '🔴 OFF'}",
+                callback_data=f"vs_toggle_auto:{uid}"
+            )])
+    except Exception:
+        pass
     buttons.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
     return text, InlineKeyboardMarkup(buttons)
 
@@ -1484,6 +1689,164 @@ async def vt_summary_callback(client: Client, query: CallbackQuery):
         return
 
     await _vt_render_summary(query, res)
+    await query.stop_propagation()
+
+
+# ===================== VentoScan Callback Handlers =====================
+
+@Client.on_callback_query(filters.regex("^vs_toggle_auto:(\\d+)$"), group=-5)
+async def vs_toggle_auto_callback(client: Client, query: CallbackQuery):
+    """Admin-only toggle for VentoScan auto-quarantine (per-chat setting)."""
+    uid = query.from_user.id
+    chat_id = int(query.matches[0].group(1))
+    await query.answer()
+
+    try:
+        import config as _config
+        if not _config.is_admin(uid):
+            await query.answer("❌ Ruxsat yo'q — faqat adminlar.", show_alert=True)
+            return
+    except Exception:
+        await query.answer("❌ Ruxsat yo'q — faqat adminlar.", show_alert=True)
+        return
+
+    try:
+        from services.ventoscan_service import is_auto_scan_enabled, set_auto_scan
+        current = await is_auto_scan_enabled(chat_id)
+        await set_auto_scan(chat_id, not current)
+        new_state = "🟢 ON" if not current else "🔴 OFF"
+        await query.message.edit_text(
+            f"🛡 <b>VentoScan Avto-karantin</b>\n\n"
+            f"Holat: {new_state}\n\n"
+            "ON — xavfli formatdagi fayllar avtomatik 60 soniyaga karantinlanib, "
+            "VentoScan bilan tekshiriladi.\n"
+            "OFF — fayl o'chiriladi va qo'lda tekshirish tugmasi beriladi.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_menu")
+            ]]),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.error(f"[VentoScan] toggle failed for {uid}: {e}")
+        await query.answer("❌ Xatolik yuz berdi.", show_alert=True)
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vs_scan:([^:]+):(\\d+)$"), group=-5)
+async def vs_scan_callback(client: Client, query: CallbackQuery):
+    """Manual VentoScan of an archived file (Case A button)."""
+    uid = query.from_user.id
+    chat_id_raw = query.matches[0].group(1)
+    msg_id = int(query.matches[0].group(2))
+    await query.answer("🛡 VentoScan tahlili boshlandi...")
+
+    try:
+        from session_manager import get_user_client
+        user_client = await get_user_client(uid)
+
+        chat_id = "me" if chat_id_raw == "me" else int(chat_id_raw)
+        msg = await user_client.get_messages(chat_id, msg_id)
+        if not msg:
+            await query.answer("❌ Fayl topilmadi.", show_alert=True)
+            return
+
+        data = await user_client.download_media(msg, in_memory=True)
+        if not data:
+            await query.answer("❌ Faylni yuklab bo'lmadi.", show_alert=True)
+            return
+
+        doc = getattr(msg, "document", None)
+        file_name = getattr(doc, "file_name", "") or ""
+        file_size = getattr(doc, "file_size", None)
+
+        from services.ventoscan_service import scan_bytes
+        res = await scan_bytes(data, file_name=file_name, file_size=file_size)
+        if not res:
+            await query.message.edit_text(
+                "❌ VentoScan tahlili muvaffaqiyatsiz.\n"
+                "(API kalit sozlanmagan yoki limit tugagan.)",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("⬅️ Orqaga", callback_data="vg_quarantine")
+                ]]),
+            )
+            return
+
+        prefix = (res.get("sha256") or "")[:12]
+        _vs_scan_cache[prefix] = res
+        if len(_vs_scan_cache) > 200:
+            for k in list(_vs_scan_cache.keys())[:50]:
+                _vs_scan_cache.pop(k, None)
+
+        await query.message.edit_text(
+            _vs_summary_text(res),
+            reply_markup=_vs_summary_keyboard(res),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logger.error(f"[VentoScan] manual scan failed for {uid}: {e}")
+        try:
+            await query.answer("❌ Xatolik yuz berdi.", show_alert=True)
+        except Exception:
+            pass
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vs_flagged:(.+)$"), group=-5)
+async def vs_flagged_callback(client: Client, query: CallbackQuery):
+    """Show ONLY the antivirus engines that flagged the file (VentoScan)."""
+    uid = query.from_user.id
+    prefix = query.matches[0].group(1)
+    await query.answer()
+
+    res = _vs_scan_cache.get(prefix)
+    if not res:
+        await query.answer("❌ Ma'lumot topilmadi — qayta skanerlang.", show_alert=True)
+        return
+
+    engines = res.get("flagged_engines") or []
+    lines = ["🚨 <b>VentoScan — Xavf aniqlagan antiviruslar:</b>\n"]
+    used = len(lines[0])
+    shown = 0
+    for eng in engines:
+        _cat = html.escape(str(eng.get("category", "")))
+        line = (
+            f"• <b>{html.escape(str(eng.get('engine', '?')))}</b>: "
+            f"<code>{html.escape(str(eng.get('result', '—')))}</code> "
+            f"({_cat})\n"
+        )
+        if used + len(line) > 3800:
+            break
+        lines.append(line)
+        used += len(line)
+        shown += 1
+    remaining = len(engines) - shown
+    if remaining > 0:
+        lines.append(f"\n<i>…va yana {remaining} ta</i>")
+
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🔙 Orqaga", callback_data=f"vs_summary:{prefix}")
+    ]])
+    await query.message.edit_text("".join(lines), reply_markup=kb, parse_mode="HTML")
+    await query.stop_propagation()
+
+
+@Client.on_callback_query(filters.regex("^vs_summary:(.+)$"), group=-5)
+async def vs_summary_callback(client: Client, query: CallbackQuery):
+    """Back to the VentoScan summary view."""
+    uid = query.from_user.id
+    prefix = query.matches[0].group(1)
+    await query.answer()
+
+    res = _vs_scan_cache.get(prefix)
+    if not res:
+        await query.answer("❌ Ma'lumot topilmadi — qayta skanerlang.", show_alert=True)
+        return
+
+    await query.message.edit_text(
+        _vs_summary_text(res),
+        reply_markup=_vs_summary_keyboard(res),
+        parse_mode="HTML",
+    )
     await query.stop_propagation()
 
 
