@@ -97,6 +97,39 @@ export const castApi = {
   end: (code) => api.delete(`/cast/${code}`),
 }
 
+export const enhanceApi = {
+  // Multipart upload — raw fetch to avoid axios JSON content-type conflicts.
+  // Returns { blob, meta } where meta comes from response headers.
+  run: async (file, mode, sendHd = false) => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('mode', mode)
+    if (sendHd) form.append('send_hd', '1')
+    const initData = getInitData()
+    const res = await fetch(`${API_BASE}/enhance`, {
+      method: 'POST',
+      headers: initData ? { 'X-Init-Data': initData } : {},
+      body: form,
+    })
+    if (!res.ok) {
+      let detail = 'Xatolik yuz berdi'
+      try { detail = (await res.json())?.detail || detail } catch {}
+      throw new Error(detail)
+    }
+    const blob = await res.blob()
+    return {
+      blob,
+      meta: {
+        mode: res.headers.get('X-Enhance-Mode') || mode,
+        originalSize: parseInt(res.headers.get('X-Original-Size') || '0', 10),
+        newSize: parseInt(res.headers.get('X-New-Size') || '0', 10),
+        width: parseInt(res.headers.get('X-Width') || '0', 10),
+        height: parseInt(res.headers.get('X-Height') || '0', 10),
+      },
+    }
+  },
+}
+
 export const checkinApi = {
   claim: () => api.post('/checkin'),
   buyFreeze: () => api.post('/buy-freeze'),

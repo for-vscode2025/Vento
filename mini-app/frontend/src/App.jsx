@@ -16,6 +16,7 @@ import Holidays from './pages/Holidays'
 import VentoTV from './pages/VentoTV'
 import VentoDrop from './pages/VentoDrop'
 import VentoCast from './pages/VentoCast'
+import VentoEnhance from './pages/VentoEnhance'
 import Settings from './pages/Settings'
 import HomeScreen from './pages/HomeScreen'
 import Weather from './pages/Weather'
@@ -355,6 +356,7 @@ export default function App() {
         <Route path="/drop" element={<AppScreen title="VentoDrop"><VentoDrop /></AppScreen>} />
         <Route path="/cast" element={<VentoCast />} />
         <Route path="/cast/:roomCode" element={<VentoCast />} />
+        <Route path="/enhance" element={<AppScreen title="VentoEnhance"><VentoEnhance /></AppScreen>} />
         <Route path="/shop" element={<AppScreen title="Do'kon"><Shop /></AppScreen>} />
         <Route path="/devil" element={<DevilGame />} />
         <Route path="/weather" element={<AppScreen title="Ob-havo"><Weather /></AppScreen>} />

@@ -36,7 +36,9 @@ VALID_CALLBACK_PATTERNS = [
     # VentoDrop PIN-protected transfer
     "vd_burn:", "vd_del:", "vd_hide_pin:", "vd_my:", "vd_create:",
     # VentoCast watch party
-    "vc_share:", "vc_close:", "vc_join:"
+    "vc_share:", "vc_close:", "vc_join:",
+    # VentoEnhance photo enhancement
+    "ve_mode:", "ve_send_doc:"
 ]
 
 MAX_BUTTON_ROWS = 10
