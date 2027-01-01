@@ -171,6 +171,29 @@ export const botApi = {
   info: () => api.get('/bot-info'),
 }
 
+export const musicApi = {
+  search: (q, limit = 8) => api.get('/music/search', { params: { q, limit } }),
+  lyrics: (artist, title) => api.get('/music/lyrics', { params: { artist, title } }),
+  sendToChat: (payload) => api.post('/music/send-to-chat', payload),
+  // Multipart upload — raw fetch (max 8MB, in-memory on server)
+  recognize: async (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    const initData = getInitData()
+    const res = await fetch(`${API_BASE}/music/recognize`, {
+      method: 'POST',
+      headers: initData ? { 'X-Init-Data': initData } : {},
+      body: form,
+    })
+    if (!res.ok) {
+      let detail = 'Xatolik yuz berdi'
+      try { detail = (await res.json())?.detail || detail } catch {}
+      throw new Error(detail)
+    }
+    return res.json()
+  },
+}
+
 export default api
 
 export const promoApi = {

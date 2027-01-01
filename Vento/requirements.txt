@@ -4,6 +4,7 @@ asyncpg
 aiosqlite
 aiohttp
 yt-dlp
+shazamio
 psutil
 phonenumbers
 python-dotenv

@@ -1,62 +1,54 @@
-"""VentoMusic - Fast, server-lightweight music search & download plugin.
+"""VentoMusic — zero-disk Shazam-style recognition, search, lyrics & Mini App player.
 
-Zero-captcha multi-source music search with Telegram file_id cache.
+- /music <query>          -> Deezer/iTunes search with inline pick buttons
+- reply voice/audio/video -> in-memory Shazam recognition (max 8MB, BytesIO)
+- bare /music             -> 5-min pending state (voice note / song name)
+- vm_pick:/vm_lyrics:/vm_back:/vm_send_audio: callbacks
+
+All audio is processed strictly in memory — nothing is written to disk.
 """
-import asyncio
-import aiosqlite
 import logging
 import os
-import tempfile
+import time
+from typing import Dict, Optional
+
 import aiohttp
-import yt_dlp
-from typing import Optional, List, Dict, Tuple
-from pyrogram import Client, filters
-from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
+import aiosqlite
+from pyrogram import Client, filters, ContinuePropagation
+from pyrogram.types import (
+    Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
+    WebAppInfo,
+)
+
+from config import MINI_APP_URL
+from services import ventomusic_service as vms
 
 logger = logging.getLogger(__name__)
 
-# Database path
+# Database path (music_enabled setting only — shared with admin panel)
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ventomusic.db")
 os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
-# Global semaphore to prevent server overload
-DOWNLOAD_SEMAPHORE = asyncio.Semaphore(2)
-
-# Music settings
 MAX_RESULTS = 8
-MAX_DURATION = 600  # 10 minutes
+PENDING_TTL = 300  # 5 minutes
 
-# In-memory search results cache (user_id -> list of tracks)
-_SEARCH_RESULTS_CACHE: Dict[int, List[Dict]] = {}
+# uid -> {"ts": float, "query": str, "results": [...]}  (search results for vm_pick/vm_lyrics)
+_SEARCH_RESULTS_CACHE: Dict[int, dict] = {}
+# uid -> ts  pending recognition state
+_PENDING: Dict[int, float] = {}
 
+
+# ===================== Settings (music_enabled) =====================
 
 async def _init_db():
-    """Initialize SQLite database with WAL mode."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("PRAGMA journal_mode=WAL")
-        await db.execute("PRAGMA foreign_keys=ON")
-        
-        # Music settings
         await db.execute("""
             CREATE TABLE IF NOT EXISTS music_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT
             )
         """)
-        
-        # File ID cache
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS music_cache (
-                track_uid TEXT PRIMARY KEY,
-                file_id TEXT NOT NULL,
-                title TEXT,
-                performer TEXT,
-                duration INTEGER,
-                cached_at INTEGER DEFAULT 0
-            )
-        """)
-        
-        # Seed default music_enabled setting
         await db.execute(
             "INSERT INTO music_settings (key, value) VALUES ('music_enabled', '1') ON CONFLICT(key) DO NOTHING"
         )
@@ -64,7 +56,6 @@ async def _init_db():
 
 
 async def get_music_enabled() -> bool:
-    """Get music enabled status."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT value FROM music_settings WHERE key = 'music_enabled'"
@@ -72,11 +63,10 @@ async def get_music_enabled() -> bool:
             row = await cursor.fetchone()
             if row and row[0]:
                 return row[0].strip().lower() in ("1", "true", "yes", "on")
-            return True  # Default enabled
+            return True
 
 
 async def set_music_enabled(enabled: bool) -> None:
-    """Set music enabled status."""
     async with aiosqlite.connect(DB_PATH) as db:
         val = "1" if enabled else "0"
         await db.execute(
@@ -87,386 +77,342 @@ async def set_music_enabled(enabled: bool) -> None:
         await db.commit()
 
 
-async def get_cached_file_id(track_uid: str) -> Optional[str]:
-    """Get cached file_id for a track."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT file_id FROM music_cache WHERE track_uid = ?",
-            (track_uid,)
-        ) as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else None
-
-
-async def cache_file_id(track_uid: str, file_id: str, title: str, performer: str, duration: int) -> None:
-    """Cache file_id for a track."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT INTO music_cache (track_uid, file_id, title, performer, duration, cached_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(track_uid) DO UPDATE SET file_id = ?, cached_at = ?
-        """, (track_uid, file_id, title, performer, duration, int(__import__("time").time()), file_id, int(__import__("time").time())))
-        await db.commit()
-
-
-async def search_soundcloud(query: str) -> List[Dict]:
-    """Search SoundCloud using yt-dlp scsearch8:."""
-    results = []
-    try:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'extract_flat': True,
-            'max_downloads': MAX_RESULTS,
-        }
-        
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            search_url = f"scsearch8:{query}:{MAX_RESULTS}"
-            info = ydl.extract_info(search_url, download=False)
-            
-            if info and 'entries' in info:
-                for entry in info['entries'][:MAX_RESULTS]:
-                    if entry:
-                        duration = entry.get('duration', 0)
-                        if duration and duration <= MAX_DURATION:
-                            results.append({
-                                'title': entry.get('title', 'Unknown'),
-                                'artist': entry.get('uploader', 'Unknown'),
-                                'duration': duration,
-                                'url': entry.get('url', ''),
-                                'source': 'soundcloud',
-                                'track_uid': f"sc_{entry.get('id', '')}",
-                            })
-    except Exception as e:
-        logger.warning(f"SoundCloud search failed: {e}")
-    
-    return results
-
-
-async def search_audius(query: str) -> List[Dict]:
-    """Search Audius using public API."""
-    results = []
-    try:
-        async with aiohttp.ClientSession() as session:
-            url = "https://discoveryprovider.audius.co/v1/tracks/search"
-            params = {'query': query, 'limit': MAX_RESULTS}
-            
-            async with session.get(url, params=params) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    
-                    if 'data' in data:
-                        for track in data['data'][:MAX_RESULTS]:
-                            duration = track.get('duration', 0) / 1000  # Convert ms to seconds
-                            if duration <= MAX_DURATION:
-                                results.append({
-                                    'title': track.get('title', 'Unknown'),
-                                    'artist': track.get('user', {}).get('name', 'Unknown'),
-                                    'duration': int(duration),
-                                    'url': f"https://audius.co{track.get('permalink', '')}",
-                                    'source': 'audius',
-                                    'track_uid': f"au_{track.get('id', '')}",
-                                })
-    except Exception as e:
-        logger.warning(f"Audius search failed: {e}")
-    
-    return results
-
-
-async def search_youtube(query: str) -> List[Dict]:
-    """Search YouTube using yt-dlp ytsearch8: (fallback)."""
-    results = []
-    try:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'extract_flat': True,
-            'max_downloads': MAX_RESULTS,
-        }
-        
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            search_url = f"ytsearch8:{query}:{MAX_RESULTS}"
-            info = ydl.extract_info(search_url, download=False)
-            
-            if info and 'entries' in info:
-                for entry in info['entries'][:MAX_RESULTS]:
-                    if entry:
-                        duration = entry.get('duration', 0)
-                        if duration and duration <= MAX_DURATION:
-                            results.append({
-                                'title': entry.get('title', 'Unknown'),
-                                'artist': entry.get('uploader', 'Unknown'),
-                                'duration': duration,
-                                'url': entry.get('url', ''),
-                                'source': 'youtube',
-                                'track_uid': f"yt_{entry.get('id', '')}",
-                            })
-    except Exception as e:
-        logger.warning(f"YouTube search failed: {e}")
-    
-    return results
-
-
-async def search_music(query: str) -> List[Dict]:
-    """Search music from multiple sources."""
-    if not await get_music_enabled():
-        return []
-    
-    # Search SoundCloud first (captcha-free)
-    results = await search_soundcloud(query)
-    
-    # If not enough results, try Audius
-    if len(results) < MAX_RESULTS:
-        audius_results = await search_audius(query)
-        for r in audius_results:
-            if r['track_uid'] not in [x['track_uid'] for x in results]:
-                results.append(r)
-                if len(results) >= MAX_RESULTS:
-                    break
-    
-    # Fallback to YouTube if still not enough
-    if len(results) < MAX_RESULTS:
-        youtube_results = await search_youtube(query)
-        for r in youtube_results:
-            if r['track_uid'] not in [x['track_uid'] for x in results]:
-                results.append(r)
-                if len(results) >= MAX_RESULTS:
-                    break
-    
-    return results[:MAX_RESULTS]
-
-
-def format_duration(seconds: int) -> str:
-    """Format duration as MM:SS."""
-    minutes = seconds // 60
-    secs = seconds % 60
-    return f"{minutes:02d}:{secs:02d}"
-
-
-async def download_and_send_track(
-    client: Client,
-    user_id: int,
-    track: Dict,
-    bot_username: str
-) -> str:
-    """Download track and send to user with caching."""
-    track_uid = track['track_uid']
-    
-    # Check cache first
-    cached_file_id = await get_cached_file_id(track_uid)
-    if cached_file_id:
-        try:
-            # Get caption based on NoAds status
-            from database import has_noads, is_active_free_trial
-            if await has_noads(user_id) or await is_active_free_trial(user_id):
-                caption = "🎵 VentoMusic orqali yuklandi ✅"
-            else:
-                caption = f"🎵 VentoMusic (@{bot_username}) orqali yuklandi ✅"
-            
-            await client.send_audio(
-                user_id,
-                cached_file_id,
-                caption=caption
-            )
-            return "✅ Keshdan yuborildi!"
-        except Exception as e:
-            logger.warning(f"Failed to send cached audio: {e}")
-            # Continue to download if cache fails
-    
-    # Download with semaphore
-    async with DOWNLOAD_SEMAPHORE:
-        try:
-            # Download to temp file
-            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp_file:
-                tmp_path = tmp_file.name
-            
-            ydl_opts = {
-                'quiet': True,
-                'no_warnings': True,
-                'format': 'bestaudio/best',
-                'outtmpl': tmp_path,
-                'postprocessors': [{
-                    'key': 'FFmpegExtractAudio',
-                    'preferredcodec': 'mp3',
-                    'preferredquality': '192',
-                }],
-            }
-            
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                ydl.download([track['url']])
-            
-            # Send audio
-            from database import has_noads, is_active_free_trial
-            if await has_noads(user_id) or await is_active_free_trial(user_id):
-                caption = "🎵 VentoMusic orqali yuklandi ✅"
-            else:
-                caption = f"🎵 VentoMusic (@{bot_username}) orqali yuklandi ✅"
-            
-            msg = await client.send_audio(
-                user_id,
-                tmp_path,
-                title=track['title'],
-                performer=track['artist'],
-                duration=track['duration'],
-                caption=caption
-            )
-            
-            # Cache file_id
-            if msg and msg.audio and msg.audio.file_id:
-                await cache_file_id(
-                    track_uid,
-                    msg.audio.file_id,
-                    track['title'],
-                    track['artist'],
-                    track['duration']
-                )
-            
-            # Delete temp file
-            try:
-                os.unlink(tmp_path)
-            except Exception:
-                pass
-            
-            return "✅ Yuklab yuborildi!"
-            
-        except Exception as e:
-            logger.error(f"Download failed: {e}")
-            # Clean up temp file
-            try:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-            except Exception:
-                pass
-            return f"❌ Xatolik: {str(e)}"
-
-
-# Initialize database on module load
 async def init_ventomusic():
     await _init_db()
     logger.info("VentoMusic module initialized")
 
 
-# ===================== Message Handlers =====================
+# ===================== Helpers =====================
 
-@Client.on_message(filters.text & filters.private)
-async def music_search_handler(client: Client, message: Message):
-    """Handle music search requests."""
-    text = (message.text or "").strip()
-    
-    # Check if this is a music search (starts with /music or contains music keywords)
-    if not text.startswith("/music") and not text.lower().startswith("music "):
-        raise ContinuePropagation
-    
-    if not await get_music_enabled():
-        await message.reply_text("❌ VentoMusic vaqtinchalik o'chirilgan.")
-        return
-    
-    # Extract query
-    if text.startswith("/music"):
-        query = text[6:].strip()
-    else:
-        query = text[6:].strip()  # Remove "music " prefix
-    
-    if not query:
-        await message.reply_text(
-            "🎵 **VentoMusic**\n\n"
-            "Qo'shiq nomini yuboring:\n\n"
-            "Masalan: `/music Shape of You` yoki `music Shape of You`",
-            parse_mode="Markdown"
-        )
-        return
-    
-    # Search
-    await message.reply_text("🔍 Qidirilmoqda...")
-    
-    results = await search_music(query)
-    
+def _clean_pending():
+    now = time.time()
+    for uid in [u for u, ts in _PENDING.items() if now - ts > PENDING_TTL]:
+        _PENDING.pop(uid, None)
+
+
+def _mini_app_music_url(track: Optional[dict] = None) -> str:
+    base = (MINI_APP_URL or "").rstrip("/")
+    if not base:
+        return ""
+    url = f"{base}/music"
+    if track:
+        from urllib.parse import quote
+        url += f"?title={quote(track.get('title',''))}&artist={quote(track.get('artist',''))}"
+        if track.get("preview_url"):
+            url += f"&preview={quote(track['preview_url'])}"
+        if track.get("cover_url"):
+            url += f"&cover={quote(track['cover_url'])}"
+    return url
+
+
+def _track_card_kb(track: dict, idx: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton("📜 Qo'shiq matni (Lyrics)", callback_data=f"vm_lyrics:{idx}")],
+    ]
+    webapp_url = _mini_app_music_url(track)
+    if webapp_url:
+        rows.append([InlineKeyboardButton("🎤 Karaoke / Mini App", web_app=WebAppInfo(url=webapp_url))])
+    if track.get("preview_url"):
+        rows.append([InlineKeyboardButton("🎧 Preview yuborish", callback_data=f"vm_send_audio:{idx}")])
+    rows.append([InlineKeyboardButton("🔙 Qidiruvga qaytish", callback_data="vm_back:")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _send_track_card(client: Client, chat_id: int, track: dict, idx: int = 0):
+    _title = track.get("title") or "Noma'lum"
+    _artist = track.get("artist") or "Noma'lum"
+    _album = track.get("album") or "—"
+    _dur = track.get("duration", 0) or 0
+    caption = (
+        f"🎵 **{_title}**\n"
+        f"🎤 {_artist}\n"
+        f"💿 {_album}\n"
+        f"⏱ {_dur}s"
+    )
+    cover = track.get("cover_url") or ""
+    kb = _track_card_kb(track, idx)
+    if cover:
+        try:
+            await client.send_photo(chat_id, cover, caption=caption, reply_markup=kb)
+            return
+        except Exception as e:
+            logger.warning(f"[VentoMusic] cover send failed: {e}")
+    await client.send_message(chat_id, caption, reply_markup=kb)
+
+
+async def _show_search_results(client: Client, message: Message, uid: int, query: str):
+    results = await vms.search_tracks(query, MAX_RESULTS)
     if not results:
         await message.reply_text("❌ Hech narsa topilmadi. Boshqa so'z bilan urinib ko'ring.")
         return
-    
-    # Cache search results for this user
-    _SEARCH_RESULTS_CACHE[uid] = results
-    
-    # Build results keyboard
+    _SEARCH_RESULTS_CACHE[uid] = {"ts": time.time(), "query": query, "results": results}
+
+    lines = [f"🎵 **{query}** bo'yicha {len(results)} ta topildi:\n"]
     buttons = []
-    for i, track in enumerate(results[:MAX_RESULTS], 1):
-        duration_str = format_duration(track['duration'])
-        button_text = f"{i}. {track['title']} - {track['artist']} ({duration_str})"
-        buttons.append([InlineKeyboardButton(button_text, callback_data=f"vm_download_{track['track_uid']}")])
-    
-    buttons.append([InlineKeyboardButton("❌ Bekor qilish", callback_data="vm_cancel")])
-    
-    kb = InlineKeyboardMarkup(buttons)
-    
+    for i, t in enumerate(results):
+        dur = t.get("duration", 0)
+        dur_str = f"{dur//60}:{dur%60:02d}" if dur else ""
+        lines.append(f"{i+1}. **{t['title']}** — {t['artist']} {dur_str}")
+        buttons.append([InlineKeyboardButton(
+            f"{i+1}. {t['title']} — {t['artist']}",
+            callback_data=f"vm_pick:{i}"
+        )])
+    buttons.append([InlineKeyboardButton("❌ Bekor qilish", callback_data="vm_back:")])
+    await message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def _recognize_and_send(client: Client, message: Message, uid: int):
+    """Download replied media in-memory (max 8MB) and recognize via Shazam."""
+    media = message.voice or message.audio or message.video or message.video_note
+    if not media:
+        await message.reply_text("❌ Iltimos, voice note, audio, video yoki video_note yuboring.")
+        return
+
+    size = getattr(media, "file_size", 0) or 0
+    if size and size > vms.MAX_AUDIO_BYTES:
+        await message.reply_text("❌ Fayl 8MB dan katta. Qisqaroq audio yuboring.")
+        return
+
+    status = await message.reply_text("🎧 Audio tahlil qilinmoqda... (Shazam)")
+    try:
+        buf = await client.download_media(message, in_memory=True)
+        if buf is None:
+            raise RuntimeError("download failed")
+        data = buf.getvalue() if hasattr(buf, "getvalue") else bytes(buf)
+        data = data[: vms.MAX_AUDIO_BYTES]
+    except Exception as e:
+        logger.warning(f"[VentoMusic] media download failed: {e}")
+        try:
+            await status.edit_text("❌ Audio yuklab bo'lmadi. Qayta urinib ko'ring.")
+        except Exception:
+            pass
+        return
+
+    track = await vms.recognize_audio_bytes(data)
+    if not track:
+        try:
+            await status.edit_text("❌ Qo'shiq aniqlanmadi. Aniqroq audio yuboring.")
+        except Exception:
+            pass
+        return
+
+    # Enrich with search preview/cover if missing
+    if not track.get("preview_url") or not track.get("cover_url"):
+        try:
+            found = await vms.search_tracks(f"{track['title']} {track['artist']}", 3)
+            if found:
+                best = found[0]
+                track["preview_url"] = track.get("preview_url") or best.get("preview_url", "")
+                track["cover_url"] = track.get("cover_url") or best.get("cover_url", "")
+                track["duration"] = track.get("duration") or best.get("duration", 0)
+        except Exception:
+            pass
+
+    _SEARCH_RESULTS_CACHE[uid] = {"ts": time.time(), "query": "recognized", "results": [track]}
+    try:
+        await status.delete()
+    except Exception:
+        pass
+    await _send_track_card(client, message.chat.id, track, 0)
+
+
+# ===================== Commands & handlers =====================
+
+@Client.on_message(filters.private & filters.command("music"), group=-6)
+async def music_command(client: Client, message: Message):
+    uid = message.from_user.id
+    if not await get_music_enabled():
+        await message.reply_text("❌ VentoMusic vaqtinchalik o'chirilgan.")
+        return
+
+    args = (message.text or "").partition(" ")[2].strip()
+
+    # Reply to media -> recognize
+    if message.reply_to_message and (
+        message.reply_to_message.voice or message.reply_to_message.audio
+        or message.reply_to_message.video or message.reply_to_message.video_note
+    ):
+        await _recognize_and_send(client, message.reply_to_message, uid)
+        return
+
+    if args:
+        await _show_search_results(client, message, uid, args)
+        return
+
+    # Bare /music -> pending state
+    _clean_pending()
+    _PENDING[uid] = time.time()
     await message.reply_text(
-        f"🎵 **{len(results)} ta qo'shiq topildi:**\n\n"
-        f"Tanlang:",
-        reply_markup=kb,
-        parse_mode="Markdown"
+        "🎵 **VentoMusic**\n\n"
+        "Quyidagilardan birini yuboring (5 daqiqa ichida):\n"
+        "• 🎤 Voice note / audio / video (qo'shiqni aniqlaydi)\n"
+        "• 🔍 Qo'shiq yoki artist nomi (masalan: `Shape of You`)",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Bekor qilish", callback_data="vm_back:")
+        ]])
     )
 
 
-@Client.on_callback_query(filters.regex("^vm_download_"))
-async def music_download_callback(client: Client, cq: CallbackQuery):
-    """Handle music download callback."""
-    uid = cq.from_user.id
-    track_uid = cq.data.replace("vm_download_", "")
-    
+@Client.on_message(filters.private & (filters.voice | filters.audio | filters.video | filters.video_note), group=-6)
+async def music_media_handler(client: Client, message: Message):
+    """Recognize media sent while in pending state."""
+    uid = message.from_user.id
+    _clean_pending()
+    if uid not in _PENDING:
+        raise ContinuePropagation
     if not await get_music_enabled():
-        await cq.answer("❌ VentoMusic vaqtinchalik o'chirilgan.", show_alert=True)
+        _PENDING.pop(uid, None)
+        await message.reply_text("❌ VentoMusic vaqtinchalik o'chirilgan.")
         return
-    
-    # Get track from cache
-    user_results = _SEARCH_RESULTS_CACHE.get(uid, [])
-    track = None
-    for t in user_results:
-        if t['track_uid'] == track_uid:
-            track = t
-            break
-    
-    if not track:
+    _PENDING.pop(uid, None)
+    await _recognize_and_send(client, message, uid)
+
+
+@Client.on_message(filters.private & filters.text & ~filters.command("music"), group=-1)
+async def music_pending_text_handler(client: Client, message: Message):
+    """Handle text while in pending state. MUST propagate when not pending."""
+    uid = message.from_user.id
+    _clean_pending()
+    if uid not in _PENDING:
+        raise ContinuePropagation
+    if not await get_music_enabled():
+        _PENDING.pop(uid, None)
+        await message.reply_text("❌ VentoMusic vaqtinchalik o'chirilgan.")
+        return
+    _PENDING.pop(uid, None)
+    text = (message.text or "").strip()
+    if not text:
+        raise ContinuePropagation
+    await _show_search_results(client, message, uid, text)
+
+
+# ===================== Callbacks =====================
+
+@Client.on_callback_query(filters.regex(r"^vm_pick:(\d+)$"), group=-5)
+async def vm_pick_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    idx = int(cq.matches[0].group(1))
+    cached = _SEARCH_RESULTS_CACHE.get(uid)
+    if not cached or time.time() - cached.get("ts", 0) > 3600:
         await cq.answer("❌ Qidiruv natijalari eskirgan. Qayta qidiring.", show_alert=True)
         return
-    
-    # Download and send
-    await cq.answer("⏳ Yuklanmoqda...")
-    
-    from config import bot_client as _bot_client
-    bot_username = getattr(_bot_client.me, "username", "bot") if _bot_client else "bot"
-    
-    result = await download_and_send_track(client, uid, track, bot_username)
-    
-    # Update message
-    await cq.message.edit_text(result)
-    
-    # Clear cache after download
-    _SEARCH_RESULTS_CACHE.pop(uid, None)
-
-
-@Client.on_callback_query(filters.regex("^vm_cancel$"))
-async def music_cancel_callback(client: Client, cq: CallbackQuery):
-    """Handle cancel callback."""
-    await cq.message.delete()
+    results = cached.get("results") or []
+    if idx < 0 or idx >= len(results):
+        await cq.answer("❌ Noto'g'ri tanlov.", show_alert=True)
+        return
+    track = results[idx]
     await cq.answer()
+    await _send_track_card(client, cq.message.chat.id, track, idx)
 
+
+@Client.on_callback_query(filters.regex(r"^vm_lyrics:(\d+)$"), group=-5)
+async def vm_lyrics_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    idx = int(cq.matches[0].group(1))
+    cached = _SEARCH_RESULTS_CACHE.get(uid)
+    if not cached or time.time() - cached.get("ts", 0) > 3600:
+        await cq.answer("❌ Qidiruv natijalari eskirgan. Qayta qidiring.", show_alert=True)
+        return
+    results = cached.get("results") or []
+    if idx < 0 or idx >= len(results):
+        await cq.answer("❌ Noto'g'ri tanlov.", show_alert=True)
+        return
+    track = results[idx]
+    await cq.answer("📜 Matn qidirilmoqda...")
+
+    lyrics = await vms.get_lyrics(track.get("artist", ""), track.get("title", ""))
+    webapp_url = _mini_app_music_url(track)
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🎤 Karaoke / Mini App", web_app=WebAppInfo(url=webapp_url))
+    ]]) if webapp_url else None
+
+    if not lyrics:
+        await cq.message.reply_text(
+            f"❌ **{track['title']}** uchun matn topilmadi.\n"
+            "Karaoke uchun Mini App'dan foydalaning.",
+            reply_markup=kb
+        )
+        return
+
+    plain = (lyrics.get("plain_lyrics") or "").strip()
+    synced = (lyrics.get("synced_lyrics") or "").strip()
+    text = plain or synced
+    if len(text) > 3800:
+        text = text[:3800] + "\n..."
+    header = f"📜 **{track['title']}** — {track['artist']}\n\n"
+    await cq.message.reply_text(header + text, reply_markup=kb)
+
+
+@Client.on_callback_query(filters.regex(r"^vm_back:$"), group=-5)
+async def vm_back_callback(client: Client, cq: CallbackQuery):
+    await cq.answer()
+    try:
+        await cq.message.delete()
+    except Exception:
+        pass
+
+
+@Client.on_callback_query(filters.regex(r"^vm_send_audio:(\d+)$"), group=-5)
+async def vm_send_audio_callback(client: Client, cq: CallbackQuery):
+    uid = cq.from_user.id
+    idx = int(cq.matches[0].group(1))
+    cached = _SEARCH_RESULTS_CACHE.get(uid)
+    if not cached or time.time() - cached.get("ts", 0) > 3600:
+        await cq.answer("❌ Qidiruv natijalari eskirgan. Qayta qidiring.", show_alert=True)
+        return
+    results = cached.get("results") or []
+    if idx < 0 or idx >= len(results):
+        await cq.answer("❌ Noto'g'ri tanlov.", show_alert=True)
+        return
+    track = results[idx]
+    preview = track.get("preview_url") or ""
+    if not preview:
+        await cq.answer("❌ Bu trek uchun preview mavjud emas.", show_alert=True)
+        return
+    await cq.answer("🎧 Yuklanmoqda...")
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.get(preview) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"HTTP {r.status}")
+                data = await r.read()
+        data = data[: vms.MAX_AUDIO_BYTES]
+        await client.send_audio(
+            cq.message.chat.id,
+            audio=data,
+            title=track.get("title", "VentoMusic"),
+            performer=track.get("artist", ""),
+            caption=f"🎵 {track.get('title','')} — {track.get('artist','')}",
+        )
+    except Exception as e:
+        logger.warning(f"[VentoMusic] preview send failed: {e}")
+        await cq.answer("❌ Preview yuborib bo'lmadi.", show_alert=True)
+
+
+# ===================== Menu button (called from menu.py) =====================
 
 @Client.on_message(filters.private & filters.text & filters.regex("^🎵 VentoMusic$"), group=-1)
 async def ventomusic_menu_handler(client: Client, message: Message):
     """Handle VentoMusic menu button."""
     uid = message.from_user.id
-    
+
     if not await get_music_enabled():
         await message.reply_text("⛔ VentoMusic vaqtinchalik o'chirilgan.")
         await message.stop_propagation()
         return
-    
+
+    webapp_url = _mini_app_music_url()
+    rows = []
+    if webapp_url:
+        rows.append([InlineKeyboardButton("🎤 Karaoke / Mini App", web_app=WebAppInfo(url=webapp_url))])
+    rows.append([InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")])
+
     await message.reply_text(
-        "🎵 **VentoMusic - Musiqa Qidiruvi**\n\n"
-        "Qo'shiq nomi yoki artist nomini yuboring:",
-        reply_markup=InlineKeyboardMarkup([[
-            InlineKeyboardButton("🔙 Bosh menyu", callback_data="menu_main")
-        ]]),
+        "🎵 **VentoMusic**\n\n"
+        "• 🎤 Voice note yuboring — qo'shiqni aniqlaydi (Shazam)\n"
+        "• 🔍 Qo'shiq nomi yozing — qidiradi\n"
+        "• 🎤 Karaoke uchun Mini App'dan foydalaning",
+        reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown"
     )
     await message.stop_propagation()

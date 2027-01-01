@@ -38,7 +38,9 @@ VALID_CALLBACK_PATTERNS = [
     # VentoCast watch party
     "vc_share:", "vc_close:", "vc_join:",
     # VentoEnhance photo enhancement
-    "ve_mode:", "ve_send_doc:"
+    "ve_mode:", "ve_send_doc:",
+    # VentoMusic recognition/search/lyrics
+    "vm_pick:", "vm_lyrics:", "vm_back:", "vm_send_audio:"
 ]
 
 MAX_BUTTON_ROWS = 10
