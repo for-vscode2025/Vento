@@ -44,7 +44,12 @@ _DEFAULT_DB = os.path.join(
 
 
 def _db_path() -> str:
-    return os.getenv("VENTOSCAN_DB_PATH", _DEFAULT_DB)
+    env = os.getenv("VENTOSCAN_DB_PATH")
+    if env:
+        return env
+    if os.path.isdir("/data"):
+        return "/data/ventoscan.db"
+    return _DEFAULT_DB
 
 
 async def _ensure_tables() -> None:
