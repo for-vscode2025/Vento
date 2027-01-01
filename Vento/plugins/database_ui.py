@@ -1317,7 +1317,6 @@ async def baza_state_handler(client: Client, message: Message):
         try:
             from database import add_scraped_member
             from pyrogram import Client
-            from session_manager import get_user_client
 
             session_name = os.path.join(SESSIONS_DIR, f"user_{uid}")
             if not os.path.exists(session_name + ".session"):
