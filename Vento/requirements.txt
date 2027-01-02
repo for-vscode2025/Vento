@@ -5,6 +5,7 @@ aiosqlite
 aiohttp
 yt-dlp
 shazamio
+audioop-lts; python_version >= "3.13"
 psutil
 phonenumbers
 python-dotenv

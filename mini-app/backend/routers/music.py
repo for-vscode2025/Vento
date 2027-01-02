@@ -22,16 +22,32 @@ from auth import get_current_user
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_VENTO_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "Vento"))
-if _VENTO_DIR not in sys.path:
-    sys.path.insert(0, _VENTO_DIR)
+# Repo root + Vento dir on sys.path so `services.ventomusic_service` resolves
+# both locally (D:\Vento-final) and on Railway (/app).
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+_VENTO_DIR = os.path.join(_REPO_ROOT, "Vento")
+for _p in (_REPO_ROOT, _VENTO_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-from services import ventomusic_service as vms  # noqa: E402
+# Guarded import — a broken service must NEVER crash the whole Mini App (502).
+try:
+    from services import ventomusic_service as vms  # noqa: E402
+except Exception as e:  # noqa: BLE001
+    logger.error(f"[VentoMusic] ventomusic_service import failed: {e}")
+    vms = None
+
+
+def _require_service():
+    if vms is None:
+        raise HTTPException(status_code=503, detail="VentoMusic service unavailable")
+    return vms
 
 
 @router.get("/search")
 async def music_search(q: str = Query(..., min_length=1), limit: int = Query(8, ge=1, le=20)):
-    results = await vms.search_tracks(q, limit)
+    svc = _require_service()
+    results = await svc.search_tracks(q, limit)
     return {"query": q, "results": results}
 
 
@@ -43,20 +59,22 @@ async def music_recognize(
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Bo'sh fayl")
-    if len(data) > vms.MAX_AUDIO_BYTES:
+    svc = _require_service()
+    if len(data) > svc.MAX_AUDIO_BYTES:
         raise HTTPException(status_code=413, detail="Audio 8MB dan katta")
 
-    track = await vms.recognize_audio_bytes(data)
+    track = await svc.recognize_audio_bytes(data)
     if not track:
         raise HTTPException(status_code=404, detail="Qo'shiq aniqlanmadi")
 
-    lyrics = await vms.get_lyrics(track.get("artist", ""), track.get("title", ""))
+    lyrics = await svc.get_lyrics(track.get("artist", ""), track.get("title", ""))
     return {"track": track, "lyrics": lyrics}
 
 
 @router.get("/lyrics")
 async def music_lyrics(artist: str = Query(..., min_length=1), title: str = Query(..., min_length=1)):
-    lyrics = await vms.get_lyrics(artist, title)
+    svc = _require_service()
+    lyrics = await svc.get_lyrics(artist, title)
     if not lyrics:
         raise HTTPException(status_code=404, detail="Matn topilmadi")
     return lyrics
@@ -74,6 +92,7 @@ class SendToChatRequest(BaseModel):
 @router.post("/send-to-chat")
 async def music_send_to_chat(req: SendToChatRequest, user: dict = Depends(get_current_user)):
     """Send track cover + lyrics/preview to the user's Telegram chat via the bot."""
+    svc = _require_service()
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
         raise HTTPException(status_code=500, detail="BOT_TOKEN sozlanmagan")
@@ -118,7 +137,7 @@ async def music_send_to_chat(req: SendToChatRequest, user: dict = Depends(get_cu
                         total = 0
                         async for chunk in r.aiter_bytes(65536):
                             total += len(chunk)
-                            if total > vms.MAX_AUDIO_BYTES:
+                            if total > svc.MAX_AUDIO_BYTES:
                                 break
                             chunks.append(chunk)
                         audio_bytes = b"".join(chunks)

@@ -46,6 +46,47 @@ def _cache_set(key: str, value):
 
 # ---------- Shazam recognition (in-memory bytes) ----------
 
+_SHAZAMIO_INSTALL_ATTEMPTED = False
+
+
+def _ensure_shazamio():
+    """Return the Shazam class, lazily importing — and if missing, attempting a
+    one-time runtime `pip install` so the server self-heals without manual steps.
+
+    NEVER raises: any failure returns None so the host app stays up.
+    """
+    global _SHAZAMIO_INSTALL_ATTEMPTED
+    try:
+        from shazamio import Shazam
+        return Shazam
+    except Exception as e:
+        logger.warning(f"[VentoMusic] shazamio import failed: {e}")
+
+    if _SHAZAMIO_INSTALL_ATTEMPTED:
+        return None
+    _SHAZAMIO_INSTALL_ATTEMPTED = True
+
+    # Best-effort self-install (works on Railway / venv / --user site-packages)
+    try:
+        import subprocess
+        import sys
+        pkgs = ["shazamio"]
+        if sys.version_info >= (3, 13):
+            pkgs.append("audioop-lts")
+        logger.info(f"[VentoMusic] auto-installing shazamio: {pkgs}")
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *pkgs],
+            timeout=180,
+            check=False,
+        )
+        from shazamio import Shazam
+        logger.info("[VentoMusic] shazamio auto-install succeeded")
+        return Shazam
+    except Exception as e:
+        logger.error(f"[VentoMusic] shazamio auto-install failed: {e}")
+        return None
+
+
 async def recognize_audio_bytes(audio_bytes: bytes) -> Optional[dict]:
     """Identify a song from in-memory audio bytes via shazamio.
 
@@ -56,10 +97,10 @@ async def recognize_audio_bytes(audio_bytes: bytes) -> Optional[dict]:
     if len(audio_bytes) > MAX_AUDIO_BYTES:
         audio_bytes = audio_bytes[:MAX_AUDIO_BYTES]
 
-    try:
-        from shazamio import Shazam
-    except Exception as e:
-        logger.error(f"[VentoMusic] shazamio import failed: {e}")
+    # Lazy, crash-proof import with one-time runtime auto-install fallback.
+    # Run in a thread so a slow `pip install` never blocks the event loop.
+    Shazam = await asyncio.to_thread(_ensure_shazamio)
+    if Shazam is None:
         return None
 
     try:

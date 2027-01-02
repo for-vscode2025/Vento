@@ -91,7 +91,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from routers import users, subscription, commands, admin, stats, login, dashboard, gifts, vencoin, engage, ventotv, settings, drop, cast, enhance, music
+from routers import users, subscription, commands, admin, stats, login, dashboard, gifts, vencoin, engage, ventotv, settings, drop, cast, enhance
 
 # Dashboard router first so GET /api/stats (community) wins over /api/stats/ (user stats)
 app.include_router(dashboard.router, prefix="/api", tags=["Dashboard"])
@@ -109,7 +109,13 @@ app.include_router(ventotv.router, prefix="/api/ventotv", tags=["VentoTV"])
 app.include_router(drop.router, prefix="/api/drop", tags=["VentoDrop"])
 app.include_router(cast.router, prefix="/api/cast", tags=["VentoCast"])
 app.include_router(enhance.router, prefix="/api/enhance", tags=["VentoEnhance"])
-app.include_router(music.router, prefix="/api/music", tags=["VentoMusic"])
+
+# VentoMusic router — isolated so a broken service can NEVER 502 the whole Mini App
+try:
+    from routers import music
+    app.include_router(music.router, prefix="/api/music", tags=["VentoMusic"])
+except Exception as e:
+    logger.error(f"[VentoMusic] router disabled due to import error: {e}")
 app.include_router(settings.router, prefix="/api/settings", tags=["Settings"])
 
 # ===== Arena WebSocket Multiplayer =====
